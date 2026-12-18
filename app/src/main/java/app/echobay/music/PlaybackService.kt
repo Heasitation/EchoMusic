@@ -1,0 +1,265 @@
+@file:androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
+package app.echobay.music
+
+import android.app.PendingIntent
+import android.content.Intent
+import android.net.Uri
+import android.os.Bundle
+import androidx.media3.common.*
+import androidx.media3.datasource.DataSourceBitmapLoader
+import androidx.media3.datasource.DefaultDataSource
+import androidx.media3.datasource.okhttp.OkHttpDataSource
+import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
+import androidx.media3.session.CacheBitmapLoader
+import androidx.media3.session.MediaSession
+import androidx.media3.session.MediaSessionService
+import kotlinx.coroutines.*
+import java.util.UUID
+
+fun Emby.media(song: Entry, quality: Int): MediaItem {
+    val key = UUID.randomUUID().toString().replace("-", "")
+    val provider = origin(song.id)
+    val id = raw(song.id)
+    val uri = if (provider.local != null) audioUri(id) else {
+        if (sources.isNotEmpty() && quality != 0) hlsOwners[key] = provider.account
+        val url = provider.stream(id,key,quality)
+        Uri.parse(if (sources.isEmpty()) url.toString() else provider.mark(url))
+    }
+    val extras = Bundle().apply {
+        putString("session", key)
+        putLong("duration", song.duration)
+        putBoolean("favorite", song.favorite)
+        putString("format", song.format)
+        if (song.signal != TrackSignal()) putString("signal", song.signal.pack().toString())
+        putString("albumId", song.albumId)
+        putInt("quality", if (provider.local != null) 0 else quality)
+    }
+    val metadata = MediaMetadata.Builder().setTitle(song.title).setArtist(song.artist)
+        .setAlbumTitle(song.album).setArtworkUri(song.artwork?.let(Uri::parse))
+        .setMediaType(MediaMetadata.MEDIA_TYPE_MUSIC).setIsPlayable(true).setExtras(extras).build()
+    return MediaItem.Builder().setMediaId(song.id).setMediaMetadata(metadata)
+        .setUri(uri).build()
+}
+
+fun MediaItem.entry(): Entry = with(mediaMetadata) {
+    Entry(mediaId, title?.toString().orEmpty(), artist?.toString().orEmpty(), albumTitle?.toString().orEmpty(),
+        artworkUri?.toString(), extras?.getLong("duration") ?: 0, extras?.getBoolean("favorite") == true,
+        extras?.getString("format").orEmpty(), "Audio", 0, extras?.getString("albumId").orEmpty(),
+        signal = TrackSignal.unpack(extras?.getString("signal")?.let { org.json.JSONArray(it) }))
+}
+
+class PlaybackService : MediaSessionService(), Player.Listener {
+    private lateinit var session: MediaSession
+    private lateinit var player: ExoPlayer
+    private lateinit var car: CarPlayer
+    private var carJob: Job? = null
+    private val outputs by lazy { OutputProfiles(app.prefs) }
+    private var pendingOutput: Job? = null
+    private val observer = android.content.SharedPreferences.OnSharedPreferenceChangeListener { _,key ->
+        when {
+            key?.startsWith("output.") == true -> {
+                pendingOutput?.cancel()
+                pendingOutput = scope.launch {
+                    delay(280)
+                    updateOutput()
+                }
+            }
+            key == CAR_KEY || key == "lrclib" -> followCar()
+        }
+    }
+
+    private fun updateOutput(initial: Boolean = false, routeChangedOnly: Boolean = false) {
+        val output = app.output
+        val route = output.detectRoute() ?: output.route.value
+        if (routeChangedOnly && route == output.route.value) return
+        output.appliedRoute = if (outputs.independent(route)) route else OutputRoute.GENERAL
+        val next = output.select(route,outputs.resolve(route))
+        val prior = output.profile
+        if (!initial && prior == next) return
+        output.profile = next
+        if (initial || prior.levelDb != next.levelDb) player.volume = next.gain
+        if (initial || prior.needsRestart(next)) player.applyEngine(next.engine,!initial)
+    }
+
+    private val app get() = application as TideApp
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    private var active: MediaItem? = null
+    private var reporting: Emby? = null
+    private var last = 0L
+    private var started = false
+
+    override fun onCreate() {
+        super.onCreate()
+        val source = DefaultDataSource.Factory(this, OkHttpDataSource.Factory(app.client))
+        player = ExoPlayer.Builder(this, app.output.renderers(this))
+            .setMediaSourceFactory(DefaultMediaSourceFactory(DefaultDataSource.Factory(this, app.buffer.playback { app.api?.account?.keyId.orEmpty() })))
+            .setAudioAttributes(AudioAttributes.DEFAULT, true)
+            .setWakeMode(C.WAKE_MODE_NETWORK)
+            .setHandleAudioBecomingNoisy(true).build()
+        app.output.attach(player)
+        updateOutput(true)
+        car = CarPlayer(player)
+        app.prefs.registerOnSharedPreferenceChangeListener(observer)
+        player.addListener(this)
+        val intent = PendingIntent.getActivity(this, 0, Intent(this, MainActivity::class.java),
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
+        session = MediaSession.Builder(this, car).setSessionActivity(intent)
+            .setBitmapLoader(CacheBitmapLoader(DataSourceBitmapLoader(DataSourceBitmapLoader.DEFAULT_EXECUTOR_SERVICE.get(), source)))
+            .build()
+        scope.launch { app.buffer.follow(player) }
+        scope.launch {
+            // Picks up Android's media output switcher even if both devices
+            // stay connected. Ignore unavailable routes while a sink restarts.
+            while (isActive) {
+                delay(700)
+                if (player.isPlaying && pendingOutput?.isActive != true) updateOutput(routeChangedOnly = true)
+            }
+        }
+        scope.launch {
+            var seconds = 0
+            while (isActive) {
+                delay(1000)
+                if (player.isPlaying) {
+                    last = player.currentPosition
+                    if (++seconds >= 10) { send("TimeUpdate"); seconds = 0 }
+                }
+            }
+        }
+    }
+
+    private fun send(action: String) {
+        val item = active ?: return
+        val api = reporting ?: return
+        val key = item.mediaMetadata.extras?.getString("session") ?: return
+        if (!started) return
+        val position = last
+        val paused = !player.playWhenReady
+        app.submit { api.report(item.mediaId, key, action, position, paused) }
+    }
+
+    private fun finish() {
+        if (started) send("Stop")
+        started = false
+    }
+
+    override fun onPositionDiscontinuity(oldPosition: Player.PositionInfo, newPosition: Player.PositionInfo, reason: Int) {
+        if (reason == Player.DISCONTINUITY_REASON_SEEK && oldPosition.mediaItemIndex == newPosition.mediaItemIndex) {
+            last = newPosition.positionMs
+            send("TimeUpdate")
+        } else last = oldPosition.positionMs
+    }
+
+    override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
+        finish()
+        last = 0
+        app.embedded.value = null
+        app.songLyrics.offset = 0L
+        active = mediaItem
+        reporting = app.api
+        followCar()
+        startIfPlaying()
+    }
+
+    private fun followCar() {
+        carJob?.cancel()
+        car.show(null)
+        val item = active ?: return
+        val server = reporting ?: return
+        if (!app.prefs.getBoolean(CAR_KEY,false) || !player.isPlaying) return
+        val song = item.entry()
+        val key = "${server.account.keyId}|${song.id}"
+        carJob = scope.launch {
+            var requested = false
+            var lastTag: Embedded? = null
+            while (isActive && active == item && player.isPlaying && app.api === server) {
+                val bluetooth = app.output.bluetoothActive()
+                val lyrics = app.songLyrics.cache.get(key)
+                val tag = app.embedded.value
+                if (bluetooth && lyrics?.timed != true && (!requested || tag != lastTag)) {
+                    requested = true
+                    lastTag = tag
+                    val online = app.prefs.getBoolean("lrclib",false)
+                    launch(Dispatchers.Default) {
+                        try { app.songLyrics.resolve(server,song,tag,online) }
+                        catch (cancelled: CancellationException) { throw cancelled }
+                        catch (_: Exception) { /* Leave normal track metadata in place. */ }
+                    }
+                }
+                car.show(if (bluetooth) lyrics?.carLine(player.currentPosition + app.songLyrics.offset) else null)
+                delay(if (bluetooth) 200L else 1000L)
+            }
+        }
+    }
+
+    private fun startIfPlaying() {
+        if (!started && player.isPlaying && active != null) {
+            started = true
+            last = player.currentPosition
+            send("Start")
+        }
+    }
+
+    override fun onIsPlayingChanged(isPlaying: Boolean) { startIfPlaying(); followCar() }
+    override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
+        last = player.currentPosition
+        send(if (playWhenReady) "Unpause" else "Pause")
+    }
+    override fun onPlaybackStateChanged(playbackState: Int) {
+        if (playbackState == Player.STATE_ENDED || playbackState == Player.STATE_IDLE) {
+            if (player.currentMediaItem != null) last = player.currentPosition
+            finish()
+        }
+    }
+
+    @Suppress("DEPRECATION")
+    override fun onTracksChanged(tracks: Tracks) {
+        val owner = reporting?.account?.keyId ?: return
+        val song = active?.mediaId ?: return
+        for (group in tracks.groups) for (index in 0 until group.length) {
+            val entries = group.getTrackFormat(index).metadata ?: continue
+            for (i in 0 until entries.length()) {
+                val text = when (val tag = entries[i]) {
+                    is androidx.media3.extractor.metadata.flac.VorbisComment ->
+                        tag.value.takeIf { tag.key.uppercase() in setOf("LYRICS", "UNSYNCEDLYRICS", "SYNCEDLYRICS") }
+                    is androidx.media3.extractor.metadata.id3.BinaryFrame ->
+                        if (tag.id == "USLT") unsyncedId3(tag.data) else null
+                    else -> null
+                }
+                if (!text.isNullOrBlank() && text.length <= 512_000) {
+                    app.embedded.value = Embedded(owner, song, text)
+                    return
+                }
+            }
+        }
+    }
+
+    override fun onPlayerError(error: PlaybackException) {
+        if (error.errorCode != PlaybackException.ERROR_CODE_AUDIO_TRACK_INIT_FAILED &&
+            error.errorCode != PlaybackException.ERROR_CODE_AUDIO_TRACK_WRITE_FAILED) return
+        val item = player.currentMediaItem ?: return
+        val position = player.currentPosition
+        scope.launch {
+            // Let ExoPlayer finish dispatching STATE_IDLE before preparing again.
+            yield()
+            if (player.playerError !== error || item != player.currentMediaItem || !app.output.recover()) return@launch
+            player.applyEngine(Engine.TRACK,false)
+            player.seekTo(position)
+            player.prepare()
+        }
+    }
+
+    override fun onGetSession(controllerInfo: MediaSession.ControllerInfo): MediaSession = session
+
+    override fun onDestroy() {
+        finish()
+        app.prefs.unregisterOnSharedPreferenceChangeListener(observer)
+        scope.cancel()
+        app.buffer.clear(null)
+        app.output.attach(null)
+        player.removeListener(this)
+        session.release()
+        player.release()
+        super.onDestroy()
+    }
+}
