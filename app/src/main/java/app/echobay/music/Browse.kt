@@ -134,6 +134,53 @@ internal val tabs = listOf("首页" to Icons.Rounded.Home, "音乐库" to Icons.
     if (settings) Settings(model) { settings = false }
 }
 
+// All header controls share the same full-width frame, independent of the song index.
+@Composable private fun FavoritesHeader(
+    model: MusicModel,
+    rows: List<Entry>,
+    open: (Kind) -> Unit,
+    showLists: () -> Unit
+) {
+    Column(Modifier.fillMaxWidth().padding(horizontal = 20.dp)) {
+        Row(Modifier.fillMaxWidth().padding(vertical = 7.dp),
+            horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            listOf(Kind.HISTORY to Icons.Rounded.History, Kind.SAVED_PLAYLISTS to Icons.Rounded.Favorite)
+                .forEach { (kind, icon) ->
+                    Column(Modifier.weight(1f).glass(Round,Accent.copy(.085f))
+                        .clickable { open(kind) }.padding(15.dp)) {
+                        Icon(icon, null, Modifier.size(27.dp), tint = Accent)
+                        Spacer(Modifier.height(14.dp))
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Line(kind.label,16,bold = true,modifier = Modifier.weight(1f))
+                            Icon(Icons.Rounded.ChevronRight,null,Modifier.size(20.dp),tint = Soft)
+                        }
+                    }
+                }
+        }
+        Row(Modifier.fillMaxWidth().padding(vertical = 5.dp)
+            .glass(Round, Accent.copy(.07f)).clickable { showLists() }
+            .padding(start = 15.dp, end = 5.dp), verticalAlignment = Alignment.CenterVertically) {
+            Icon(Icons.AutoMirrored.Rounded.QueueMusic, null, tint = Accent)
+            Line("自建歌单",16,bold = true,modifier = Modifier.padding(start = 10.dp).weight(1f))
+            Line("${model.userLists.lists.size} 个",13,Soft)
+            Glyph(Icons.Rounded.ChevronRight,"查看自建歌单",Soft,21) { showLists() }
+        }
+        val pending = model.api?.let(model.favorites::pending) ?: 0
+        if (pending > 0) PulseTextButton(model::syncFavorites) {
+            Icon(Icons.Rounded.CloudUpload,null,Modifier.size(17.dp))
+            Text("  $pending 项待同步 · 立即重试")
+        }
+        Row(Modifier.fillMaxWidth().padding(top = 10.dp),
+            verticalAlignment = Alignment.CenterVertically) {
+            Line("我喜欢的音乐",21,bold = true,modifier = Modifier.weight(1f))
+            if (rows.isNotEmpty()) {
+                Glyph(Icons.Rounded.Shuffle,"随机播放收藏",Accent,21) { model.play(rows,rows.indices.random(),true) }
+                Glyph(Icons.Rounded.PlayArrow,"播放收藏",Accent,30) { model.play(rows,0) }
+            }
+        }
+    }
+}
+
 @Composable private fun Songs(model: MusicModel, query: Query, header: Entry?, visible: Boolean = true, showChart: (String) -> Unit = {}, open: (Kind, Entry?) -> Unit) {
     val page = remember(model.api, query) { model.page(query) }
     val scope = rememberCoroutineScope()
@@ -146,7 +193,7 @@ internal val tabs = listOf("首页" to Icons.Rounded.Home, "音乐库" to Icons.
     val latestGroups by rememberUpdatedState(groups)
     val rail = groups.size >= 2
     val personal = query.kind == Kind.FAVORITES
-    val itemInset = if (rail && personal) 27.dp else 0.dp
+    val itemInset = if (rail) 27.dp else 0.dp
     val leading = (if (header != null) 1 else 0) + (if (!grid) 1 else 0)
     val showOrigin = query.kind != Kind.LOCAL && model.api?.sources?.isNotEmpty() == true
     val home = query.kind == Kind.RECENT
@@ -194,44 +241,9 @@ internal val tabs = listOf("首页" to Icons.Rounded.Home, "音乐库" to Icons.
         scope.launch { refreshing = true; try { page.load(model, manual = true, indexed = indexed) } finally { refreshing = false } }
     }) {
         LazyColumn(Modifier.fillMaxSize(), state = page.scroll,
-            contentPadding = PaddingValues(end = if (rail && !personal) 27.dp else 0.dp, bottom = 18.dp)) {
+            contentPadding = PaddingValues(bottom = 18.dp)) {
             if (personal) item("personal") {
-                Row(Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 7.dp),
-                    horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                    listOf(Kind.HISTORY to Icons.Rounded.History, Kind.SAVED_PLAYLISTS to Icons.Rounded.Favorite)
-                        .forEach { (kind, icon) ->
-                            Column(Modifier.weight(1f).glass(Round,Accent.copy(.085f))
-                                .clickable { open(kind,null) }.padding(15.dp)) {
-                                Icon(icon, null, Modifier.size(27.dp), tint = Accent)
-                                Spacer(Modifier.height(14.dp))
-                                Row(verticalAlignment = Alignment.CenterVertically) {
-                                    Line(kind.label,16,bold = true,modifier = Modifier.weight(1f))
-                                    Icon(Icons.Rounded.ChevronRight,null,Modifier.size(20.dp),tint = Soft)
-                                }
-                            }
-                        }
-                }
-                Row(Modifier.fillMaxWidth().padding(horizontal = 20.dp,vertical = 5.dp)
-                    .glass(Round, Accent.copy(.07f)).clickable { lists = emptyList() }
-                    .padding(start = 15.dp, end = 5.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Icon(Icons.AutoMirrored.Rounded.QueueMusic, null, tint = Accent)
-                    Line("自建歌单",16,bold = true,modifier = Modifier.padding(start = 10.dp).weight(1f))
-                    Line("${model.userLists.lists.size} 个",13,Soft)
-                    Glyph(Icons.Rounded.ChevronRight,"查看自建歌单",Soft,21) { lists = emptyList() }
-                }
-                val pending = model.api?.let(model.favorites::pending) ?: 0
-                if (pending > 0) PulseTextButton(model::syncFavorites,Modifier.padding(start = 12.dp)) {
-                    Icon(Icons.Rounded.CloudUpload,null,Modifier.size(17.dp))
-                    Text("  $pending 项待同步 · 立即重试")
-                }
-                Row(Modifier.fillMaxWidth().padding(start = 20.dp,end = 12.dp,top = 10.dp),
-                    verticalAlignment = Alignment.CenterVertically) {
-                    Line("我喜欢的音乐",21,bold = true,modifier = Modifier.weight(1f))
-                    if (rows.isNotEmpty()) {
-                        Glyph(Icons.Rounded.Shuffle,"随机播放收藏",Accent,21) { model.play(rows,rows.indices.random(),true) }
-                        Glyph(Icons.Rounded.PlayArrow,"播放收藏",Accent,30) { model.play(rows,0) }
-                    }
-                }
+                FavoritesHeader(model, rows, open = { open(it, null) }, showLists = { lists = emptyList() })
             }
             // A stable first item keeps a fast chart response from anchoring
             // the viewport below the daily recommendations as they arrive.
@@ -262,7 +274,7 @@ internal val tabs = listOf("首页" to Icons.Rounded.Home, "音乐库" to Icons.
                 }
             }
             if (header != null) item {
-                Column(Modifier.fillMaxWidth().padding(12.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                Column(Modifier.fillMaxWidth().padding(end = itemInset).padding(12.dp), horizontalAlignment = Alignment.CenterHorizontally) {
                     Cover(header, Modifier.size(190.dp), 16, query.kind == Kind.ARTIST)
                     Spacer(Modifier.height(12.dp))
                     Line(header.title, 22, bold = true)
@@ -277,7 +289,7 @@ internal val tabs = listOf("首页" to Icons.Rounded.Home, "音乐库" to Icons.
                 }
             }
             if (rows.isNotEmpty() && !grid && query.kind != Kind.FAVORITES) item {
-                Row(Modifier.fillMaxWidth().padding(start = 20.dp, end = 10.dp, top = 4.dp, bottom = 6.dp),
+                Row(Modifier.fillMaxWidth().padding(start = 20.dp, end = 10.dp + itemInset, top = 4.dp, bottom = 6.dp),
                     verticalAlignment = Alignment.CenterVertically) {
                     if (home) Line("最近添加", 21, bold = true)
                     else PulseTextButton({ model.play(rows, 0) }) {
@@ -303,7 +315,7 @@ internal val tabs = listOf("首页" to Icons.Rounded.Home, "音乐库" to Icons.
                 }
                 if (grid) {
                     items((group.count + 1) / 2) { row ->
-                        Row(Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 10.dp),
+                        Row(Modifier.fillMaxWidth().padding(end = itemInset).padding(horizontal = 20.dp, vertical = 10.dp),
                             horizontalArrangement = Arrangement.spacedBy(16.dp)) {
                             repeat(2) { col ->
                                 val n = row * 2 + col

@@ -227,11 +227,18 @@ class ScreenTest {
             compose.onNodeWithText("我喜欢的音乐").assertIsDisplayed()
             compose.onNodeWithText("播放历史").assertIsDisplayed()
             compose.onNodeWithText("收藏歌单").assertIsDisplayed()
+            checkLetterRail()
             val leftCard = compose.onNodeWithText("播放历史").fetchSemanticsNode().boundsInRoot
             val rightCard = compose.onNodeWithText("收藏歌单").fetchSemanticsNode().boundsInRoot
             val rootWidth = compose.onRoot().fetchSemanticsNode().boundsInRoot.width
             Assert.assertEquals(leftCard.width,rightCard.width,1f)
             Assert.assertEquals(leftCard.left,rootWidth-rightCard.right,1f)
+            val playlists = compose.onNodeWithText("自建歌单").fetchSemanticsNode().boundsInRoot
+            Assert.assertEquals(leftCard.left, playlists.left, 1f)
+            Assert.assertEquals(rightCard.right, playlists.right, 1f)
+            val rail = compose.onNodeWithContentDescription("首字母索引").fetchSemanticsNode().boundsInRoot
+            val play = compose.onNodeWithContentDescription("播放收藏").fetchSemanticsNode().boundsInRoot
+            Assert.assertTrue("索引只能出现在收藏歌曲列表旁", rail.top >= play.bottom)
             capture("personal")
             val likedPage = model.page(Query(Kind.FAVORITES))
             val removed = likedPage.items.first()
