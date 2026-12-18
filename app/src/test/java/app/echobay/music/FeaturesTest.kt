@@ -1,0 +1,134 @@
+package app.echobay.music
+
+import kotlinx.coroutines.runBlocking
+import okhttp3.mockwebserver.*
+import org.junit.Assert.*
+import org.junit.Test
+
+class FeaturesTest {
+    private val account = Account("https://alpha.example.org","Luna","1","LocalToken","device")
+    private fun song(id: String, artist: String, genre: String = "Rock", count: Int = 0) =
+        Entry(id,"Song $id",artist,"Album",null,185000,false,"FLAC","Audio",1,genres=listOf(genre),plays=count)
+
+    @Test fun oldSessionAndServiceIsolation() {
+        val old = """{"base":"https://alpha.example.org","name":"Luna","id":"1","token":"LocalToken"}"""
+        val profiles = Profiles.decode(old,"device")
+        assertEquals(account, profiles.current)
+        val other = account.copy(base="https://beta.example.org", token="BetaToken")
+        val next = profiles.activate(other)
+        assertEquals(2, next.saved.size)
+        assertEquals(other, Profiles.decode(next.encode(),"device").current)
+        val replaced = next.activate(account.copy(token="Fresh"))
+        assertEquals(2, replaced.saved.size)
+        assertEquals("Fresh",replaced.current?.token)
+        assertEquals(other, replaced.without(replaced.current!!).current)
+        assertEquals(profiles,next.without(other))
+    }
+
+    @Test fun familiarArtistsAndVariety() {
+        val history = listOf(song("h","Nova","Folk",12))
+        val inventory = listOf(song("1","Nova","Folk"), song("2","Other","Folk"),song("3","Nova","Jazz"),
+            song("4","New"),song("5","Different"),song("6","Luna","Jazz"))
+        val recommendation = Ranker.rank(inventory, history, emptyList(),emptyList(),inventory,"one")
+        assertEquals("1",recommendation.picks.first().id)
+        assertTrue(recommendation.picks.none { it.id == "h" })
+        assertEquals(recommendation.picks.size,recommendation.picks.map { it.artist }.distinct().size)
+        val cold = Ranker.rank(inventory,emptyList(),emptyList(),emptyList(),emptyList(),"day1")
+        assertEquals(cold, Ranker.rank(inventory,emptyList(),emptyList(),emptyList(),emptyList(),"day1"))
+        assertNotEquals(cold.daily, Ranker.rank(inventory,emptyList(),emptyList(),emptyList(),emptyList(),"day2").daily)
+        assertTrue(cold.live.isEmpty())
+    }
+
+    @Test fun smartMixAndFallback() = runBlocking {
+        val web = MockWebServer()
+        web.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse {
+                val url = request.requestUrl!!
+                val id = when {
+                    url.encodedPath.endsWith("/Sessions") -> return MockResponse().setResponseCode(403)
+                    url.encodedPath.endsWith("/InstantMix") -> "mix"
+                    url.queryParameter("Filters") == "IsPlayed" -> "recent"
+                    url.queryParameter("IncludeItemTypes") == "Playlist" -> return MockResponse().setBody(
+                        """{"Items":[{"Id":"chart","Type":"Playlist","Name":"本周热歌榜"}]}""")
+                    url.encodedPath.endsWith("/Playlists/chart/Items") -> "hot"
+                    else -> "other"
+                }
+                return MockResponse().setBody("""{"Items":[{"Id":"$id","Name":"$id","Type":"Audio"}]}""")
+            }
+        }
+        web.start()
+        try {
+            val d = Emby(account.copy(base = web.url("/proxy").toString())).discover(listOf(song("new","N")))
+            assertEquals("hot", d.live.single().id)
+            assertEquals("服务歌单 · 本周热歌榜",d.liveLabel)
+            assertTrue(d.picks.any { it.id == "mix" })
+        } finally { web.shutdown() }
+    }
+
+    @Test fun liveOnlyIncludesOtherActivePermittedMusic() = runBlocking {
+        val web = MockWebServer()
+        web.enqueue(MockResponse().setBody("""[
+            {"UserId":"1","NowPlayingItem":{"Type":"Audio","Id":"self"}},
+            {"UserId":"2","NowPlayingItem":{"Type":"Movie","Id":"film"}},
+            {"UserId":"3","PlayState":{"IsPaused":true},"NowPlayingItem":{"Type":"Audio","Id":"pause"}},
+            {"UserId":"4","NowPlayingItem":{"Type":"Audio","Id":"ok"}},
+            {"UserId":"5","NowPlayingItem":{"Type":"Audio","Id":"hidden"}}]"""))
+        web.enqueue(MockResponse().setBody("""{"Items":[{"Id":"ok","Name":"Song"},{"Id":"notlive","Name":"other"}]}"""))
+        web.start()
+        try {
+            val songs = Emby(account.copy(base=web.url("/proxy").toString())).activeSongs()
+            assertEquals(listOf("ok"),songs.map { it.id })
+            assertEquals("/proxy/emby/Sessions",web.takeRequest().path)
+            assertEquals("ok,hidden",web.takeRequest().requestUrl!!.queryParameter("Ids"))
+        } finally { web.shutdown() }
+    }
+
+    @Test fun enhancedLyricsTimingAndSeek() {
+        val lrc = LyricParser.text("[offset:+200]\n[00:01.2]<00:01.20>海<00:02.20>风<00:03.20>\n[00:04.2][00:07.20]再来","音乐服")!!
+        assertEquals(-1,lrc.active(999))
+        assertEquals(0,lrc.active(1000))
+        assertEquals("海风",lrc.rows.first().text)
+        assertEquals(.5f,lrc.rows.first().fill(1500,4000),.001f)
+        assertEquals(1.75f,lrc.rows.first().fill(2750,4000),.001f)
+        assertEquals(2,lrc.active(7100))
+        assertEquals(1,lrc.active(4200))
+        assertEquals("逐字时间轴", lrc.mode)
+    }
+
+    @Test fun subtitleAndPlainFormats() {
+        val plain = LyricParser.text("春天\n夏天","文件")!!
+        assertFalse(plain.timed)
+        assertEquals(-1,plain.active(999))
+        val srt = LyricParser.text("1\n00:00:02,350 --> 00:00:05,000\n远方\n\n2\n00:00:06,010 --> 00:00:10,000\n大海","srt")!!
+        assertEquals(listOf(2350L,6010L),srt.rows.map { it.start })
+        val raw = byteArrayOf(3,101,110,103,0) + "山海".toByteArray()
+        assertEquals("山海",unsyncedId3(raw))
+        assertNull(LyricParser.text("<html>login</html>","no"))
+    }
+
+    @Test fun serverLrcAndTicksAndOnlinePrivacy() = runBlocking {
+        val web = MockWebServer()
+        web.enqueue(MockResponse().setBody("""{"MediaSources":[{"Id":"m1","MediaStreams":[{"Type":"Subtitle","Index":3,"Codec":"lrc"}]}]}"""))
+        web.enqueue(MockResponse().setBody("[00:02.34]你好"))
+        web.enqueue(MockResponse().setBody("{}"))
+        web.enqueue(MockResponse().setBody("""{"Lyrics":[{"Start":45000000,"Text":"时间"}]}"""))
+        web.enqueue(MockResponse().setBody("""{"syncedLyrics":"[00:00.2]Here","duration":185}"""))
+        web.start()
+        try {
+            val api = Emby(account.copy(base=web.url("/home").toString()))
+            val repo = LyricLibrary(onlineBase=web.url("/api/get"))
+            assertEquals(2340L,repo.server(api,"item")!!.rows.first().start)
+            assertEquals(4500L,repo.server(api,"two")!!.rows.first().start)
+            assertEquals("Here",repo.online(song("1","River"))!!.rows.first().text)
+            assertEquals("LocalToken",web.takeRequest().getHeader("X-Emby-Token"))
+            assertEquals("/home/emby/Items/item/m1/Subtitles/3/Stream.lrc",web.takeRequest().path)
+            web.takeRequest()
+            assertEquals("/home/emby/Audio/two/Lyrics",web.takeRequest().path)
+            val q=web.takeRequest()
+            assertNull(q.getHeader("X-Emby-Token"))
+            assertNull(q.getHeader("Authorization"))
+            assertEquals(setOf("track_name","artist_name","album_name","duration"),q.requestUrl!!.queryParameterNames)
+            assertFalse(q.path!!.contains("LocalToken"))
+        } finally { web.shutdown() }
+    }
+}
