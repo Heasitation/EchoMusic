@@ -1,0 +1,59 @@
+package app.echobay.music
+
+import org.json.JSONArray
+import org.json.JSONObject
+
+val Account.keyId get() = "$base|$user"
+val Account.shortName get() = base.substringAfter("://").substringBefore("/")
+
+// The first encrypted profile is always the active one. Keep the old single-login format readable.
+data class Profiles(val saved: List<Account> = emptyList(), private val aliases: Map<String,String> = emptyMap()) {
+    val current get() = saved.firstOrNull()
+    fun activate(account: Account) = copy(saved = listOf(account) + saved.filterNot { it.keyId == account.keyId })
+    fun without(account: Account) = Profiles(saved.filterNot { it.keyId == account.keyId }, aliases - account.keyId)
+
+    fun alias(account: Account) = aliases[account.keyId].orEmpty()
+    fun rename(account: Account, value: String): Profiles {
+        if (saved.none { it.keyId == account.keyId }) return this
+        val text = value.trim().replace(Regex("[\\r\\n]+"), " ")
+        return copy(aliases = if (text.isEmpty()) aliases - account.keyId else aliases + (account.keyId to text))
+    }
+
+    fun title(account: Account) = if (account.mode == SourceMode.SERVER)
+        alias(account).ifEmpty { account.shortName } else account.name
+
+    // Short labels are also used outside the picker, where there is no second line for the username.
+    fun label(account: Account): String {
+        val title = title(account)
+        val same = saved.filter { title(it).equals(title, ignoreCase = true) }
+        if (same.size < 2) return title
+        if (same.count { it.shortName == account.shortName } == 1) return "$title · ${account.shortName}"
+        if (same.count { it.name == account.name } == 1) return "$title · ${account.name}"
+        return "$title · ${account.base.substringAfter("://").trimEnd('/')}"
+    }
+
+    fun encode(): String {
+        val rows = JSONArray()
+        saved.forEach { a ->
+            rows.put(JSONObject().put("base", a.base).put("name", a.name).put("id", a.user).put("token", a.token)
+                .put("alias", aliases[a.keyId]))
+        }
+        return JSONObject().put("profiles", rows).toString()
+    }
+
+    companion object {
+        fun decode(raw: String, device: String): Profiles {
+            val obj = JSONObject(raw)
+            val rows = obj.optJSONArray("profiles") ?: JSONArray().put(obj)
+            val aliases = mutableMapOf<String,String>()
+            val saved = List(rows.length()) { i ->
+                val row = rows.getJSONObject(i)
+                val account = Account(row.getString("base"), row.getString("name"), row.getString("id"), row.getString("token"), device)
+                val alias = row.optString("alias").trim()
+                if (alias.isNotEmpty()) aliases[account.keyId] = alias
+                account
+            }.distinctBy { it.keyId }
+            return Profiles(saved, aliases)
+        }
+    }
+}

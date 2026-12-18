@@ -1,0 +1,78 @@
+package app.echobay.music
+
+import androidx.test.core.app.ApplicationProvider
+import kotlinx.coroutines.runBlocking
+import okhttp3.mockwebserver.*
+import org.junit.Assert.*
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
+
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [35])
+class SyncTest {
+    private val app get() = ApplicationProvider.getApplicationContext<TideApp>()
+    private val item = Entry("7","夏日回声","潮汐乐队","夏天",null,210000,false,"FLAC","Audio",1,"a")
+
+    @Test fun offlineFavoriteSurvivesRestartAndUploadsToCorrectSource() = runBlocking {
+        MockWebServer().use { web ->
+            web.start()
+            val first = Emby(Account(web.url("/").toString(),"a","a","first-token","d"))
+            val second = Emby(first.account.copy(name = "b",user = "b",token = "second-token"))
+            val all = combine(listOf(first,second))
+            val prefs = app.getSharedPreferences("test-outbox",0)
+            val outbox = FavoriteSync(prefs)
+            val hit = second.scoped(item)
+            outbox.put(all,hit,true)
+            assertEquals(0,web.requestCount)
+            assertEquals(listOf(hit.copy(favorite = true)),outbox.overlay(all,Kind.FAVORITES,emptyList()))
+            assertTrue(outbox.overlay(first,Kind.FAVORITES,emptyList()).isEmpty())
+            assertEquals(true,outbox.value(second,item))
+            web.enqueue(MockResponse().setResponseCode(503))
+            assertEquals(0,outbox.flush(listOf(first,second)))
+            val restored = FavoriteSync(prefs)
+            assertEquals(1,restored.pending(second))
+            assertFalse(prefs.all.toString().contains("second-token"))
+            web.enqueue(MockResponse().setResponseCode(204))
+            assertEquals(1,restored.flush(listOf(first,second)))
+            assertEquals(0,restored.pending(all))
+            repeat(2) {
+                val request = web.takeRequest()
+                assertEquals("POST",request.method)
+                assertEquals("/emby/Users/b/FavoriteItems/7",request.path)
+                assertEquals("second-token",request.getHeader("X-Emby-Token"))
+            }
+        }
+    }
+
+    @Test fun finalToggleWinsAndPlaylistIsSeparate() = runBlocking {
+        MockWebServer().use { web ->
+            web.start()
+            val api = Emby(Account(web.url("/").toString(),"a","a","test","d"))
+            val changes = FavoriteSync(app.getSharedPreferences("test-playlist",0))
+            val playlist = item.copy(type = "Playlist")
+            changes.put(api,playlist,true)
+            assertTrue(changes.overlay(api,Kind.FAVORITES,emptyList()).isEmpty())
+            assertEquals(1,changes.overlay(api,Kind.SAVED_PLAYLISTS,emptyList()).size)
+            changes.put(api,playlist,false)
+            assertTrue(changes.overlay(api,Kind.SAVED_PLAYLISTS,listOf(playlist)).isEmpty())
+            web.enqueue(MockResponse().setResponseCode(204))
+            assertEquals(1,changes.flush(listOf(api)))
+            assertEquals("DELETE",web.takeRequest().method)
+            assertEquals(1,web.requestCount)
+            changes.put(api,item,true)
+            changes.drop(api)
+            assertEquals(0,changes.pending(api))
+        }
+    }
+
+    @Test fun localOnlyHasNoUpload() {
+        val phone = localSource(app)
+        val changes = FavoriteSync(app.getSharedPreferences("test-phone",0))
+        changes.put(phone,item,true)
+        assertEquals(0,changes.pending(phone))
+        assertEquals(true,changes.value(phone,item))
+        assertTrue(app.prefs.getStringSet("phone.favorites",emptySet())!!.contains("7"))
+    }
+}
