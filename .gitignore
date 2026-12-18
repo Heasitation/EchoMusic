@@ -36,6 +36,10 @@ keystores/
 *.pfx
 *.pem
 *.key
+*.pass
+*.aesgcm
+*.kdbx
+*.gpg
 key.properties
 keystore.properties
 signing.properties
