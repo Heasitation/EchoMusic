@@ -1,0 +1,83 @@
+package app.echobay.music
+
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.File
+import java.security.MessageDigest
+import javax.crypto.Cipher
+import javax.crypto.SecretKey
+import javax.crypto.spec.GCMParameterSpec
+import kotlinx.coroutines.*
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+
+internal fun digest(value: String) = MessageDigest.getInstance("SHA-256")
+    .digest(value.toByteArray()).joinToString("") { "%02x".format(it) }
+
+data class ShelfSnapshot(val items: List<Entry>, val albums: List<Entry>, val total: Int,
+                         val discovery: Discovery? = null, val chartTime: Long = 0)
+
+class LibraryCache(private val root: File, private val key: () -> SecretKey) {
+    private val mutex = Mutex()
+    private fun folder(owner: String) = File(root, digest(owner))
+    private fun file(owner: String, query: Query) = File(folder(owner), digest("music-v2:${query.kind}:${query.key}"))
+    private fun pack(items: List<Entry>) = JSONArray().also { rows ->
+        items.forEach { s ->
+            rows.put(JSONArray().put(s.id).put(s.title).put(s.artist).put(s.album).put(s.artwork ?: "")
+                .put(s.duration).put(s.favorite).put(s.format).put(s.type).put(s.number).put(s.albumId)
+                .put(JSONArray(s.genres)).put(s.plays).put(s.rating))
+        }
+    }
+    private fun unpack(rows: JSONArray) = List(rows.length()) { index ->
+        val r = rows.getJSONArray(index)
+        Entry(r.getString(0),r.getString(1),r.getString(2),r.getString(3),r.getString(4).ifEmpty { null },
+            r.getLong(5),r.getBoolean(6),r.getString(7),r.getString(8),r.getInt(9),r.getString(10),
+            r.getJSONArray(11).let { g -> List(g.length()) { g.getString(it) } },r.getInt(12),r.getDouble(13))
+    }
+
+    suspend fun write(owner: String, query: Query, snapshot: ShelfSnapshot) = withContext(Dispatchers.IO) {
+        if (query.kind == Kind.SEARCH) return@withContext
+        mutex.withLock {
+            runCatching {
+                val f = file(owner,query)
+                val dir = folder(owner).apply { mkdirs() }
+                val obj = JSONObject().put("items",pack(snapshot.items.take(50))).put("albums",pack(snapshot.albums))
+                    .put("total",snapshot.total).put("time",snapshot.chartTime)
+                snapshot.discovery?.let { d ->
+                    obj.put("daily",pack(d.daily)).put("picks",pack(d.picks)).put("live",pack(d.live))
+                        .put("history",pack(d.history)).put("source",d.liveLabel).put("reason",d.reason)
+                }
+                val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+                cipher.init(Cipher.ENCRYPT_MODE, key())
+                cipher.updateAAD((owner+f.name).toByteArray())
+                val tmp = File(dir, f.name+".tmp")
+                tmp.writeBytes(cipher.iv + cipher.doFinal(obj.toString().toByteArray()))
+                tmp.renameTo(f)
+                dir.listFiles()?.sortedByDescending { it.lastModified() }?.drop(36)?.forEach { it.delete() }
+            }
+        }
+        Unit
+    }
+
+    suspend fun read(owner: String, query: Query): ShelfSnapshot? = withContext(Dispatchers.IO) {
+        if (query.kind == Kind.SEARCH) return@withContext null
+        mutex.withLock {
+            runCatching {
+                val f = file(owner,query)
+                if (!f.exists() || System.currentTimeMillis() - f.lastModified() > 7 * 86400000L) return@runCatching null
+                val bytes = f.readBytes()
+                val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+                cipher.init(Cipher.DECRYPT_MODE, key(), GCMParameterSpec(128,bytes.copyOfRange(0,12)))
+                cipher.updateAAD((owner+f.name).toByteArray())
+                val data = JSONObject(String(cipher.doFinal(bytes,12,bytes.size-12)))
+                fun items(k: String) = unpack(data.getJSONArray(k))
+                val discovery = if (data.has("daily")) Discovery(items("daily"),items("picks"),
+                    items("history"),items("live"),data.getString("source"),data.getString("reason")) else null
+                ShelfSnapshot(items("items"),items("albums"),data.getInt("total"),discovery,data.optLong("time"))
+            }.getOrNull()
+        }
+    }
+    suspend fun discard(owner: String) = withContext(Dispatchers.IO) {
+        mutex.withLock { folder(owner).deleteRecursively() }
+    }
+}
