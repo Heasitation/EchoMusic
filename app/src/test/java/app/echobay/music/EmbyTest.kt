@@ -1,0 +1,113 @@
+package app.echobay.music
+
+import kotlinx.coroutines.runBlocking
+import okhttp3.*
+import okhttp3.mockwebserver.MockResponse
+import okhttp3.mockwebserver.MockWebServer
+import org.json.JSONObject
+import org.junit.*
+import org.junit.Assert.*
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+
+class EmbyTest {
+    private val server = MockWebServer()
+    private lateinit var api: Emby
+    @Before fun setup() {
+        server.start()
+        api = Emby(Account(server.url("/music").toString(), "listener", "user01", "testtoken", "phone"))
+    }
+    @After fun stop() { server.shutdown() }
+
+    @Test fun providerAddresses() {
+        assertEquals("https://host.example:8920/sub", address("host.example:8920/sub/emby/"))
+        assertEquals("http://music.example:8096", address("http://music.example:8096/web/index.html#!/home"))
+        assertEquals("https://host.example/sub", address("https://host.example/sub/emby/web/"))
+        assertTrue(runCatching { address("file:///tmp") }.isFailure)
+        assertTrue(runCatching { address("https://a:b@host.example") }.isFailure)
+    }
+
+    @Test fun loginAndPage() = runBlocking {
+        server.enqueue(MockResponse().setBody("""{"User":{"Id":"u","Name":"听众"},"AccessToken":"sample"}"""))
+        val account = Emby.login(server.url("/proxy/emby/").toString(), "听众", "p&+#", "phone")
+        val login = server.takeRequest()
+        assertEquals("/proxy/emby/Users/AuthenticateByName", login.path)
+        assertEquals("POST", login.method)
+        assertEquals("p&+#", JSONObject(login.body.readUtf8()).getString("Pw"))
+        assertTrue(login.getHeader("Authorization")!!.contains("DeviceId=\"phone\""))
+        assertNull(login.getHeader("X-Emby-Token"))
+        server.enqueue(MockResponse().setBody("""{"TotalRecordCount":51,"Items":[{"Id":"15","Name":"海","Artists":["甲","乙"],"AlbumId":"7","AlbumPrimaryImageTag":"art","RunTimeTicks":1810000000,"UserData":{"IsFavorite":true}}]}"""))
+        val result = Emby(account).load(Query(Kind.SEARCH, "海 + 星&月"), 50)
+        val request = server.takeRequest()
+        assertEquals("sample", request.getHeader("X-Emby-Token"))
+        assertEquals("/proxy/emby/Users/u/Items", request.requestUrl!!.encodedPath)
+        assertEquals("海 + 星&月", request.requestUrl!!.queryParameter("SearchTerm"))
+        assertEquals("50", request.requestUrl!!.queryParameter("StartIndex"))
+        assertEquals("Audio", request.requestUrl!!.queryParameter("IncludeItemTypes"))
+        val song = result.items.single()
+        assertEquals(181000L, song.duration)
+        assertEquals("甲 / 乙", song.artist)
+        assertTrue(song.favorite)
+        assertTrue(song.artwork!!.contains("/Items/7/Images/Primary"))
+        assertFalse(song.artwork!!.contains("sample"))
+    }
+
+    @Test fun playbackAndFavorite() = runBlocking {
+        for (event in listOf("Start", "Pause", "Unpause", "TimeUpdate", "Stop")) {
+            server.enqueue(MockResponse().setResponseCode(204))
+            api.report("19", "stream", event, 23000, event == "Pause")
+            val req = server.takeRequest()
+            val body = JSONObject(req.body.readUtf8())
+            val suffix = when (event) { "Start" -> ""; "Stop" -> "/Stopped"; else -> "/Progress" }
+            assertEquals("/music/emby/Sessions/Playing$suffix", req.path)
+            assertEquals(230000000L, body.getLong("PositionTicks"))
+            assertEquals("stream", body.getString("PlaySessionId"))
+            if (suffix == "/Progress") assertEquals(event, body.getString("EventName"))
+        }
+        for (liked in listOf(true, false)) {
+            server.enqueue(MockResponse().setResponseCode(204))
+            api.favorite("19", liked)
+            val req = server.takeRequest()
+            assertEquals(if (liked) "POST" else "DELETE", req.method)
+            assertEquals("/music/emby/Users/user01/FavoriteItems/19", req.path)
+        }
+    }
+
+    @Test fun streamAndRange() {
+        val client = Network.streamClient { api.account }
+        for (rate in listOf(0, 128000, 320000)) {
+            server.enqueue(MockResponse().setResponseCode(206).setBody("partial"))
+            val url = api.stream("31", "session1", rate)
+            assertNull(url.queryParameter("api_key"))
+            client.newCall(Request.Builder().url(url).header("Range","bytes=10-16").build())
+                .execute().use { assertEquals("partial", it.body!!.string()) }
+            val req = server.takeRequest()
+            assertEquals("testtoken", req.requestUrl!!.queryParameter("api_key"))
+            assertEquals("session1", req.requestUrl!!.queryParameter("PlaySessionId"))
+            assertEquals("bytes=10-16", req.getHeader("Range"))
+            assertEquals("/music/emby/Audio/31/" + if (rate == 0) "universal" else "master.m3u8", req.requestUrl!!.encodedPath)
+        }
+    }
+
+    @Test fun rejectExpired() = runBlocking {
+        server.enqueue(MockResponse().setResponseCode(401))
+        val e = runCatching { api.load(Query(Kind.ALL)) }.exceptionOrNull()
+        assertEquals(401, (e as ApiFailure).status)
+    }
+
+    @Test fun realtime() {
+        val notified = CountDownLatch(1)
+        val closed = CountDownLatch(1)
+        server.enqueue(MockResponse().withWebSocketUpgrade(object : WebSocketListener() {
+            override fun onOpen(webSocket: WebSocket, response: Response) {
+                webSocket.send("""{"MessageType":"LibraryChanged","Data":{"ItemsAdded":["19"]}}""")
+            }
+            override fun onClosing(webSocket: WebSocket, code: Int, reason: String) { webSocket.close(1000, null) }
+        }))
+        val socket = api.watch({ notified.countDown() }, { closed.countDown() })
+        assertTrue(notified.await(5, TimeUnit.SECONDS))
+        assertEquals("/music/embywebsocket", server.takeRequest().requestUrl!!.encodedPath)
+        socket.close(1000, "done")
+        assertTrue(closed.await(5, TimeUnit.SECONDS))
+    }
+}
