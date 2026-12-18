@@ -1,0 +1,142 @@
+package app.echobay.music
+
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import org.json.JSONObject
+
+// Keep the standard Emby query fast. Negotiate a different route only on the
+// first page of an unfiltered song list, never on an empty search or favorite.
+internal class MusicCatalog(private val api: Emby) {
+    private val gate = Mutex()
+    private val userPath = "Users/${api.account.user}/Items"
+    private data class Route(val shared: Boolean, val mediaFilter: Boolean, val parents: List<String> = emptyList())
+    @Volatile private var selected: Route? = null
+    private val primary = Route(false,false)
+
+    private suspend fun query(route: Route, p: Map<String,String>, offset: Int, limit: Int): Page {
+        val args = p.toMutableMap()
+        if (route.mediaFilter) {
+            args.remove("IncludeItemTypes")
+            args["MediaTypes"] = "Audio"
+        }
+        if (route != primary) args.keys.removeAll(listOf("Fields", "ImageTypeLimit", "EnableImages"))
+        if (route != primary && args["SortBy"] == "DateCreated,SortName") args["SortBy"] = "DateCreated"
+        val path = if (route.shared) {
+            args["UserId"] = api.account.user
+            "Items"
+        } else userPath
+        if (route.parents.isEmpty() || args.containsKey("ParentId"))
+            return api.readPage(path, args, offset, limit, songsOnly = true)
+
+        // Treat views as consecutive ranges, keeping the page boundary stable
+        // when an account has more than one music library.
+        val rows = mutableListOf<Entry>()
+        var total = 0
+        var exact = true
+        var failure: Exception? = null
+        for (parent in route.parents) {
+            val start = (offset - total).coerceAtLeast(0)
+            val size = (limit - rows.size).coerceAtLeast(1)
+            val params = args + mapOf("ParentId" to parent, "StartIndex" to start.toString(), "Limit" to size.toString())
+            val page = try {
+                api.readPage(path, params, start, size, songsOnly = true)
+            } catch (e: ApiFailure) {
+                if (e.status !in setOf(403,404)) throw e
+                failure = e
+                exact = false
+                continue
+            }
+            rows.addAll(page.items.take(limit - rows.size))
+            total += page.total
+            exact = exact && page.exactTotal
+            if (!page.exactTotal && page.items.size >= size && rows.size >= limit) break
+        }
+        if (failure != null && rows.isEmpty()) throw failure
+        return Page(rows, total, exactTotal = exact)
+    }
+
+    suspend fun load(kind: Kind, args: Map<String,String>, offset: Int, limit: Int): Page {
+        val root = kind == Kind.RECENT || kind == Kind.ALL
+        if (!root || offset > 0) return query(selected ?: primary, args, offset, limit)
+        return gate.withLock {
+            var unavailable: Exception? = null
+            var empty: Page? = null
+            suspend fun attempt(route: Route): Page? {
+                val result = try { query(route,args,offset,limit) }
+                catch (e: org.json.JSONException) {
+                    unavailable = e
+                    return null
+                }
+                catch (e: ApiFailure) {
+                    if (e.status !in setOf(400,404,405,422,501) && !(route.shared && e.status == 403 && empty != null)) throw e
+                    unavailable = e
+                    return null
+                }
+                if (result.items.isNotEmpty()) {
+                    selected = route
+                    return result
+                }
+                if (empty == null) empty = result
+                return null
+            }
+            val previous = selected
+            val routes = listOfNotNull(previous, primary, Route(true,false), Route(false,true)).distinct()
+            for (route in routes) attempt(route)?.let { return@withLock it }
+            val views = try { api.request("Users/${api.account.user}/Views").getJSONArray("Items") }
+            catch (e: CancellationException) { throw e }
+            catch (e: Exception) {
+                if (e is ApiFailure && e.status in listOf(401,403,429)) throw e
+                return@withLock (empty ?: throw (unavailable ?: e)).copy(
+                    notice = "全库没有返回单曲，暂时无法读取此账号的媒体库列表。")
+            }
+            var music = 0
+            val parents = (0 until views.length()).mapNotNull { i ->
+                val view = views.optJSONObject(i) ?: return@mapNotNull null
+                val type = if (view.isNull("CollectionType")) "" else view.optString("CollectionType").lowercase()
+                if (type == "music") music++
+                if (type !in setOf("music","mixed","folders","")) return@mapNotNull null
+                view.optString("Id").takeIf { it.isNotBlank() && it != "null" }
+            }.distinct()
+            if (parents.isNotEmpty()) {
+                for (route in listOf(Route(false,false,parents), Route(true,false,parents), Route(false,true,parents))) {
+                    if (route != previous) attempt(route)?.let { return@withLock it }
+                }
+            }
+            if (empty == null) throw unavailable ?: ApiFailure(404, "服务商未提供歌曲列表接口")
+            selected = null
+            val notice = when {
+                music > 0 -> "账号可见 ${music} 个音乐库，但服务商没有返回可播放的单曲。"
+                views.length() == 0 -> "此账号没有可见的音乐库，请向服务商确认账号权限。"
+                else -> "此账号未发现独立音乐库或单曲，请向服务商确认是否开放音乐。"
+            }
+            empty!!.copy(notice = notice)
+        }
+    }
+}
+
+internal data class ResourceCounts(val songs: Long?, val albums: Long?, val artists: Long?) {
+    fun musicTotals() = listOf("歌曲" to songs, "专辑" to albums, "艺人" to artists).map { (label, value) ->
+        label to (value?.let { "%,d".format(java.util.Locale.US,it) } ?: "—")
+    }
+
+}
+
+internal suspend fun Emby.resources(): ResourceCounts {
+    suspend fun <T> optional(block: suspend () -> T): T? = try { block() }
+    catch (e: CancellationException) { throw e }
+    catch (e: Exception) {
+        if (e is ApiFailure && e.status in setOf(401,429)) throw e
+        null
+    }
+    val data = optional { request("Items/Counts",mapOf("UserId" to account.user)) } ?: JSONObject()
+    fun number(vararg names: String) = names.firstNotNullOfOrNull { key -> data.optLong(key,-1).takeIf { it >= 0 } }
+    suspend fun count(kind: Kind) = optional {
+        val page = load(Query(kind), limit = 1)
+        page.total.toLong().takeIf { page.exactTotal }
+    }
+    val songs = number("SongCount","AudioCount")
+    return ResourceCounts(if (songs == null || songs == 0L) count(Kind.ALL) ?: songs else songs,
+        number("AlbumCount","MusicAlbumCount") ?: count(Kind.ALBUMS),
+        number("ArtistCount","MusicArtistCount") ?: count(Kind.ARTISTS))
+}
