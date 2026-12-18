@@ -1,0 +1,126 @@
+@file:androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
+package app.echobay.music
+
+import android.net.Uri
+import androidx.media3.common.Player
+import androidx.media3.datasource.DataSpec
+import androidx.media3.exoplayer.ExoPlayer
+import androidx.test.core.app.ApplicationProvider
+import kotlinx.coroutines.*
+import okhttp3.mockwebserver.*
+import okio.Buffer
+import org.junit.*
+import org.junit.Assert.*
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
+
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [35])
+class QueueCacheTest {
+    private val app get() = ApplicationProvider.getApplicationContext<TideApp>()
+    @Test fun cacheReusedAndSeparatedByAccount() = runBlocking {
+        MockWebServer().use { web ->
+            web.start()
+            val cache = app.buffer
+            cache.configure(BufferOptions(16,true))
+            val uri = Uri.parse(web.url("/emby/Audio/id/universal?PlaySessionId=1").toString())
+            web.enqueue(MockResponse().setBody("first").setHeader("Content-Type","audio/mpeg"))
+            web.enqueue(MockResponse().setBody("other").setHeader("Content-Type","audio/mpeg"))
+            assertEquals(5L,cache.buffer("one",uri))
+            fun read(owner: String): String {
+                val source = cache.playback { owner }.createDataSource()
+                try {
+                    source.open(DataSpec(uri))
+                    val data = ByteArray(5)
+                    assertEquals(5,source.read(data,0,5))
+                    return String(data)
+                } finally { source.close() }
+            }
+            assertEquals("first",read("one"))
+            assertEquals(1,web.requestCount)
+            assertEquals("other",read("two"))
+            assertEquals(2,web.requestCount)
+            val hls = Uri.parse(web.url("/emby/Audio/id/master.m3u8").toString())
+            web.enqueue(MockResponse().setBody("#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=128000\nindex.m3u8\n"))
+            web.enqueue(MockResponse().setBody("#EXTM3U\n#EXT-X-TARGETDURATION:6\n#EXTINF:6,\nfirst.ts\n#EXT-X-ENDLIST\n"))
+            web.enqueue(MockResponse().setBody("music"))
+            assertEquals(5L,cache.buffer("one",hls))
+            assertEquals(5,web.requestCount)
+            web.enqueue(MockResponse().setBody(Buffer().write(ByteArray(3*1024*1024))))
+            val huge = Uri.parse(web.url("/emby/Audio/large/universal").toString())
+            assertEquals(2097152L,cache.buffer("one",huge,capacity = 4 * MB))
+            cache.measure()
+            assertTrue(cache.state.value.bytes in 2097152L..2097252L)
+            cache.clear(null)
+            assertEquals(0L,cache.state.value.bytes)
+            cache.configure(BufferOptions(0,true))
+            assertEquals(0L,cache.buffer("one",uri))
+            assertEquals(6,web.requestCount)
+        }
+    }
+
+    @Test fun seamlessContinuationAndSeek() = runBlocking {
+        MockWebServer().use { web ->
+            web.start()
+            val cache = app.buffer
+            cache.configure(BufferOptions(16,true))
+            val uri = Uri.parse(web.url("/song").toString())
+            val bytes = ByteArray(180000) { i -> (i % 199).toByte() }
+            val cut = 80000
+            web.enqueue(MockResponse().setBody(Buffer().write(bytes)))
+            web.enqueue(MockResponse().setResponseCode(206).setHeader("Content-Range","bytes 80000-179999/180000")
+                .setBody(Buffer().write(bytes,cut,bytes.size-cut)))
+            assertEquals(cut.toLong(),cache.buffer("one",uri,capacity = cut*2L))
+            val source = cache.playback { "one" }.createDataSource()
+            assertEquals(bytes.size.toLong(),source.open(DataSpec(uri)))
+            val joined = ByteArray(bytes.size)
+            var pos = 0
+            while (pos < joined.size) {
+                val n = source.read(joined,pos,joined.size-pos)
+                assertTrue(n > 0)
+                pos += n
+            }
+            source.close()
+            assertArrayEquals(bytes,joined)
+            web.takeRequest()
+            assertEquals("bytes=80000-",web.takeRequest().getHeader("Range"))
+            val seek = DataSpec.Builder().setUri(uri).setPosition(100).setLength(7).build()
+            assertEquals(7L,source.open(seek))
+            val buffer = ByteArray(7)
+            assertEquals(7,source.read(buffer,0,7))
+            assertArrayEquals(bytes.copyOfRange(100,107),buffer)
+            assertEquals(-1,source.read(buffer,0,7))
+            source.close()
+            assertEquals(2,web.requestCount)
+            cache.pressure()
+            assertEquals(0L,cache.state.value.bytes)
+            assertEquals(0,cache.state.value.limitMb)
+        }
+    }
+
+    @Test fun capacityTracksFreeMemory() {
+        assertEquals(48,safeBudget(-1,256*MB,180*MB,1024*MB,false))
+        assertEquals(8,safeBudget(-1,256*MB,30*MB,512*MB,false))
+        assertEquals(16,safeBudget(16,512*MB,320*MB,2048*MB,false))
+        assertEquals(0,safeBudget(64,512*MB,320*MB,2048*MB,true))
+    }
+
+    @Test fun followsPlayOrder() {
+        val player = ExoPlayer.Builder(app).build()
+        val api = Emby(Account("https://example.org","u","u","sample","d"))
+        val items = (1..5).map { api.media(Entry("$it","name","artist","",null,10,false,"","Audio",1),0) }
+        try {
+            player.setMediaItems(items,3,0)
+            assertEquals(1,upcoming(player,2).size)
+            player.repeatMode = Player.REPEAT_MODE_ALL
+            assertEquals(listOf("5","1"),upcoming(player,2).map { it.uri.pathSegments[2] })
+            player.shuffleModeEnabled = true
+            val shuffled = upcoming(player,3)
+            assertEquals(player.nextMediaItemIndex+1,shuffled.first().uri.pathSegments[2].toInt())
+            assertEquals(3,shuffled.distinct().size)
+            player.repeatMode = Player.REPEAT_MODE_ONE
+            assertTrue(upcoming(player,2).isEmpty())
+        } finally { player.release() }
+    }
+}
