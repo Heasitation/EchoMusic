@@ -1,0 +1,795 @@
+package app.echobay.music
+
+import android.app.Application
+import android.content.ComponentName
+import android.widget.Toast
+import androidx.compose.runtime.*
+import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.viewModelScope
+import androidx.media3.common.*
+import androidx.media3.session.MediaController
+import androidx.media3.session.SessionToken
+import coil.imageLoader
+import kotlinx.coroutines.*
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.sync.withPermit
+import org.json.JSONException
+import java.net.UnknownHostException
+import javax.net.ssl.SSLException
+
+fun Throwable.userMessage(): String = when (this) {
+    is ApiFailure, is IllegalArgumentException -> message ?: "请检查输入"
+    is JSONException -> "服务器没有返回标准 Emby 数据，请确认地址"
+    is UnknownHostException -> "找不到服务器，请检查域名和网络"
+    is SSLException -> "服务器证书验证失败，请核对服务地址"
+    else -> "无法连接服务器，请检查网络和端口后重试"
+}
+
+class MusicModel(application: Application) : AndroidViewModel(application), Player.Listener {
+    private val app = application as TideApp
+    var api by mutableStateOf(app.api)
+        internal set
+    var profiles by mutableStateOf(app.profiles)
+        internal set
+    internal val resources = mutableStateMapOf<String, ResourceCounts>()
+    internal val countErrors = mutableStateMapOf<String, String>()
+    internal val counting = mutableStateMapOf<String, Boolean>()
+    private val countedAt = mutableMapOf<String, Long>()
+    private val countSlots = kotlinx.coroutines.sync.Semaphore(2)
+
+    var phoneAllowed by mutableStateOf(app.canReadSongs() && app.prefs.getBoolean("phone.enabled",false))
+        private set
+    val phone by lazy { localSource(app) }
+    fun selectMode(mode: SourceMode) {
+        if (mode == SourceMode.PHONE && !app.canReadSongs()) {
+            toast("请在系统设置中允许潮音读取音乐和音频")
+            return
+        }
+        if (updateProfiles(profiles,mode)) phoneAllowed = app.canReadSongs() && app.prefs.getBoolean("phone.enabled",false)
+    }
+    internal fun refreshCounts(force: Boolean = false) {
+        val accounts = if (phoneAllowed) profiles.saved + phone.account else profiles.saved
+        for (account in accounts) {
+            val key = account.keyId
+            if (counting[key] == true) continue
+            val last = countedAt[key]
+            if (!force && last != null && android.os.SystemClock.elapsedRealtime() - last < 300_000) continue
+            counting[key] = true
+            countErrors.remove(key)
+            val server = api?.leaves?.find { it.account == account } ?: if (account == phone.account) phone else Emby(account)
+            if (force) server.local?.invalidate()
+            viewModelScope.launch {
+                try {
+                    val result = countSlots.withPermit { server.resources() }
+                    if (account in profiles.saved || server.local != null) {
+                        resources[key] = result
+                        countedAt[key] = android.os.SystemClock.elapsedRealtime()
+                    }
+                } catch (e: CancellationException) { throw e }
+                catch (e: Exception) {
+                    if (account in profiles.saved || server.local != null) { resources.remove(key); countErrors[key] = e.userMessage() }
+                } finally { counting.remove(key) }
+            }
+        }
+    }
+
+    internal val buffer get() = app.buffer
+    var palette by mutableIntStateOf(app.prefs.getInt("colors", 0))
+        private set
+    fun setColors(index: Int) {
+        palette = index
+        app.prefs.edit().putInt("colors",index).apply()
+    }
+    var adding by mutableStateOf(false)
+    internal var lyricAlign by mutableIntStateOf(app.prefs.getInt("lyricAlign",0).coerceIn(0,2))
+        private set
+    internal fun alignLyrics(value: Int) {
+        lyricAlign = value.coerceIn(0,2)
+        app.prefs.edit().putInt("lyricAlign",lyricAlign).apply()
+    }
+    internal var showPhoneLibrary by mutableStateOf(false)
+    internal fun includePhone() {
+        if (!app.canReadSongs()) return
+        app.prefs.edit().putBoolean("phone.enabled",true).apply()
+        selectMode(SourceMode.ALL)
+        showPhoneLibrary = true
+    }
+    var onlineLyrics by mutableStateOf(app.prefs.getBoolean("lrclib", false))
+        private set
+    fun allowOnline(allow: Boolean) {
+        onlineLyrics = allow
+        app.prefs.edit().putBoolean("lrclib", allow).apply()
+        lyricsCache.evictAll()
+        readyKey = ""
+        current?.let { prepareSong(it, true) }
+    }
+    val embedded = app.embedded
+    var discovery by mutableStateOf(Discovery())
+    private var discoveryJob: Job? = null
+    private var lastUpdate = 0L
+    private var lastDay = java.time.LocalDate.MIN
+    val library get() = app.library
+    private val pages = android.util.LruCache<Query,Collection>(36)
+    private var homePage = Collection(Query(Kind.RECENT))
+    internal var charts = PublicCharts(folder = java.io.File(app.cacheDir,"charts"))
+    internal var boards by mutableStateOf<List<ChartBoard>>(emptyList())
+    internal var chartsLoading by mutableStateOf(false)
+    internal var matching by mutableStateOf<ChartEntry?>(null)
+    internal var missed by mutableStateOf<ChartEntry?>(null)
+    internal var matchError by mutableStateOf("")
+    private var matchJob: Job? = null
+    private var chartJob: Job? = null
+    private var chartTime = 0L
+
+    private var pageJob = SupervisorJob(viewModelScope.coroutineContext[Job])
+    private val pageScope get() = CoroutineScope(viewModelScope.coroutineContext + pageJob)
+    fun page(query: Query): Collection = if (query.kind == Kind.RECENT) homePage else pages.get(query) ?: Collection(query).also { pages.put(query,it) }
+
+    fun ensurePage(page: Collection, indexed: Boolean = false) {
+        pageScope.launch {
+            if (indexed) while (page.busy) delay(50)
+            page.load(this@MusicModel,indexed = indexed)
+        }
+    }
+
+    fun warmPages() {
+        refreshCharts()
+        ensurePage(page(Query(Kind.RECENT)))
+        pageScope.launch {
+            delay(420)
+            val kinds = listOf(Kind.FAVORITES, Kind.PLAYLISTS, Kind.ALBUMS, Kind.ARTISTS, Kind.ALL, Kind.HISTORY)
+            for (pair in kinds.chunked(2)) {
+                pair.map { kind -> launch { page(Query(kind)).load(this@MusicModel) } }.joinAll()
+            }
+            // Prioritize the first visible detail destinations over a whole-library crawl.
+            val front = listOf(Kind.ALBUM to homePage.albums.firstOrNull(),
+                Kind.ARTIST to page(Query(Kind.ARTISTS)).items.firstOrNull(),
+                Kind.PLAYLIST to page(Query(Kind.PLAYLISTS)).items.firstOrNull())
+            for ((kind, entry) in front) {
+                if (entry != null) page(Query(kind, entry.id)).load(this@MusicModel)
+            }
+        }
+    }
+
+    fun restore(snapshot: ShelfSnapshot) {
+        snapshot.discovery?.let {
+            discovery = it
+            chartTime = snapshot.chartTime
+            warmHome()
+        }
+    }
+
+    fun save(page: Collection) {
+        val account = api?.account ?: return
+        val home = page.query.kind == Kind.RECENT
+        val data = ShelfSnapshot(page.items, page.albums, page.total, if (home) discovery else null, chartTime)
+        pageScope.launch { library.write(account.keyId, page.query, data) }
+    }
+
+    private fun warmHome() {
+        (discovery.daily.take(2) + discovery.picks.take(3) + discovery.history.take(2))
+            .forEach { app.art.warm(it.artwork) }
+    }
+
+    fun warmRows(page: Collection) {
+        (page.items.take(if (page.query.kind == Kind.RECENT) 3 else 2) + page.albums.take(2))
+            .forEach { app.art.warm(it.artwork) }
+    }
+
+    private fun publishHome() {
+        warmHome()
+        save(homePage)
+    }
+
+    fun refreshCharts(force: Boolean = false) {
+        if (chartJob?.isActive == true) return
+        chartJob = viewModelScope.launch {
+            chartsLoading = true
+            try { charts.boards(force) { boards = it } }
+            finally { chartsLoading = false }
+        }
+    }
+
+    fun chooseHit(track: ChartEntry, target: Emby? = null) {
+        val previous = api ?: return
+        val server = target ?: previous
+        matchJob?.cancel()
+        missed = null
+        matching = track
+        matchJob = viewModelScope.launch {
+            try {
+                val hit = server.findTrack(track)
+                ensureActive()
+                if (api !== previous) return@launch
+                if (hit == null) {
+                    matchError = "没有匹配到《${track.title}》的相同艺人版本，请换源重试"
+                    missed = track
+                } else {
+                    if (server !== previous) {
+                        if (server.local != null) selectMode(SourceMode.PHONE)
+                        else if (server.sources.isNotEmpty()) selectMode(SourceMode.ALL)
+                        else select(server.account)
+                    }
+                    if (api?.account == server.account) play(listOf(hit),0)
+                }
+            } catch (e: CancellationException) { throw e }
+            catch (e: Exception) {
+                if (api === previous) {
+                    matchError = "暂时无法查询此来源，请换源重试"
+                    missed = track
+                }
+            } finally { if (isActive) matching = null }
+        }
+    }
+
+    fun discover(items: List<Entry>, manual: Boolean = false) {
+        val server = api ?: return
+        if (items.isEmpty()) return
+        val day = java.time.LocalDate.now()
+        val time = android.os.SystemClock.elapsedRealtime()
+        if (!manual && day == lastDay && (discoveryJob?.isActive == true || time - lastUpdate < 55000)) return
+        discoveryJob?.cancel()
+        discoveryJob = viewModelScope.launch {
+            val result = withContext(Dispatchers.Default) { server.discover(items.take(60), day) }
+            if (server !== api || homePage.items.isEmpty()) return@launch
+            val old = discovery
+            val fresh = if (lastDay == day && old.daily.isNotEmpty() && !manual) result.copy(daily = old.daily) else result
+            discovery = fresh
+            publishHome()
+            lastUpdate = time
+            lastDay = day
+        }
+    }
+
+    val lyricsCache = android.util.LruCache<String, Lyrics>(32)
+    private val details = android.util.LruCache<String, SongInfo>(24)
+    private var readyKey by mutableStateOf("")
+    private var lyric by mutableStateOf<Lyrics?>(null)
+    var info by mutableStateOf(SongInfo())
+        private set
+    var fetchingLyrics by mutableStateOf(false)
+        private set
+    private var songJob: Job? = null
+    private var tags: Embedded? = null
+    private val repo = LyricLibrary()
+
+    private fun resetSong() {
+        songJob?.cancel()
+        readyKey = ""
+        tags = null
+        lyric = null
+        info = SongInfo()
+        details.evictAll()
+        fetchingLyrics = false
+    }
+
+    fun lyricsFor(song: Entry): Lyrics? {
+        val key = "${api?.account?.keyId}|${song.id}"
+        return if (readyKey == key) lyric else lyricsCache.get(key)
+    }
+
+    fun prepareSong(song: Entry, retry: Boolean = false) {
+        app.art.warm(song.artwork)
+        val server = api ?: return
+        val key = "${server.account.keyId}|${song.id}"
+        val embeddedTag = embedded.value?.takeIf { it.owner == server.account.keyId && it.song == song.id }
+        if (!retry && key == readyKey && (tags == embeddedTag || lyric?.timed == true)) return
+        songJob?.cancel()
+        val online = onlineLyrics
+        readyKey = key
+        tags = embeddedTag
+        lyric = if (retry) null else lyricsCache.get(key)
+        info = details.get(key) ?: SongInfo()
+        fetchingLyrics = lyric == null
+        songJob = pageScope.launch {
+            val cached = lyric
+            val provider = server.origin(song.id)
+            val id = server.raw(song.id)
+            val metadata = async {
+                if (details.get(key) != null || provider.local != null) null else provider.metadata(id)
+            }
+            launch {
+                val item = metadata.await() ?: return@launch
+                info = SongInfo(item)
+                val artist = info.artistId?.let { provider.metadata(it) }
+                ensureActive()
+                info = SongInfo(item, artist)
+                details.put(key, info)
+                info.photo(provider)?.let { app.art.warm(it.artwork) }
+            }
+            val result = withContext(Dispatchers.Default) {
+                if (cached?.timed == true || (cached != null && embeddedTag == null)) return@withContext cached
+                val local = embeddedTag?.let { LyricParser.text(it.raw, "内嵌") }
+                if (local?.timed == true) return@withContext local
+                val item = metadata.await() ?: details.get(key)?.item ?: org.json.JSONObject()
+                val remote = if (provider.local == null) repo.server(provider, id, item) else null
+                if (remote?.timed == true || remote?.instrumental == true) return@withContext remote
+                ensureActive()
+                val match = if (online) repo.online(song) else null
+                match?.takeIf { it.timed } ?: remote ?: local ?: match
+            }
+            ensureActive()
+            result?.let { lyricsCache.put(key, it) }
+            lyric = result
+            fetchingLyrics = false
+        }
+    }
+    val lastAddress get() = app.prefs.getString("address", "").orEmpty()
+    var signingIn by mutableStateOf(false)
+    var loginError by mutableStateOf<String?>(null)
+    var quality by mutableIntStateOf(app.prefs.getInt("quality", 0))
+        private set
+    var revision by mutableIntStateOf(0)
+    internal val favorites = FavoriteSync(app.getSharedPreferences("favorite-queue",0))
+    private val uploads = Channel<Unit>(Channel.CONFLATED)
+    init {
+        viewModelScope.launch {
+            var retry = 10_000L
+            while (isActive) {
+                val saved = profiles.saved.map { Emby(it) }
+                if (saved.none { favorites.pending(it) > 0 }) {
+                    uploads.receive()
+                    retry = 10_000L
+                    continue
+                }
+                delay(650)
+                uploads.tryReceive()
+                if (favorites.flush(saved) > 0) {
+                    revision++
+                    retry = 10_000L
+                }
+                if (saved.any { favorites.pending(it) > 0 }) {
+                    val wake = withTimeoutOrNull(retry) { uploads.receive() }
+                    retry = if (wake != null) 10_000L else (retry*2).coerceAtMost(300_000L)
+                }
+            }
+        }
+    }
+    internal fun syncFavorites() { uploads.trySend(Unit) }
+    var player by mutableStateOf<Player?>(null)
+    private var connection: com.google.common.util.concurrent.ListenableFuture<MediaController>? = null
+    var current by mutableStateOf<Entry?>(null)
+    var playing by mutableStateOf(false)
+    var loading by mutableStateOf(false)
+    var shuffled by mutableStateOf(false)
+    var repeat by mutableIntStateOf(0)
+    var trackIndex by mutableIntStateOf(0)
+    var queue by mutableStateOf<List<Entry>>(emptyList())
+    var failure by mutableStateOf<String?>(null)
+    var expanded by mutableStateOf(false)
+    var sleepUntil by mutableLongStateOf(0)
+    private var timer: Job? = null
+    private var previousRetry = ""
+    private var queueBuild: Job? = null
+    internal var libraryVersion = 0
+        private set
+
+    fun toast(text: String) { Toast.makeText(app, text, Toast.LENGTH_SHORT).show() }
+
+    fun login(address: String, name: String, pass: String) {
+        if (signingIn) return
+        signingIn = true
+        loginError = null
+        viewModelScope.launch {
+            try {
+                val account = Emby.login(address, name, pass, app.device)
+                if (updateProfiles(profiles.activate(account))) adding = false
+            } catch (e: Exception) { loginError = e.userMessage() }
+            finally { signingIn = false }
+        }
+    }
+
+    fun select(account: Account) {
+        if (signingIn || account == api?.account) return
+        updateProfiles(profiles.activate(account))
+    }
+
+    fun remove(account: Account, expired: Boolean = false) {
+        if (signingIn || !profiles.saved.contains(account)) return
+        val old = if (account == api?.account) api else Emby(account)
+        if (!updateProfiles(profiles.without(account),api?.account?.mode ?: SourceMode.SERVER)) return
+        if (!expired && old != null) favorites.drop(old)
+        resources.remove(account.keyId)
+        countErrors.remove(account.keyId)
+        countedAt.remove(account.keyId)
+        app.work.launch { library.discard(account.keyId) }
+        if (!expired && old != null) app.submit { old.logout() }
+        if (expired) {
+            if (api == null) loginError = "会话已过期，请重新登录"
+            else toast("原服务登录已过期，已切换服务")
+        }
+    }
+
+    private fun updateProfiles(next: Profiles, mode: SourceMode = SourceMode.SERVER): Boolean {
+        val selected = app.source(next,mode)
+        val switch = api?.account != selected?.account || api?.leaves?.map { it.account } != selected?.leaves?.map { it.account }
+        if (switch) {
+            queueBuild?.cancel()
+            player?.run { stop(); clearMediaItems() }
+            sleep(0)
+            expanded = false
+            current = null
+            queue = emptyList()
+            previousRetry = ""
+            failure = null
+            lyricsCache.evictAll()
+            app.embedded.value = null
+            pageJob.cancel()
+            pageJob = SupervisorJob(viewModelScope.coroutineContext[Job])
+            pages.evictAll()
+            homePage = Collection(Query(Kind.RECENT))
+            chartTime = 0L
+            matching = null
+            missed = null
+            app.art.clear()
+            app.buffer.clear(null)
+            resetSong()
+            discoveryJob?.cancel()
+            discovery = Discovery()
+            lastDay = java.time.LocalDate.MIN
+            app.imageLoader.memoryCache?.clear()
+        }
+        try { app.store(next, if (switch) selected else api) }
+        catch (e: Exception) {
+            loginError = "保存服务失败，请解锁手机后重试"
+            toast(loginError!!)
+            return false
+        }
+        profiles = next
+        api = app.api
+        syncFavorites()
+        loginError = null
+        return true
+    }
+
+    fun logout(expired: Boolean = false) {
+        api?.let { remove(it.account, expired) }
+    }
+
+    fun attach() {
+        if (connection != null) return
+        val token = SessionToken(app, ComponentName(app, PlaybackService::class.java))
+        val future = MediaController.Builder(app, token).buildAsync()
+        connection = future
+        future.addListener({
+            if (connection === future) {
+                runCatching { future.get() }.onSuccess {
+                    player = it
+                    it.addListener(this)
+                    sync(it, true)
+                }.onFailure { connection = null; toast("播放器初始化失败，请重试") }
+            }
+        }, app.mainExecutor)
+    }
+
+    override fun onCleared() {
+        player?.removeListener(this)
+        connection?.let { MediaController.releaseFuture(it) }
+        connection = null
+        super.onCleared()
+    }
+
+    suspend fun monitor(server: Emby) = coroutineScope {
+        syncFavorites()
+        val enabled = app.canReadSongs() && app.prefs.getBoolean("phone.enabled",false)
+        if (enabled != phoneAllowed) {
+            phoneAllowed = enabled
+            selectMode(if (!enabled && server.local != null) SourceMode.SERVER else server.account.mode)
+            if (server !== api) return@coroutineScope
+        }
+        val changes = Channel<Unit>(Channel.CONFLATED)
+        launch {
+            while (isActive) {
+                withTimeoutOrNull(60_000) { changes.receive(); delay(750); libraryVersion++ }
+                changes.tryReceive()
+                revision++
+            }
+        }
+        for (provider in server.leaves) launch {
+            val local = provider.local
+            if (local != null) {
+                local.invalidate()
+                val observer = object : android.database.ContentObserver(null) {
+                    override fun onChange(selfChange: Boolean) {
+                        local.invalidate()
+                        changes.trySend(Unit)
+                    }
+                }
+                try {
+                    app.contentResolver.registerContentObserver(android.provider.MediaStore.Audio.Media.EXTERNAL_CONTENT_URI,true,observer)
+                    awaitCancellation()
+                } catch (_: SecurityException) { changes.trySend(Unit) }
+                finally { app.contentResolver.unregisterContentObserver(observer) }
+            } else watch(provider,changes)
+        }
+    }
+
+    private suspend fun watch(server: Emby, changes: Channel<Unit>) = coroutineScope {
+        var backoff = 2000L
+        while (isActive) {
+            val done = CompletableDeferred<Unit>()
+            val socket = server.watch({ changes.trySend(Unit) }, { done.complete(Unit) })
+            try { done.await() } finally { socket.cancel() }
+            delay(backoff)
+            backoff = (backoff * 2).coerceAtMost(60_000)
+        }
+    }
+
+    fun favorite(song: Entry): Boolean {
+        val server = api ?: return song.favorite
+        val key = if (song.type == "Playlist") Kind.SAVED_PLAYLISTS else Kind.FAVORITES
+        return favorites.value(server,song) ?: pages.get(Query(key))?.knownFavorite(song.id) ?: song.favorite
+    }
+
+    fun toggleFavorite(song: Entry) {
+        val server = api ?: return
+        favorites.put(server,song,!favorite(song))
+        val kind = if (song.type == "Playlist") Kind.SAVED_PLAYLISTS else Kind.FAVORITES
+        val list = page(Query(kind))
+        list.updateFavorites(this,server)
+        if (list.hydrated) save(list)
+        syncFavorites()
+        if (server.origin(song.id).local != null) revision++
+    }
+
+    fun play(items: List<Entry>, index: Int, shuffle: Boolean = false) {
+        val server = api ?: return
+        val p = player ?: run { attach(); toast("正在连接播放器，请稍后点播"); return }
+        if (index !in items.indices || items.any { it.type != "Audio" }) return
+        previousRetry = ""
+        failure = null
+        app.art.warm(items[index].artwork)
+        queueBuild?.cancel()
+        val bitrate = quality
+        queueBuild = pageScope.launch {
+            val media = if (items.size < 100) items.map { server.media(it,bitrate) }
+                else withContext(Dispatchers.Default) {
+                    items.map { ensureActive(); server.media(it,bitrate) }
+                }
+            if (server !== api || player !== p) return@launch
+            p.shuffleModeEnabled = shuffle
+            p.setMediaItems(media, index, 0)
+            p.prepare()
+            p.play()
+        }
+    }
+
+    fun playNext(song: Entry) {
+        if (song.type != "Audio") return
+        val p = player ?: return
+        if (current == null) { play(listOf(song), 0); return }
+        if (p.shuffleModeEnabled) p.shuffleModeEnabled = false
+        p.addMediaItem(p.currentMediaItemIndex + 1, api?.media(song, quality) ?: return)
+        toast("已设为下一首")
+    }
+
+    fun choose(index: Int) {
+        val p = player ?: return
+        if (index !in 0 until p.mediaItemCount) return
+        app.art.warm(queue.getOrNull(index)?.artwork)
+        p.seekToDefaultPosition(index)
+        if (p.playbackState == Player.STATE_IDLE) p.prepare()
+        p.play()
+    }
+
+    fun toggle() {
+        val p = player ?: return
+        if (playing) p.pause() else {
+            if (p.playbackState == Player.STATE_ENDED) p.seekToDefaultPosition(0)
+            if (p.playbackState == Player.STATE_IDLE) { failure = null; p.prepare() }
+            p.play()
+        }
+    }
+
+    fun changeQuality(value: Int) {
+        quality = value
+        app.prefs.edit().putInt("quality", value).apply()
+        val server = api ?: return
+        val p = player ?: return
+        if (queue.isEmpty() || server.local != null) return
+        val snapshot = queue
+        queueBuild?.cancel()
+        queueBuild = pageScope.launch {
+            val media = withContext(Dispatchers.Default) {
+                snapshot.map { ensureActive(); server.media(it,value) }
+            }
+            if (server !== api || player !== p || snapshot !== queue) return@launch
+            val start = p.playWhenReady || p.playerError != null
+            failure = null
+            p.setMediaItems(media, trackIndex, p.currentPosition)
+            p.prepare()
+            p.playWhenReady = start
+        }
+    }
+
+    fun sleep(minutes: Int) {
+        timer?.cancel()
+        sleepUntil = if (minutes > 0) System.currentTimeMillis() + minutes * 60_000 else 0
+        if (minutes > 0) timer = viewModelScope.launch {
+            delay(minutes * 60_000L)
+            player?.pause()
+            sleepUntil = 0
+        }
+    }
+
+    override fun onEvents(player: Player, events: Player.Events) {
+        sync(player, events.contains(Player.EVENT_TIMELINE_CHANGED))
+    }
+
+    private fun sync(p: Player, rebuild: Boolean) {
+        if (api == null) return
+        if (rebuild) queue = List(p.mediaItemCount) { p.getMediaItemAt(it).entry() }
+        val song = p.currentMediaItem?.entry()
+        if (song?.id != current?.id) {
+            if (song != null) prepareSong(song) else resetSong()
+        }
+        current = song
+        if (p.hasNextMediaItem()) app.art.warm(queue.getOrNull(p.nextMediaItemIndex)?.artwork)
+        trackIndex = p.currentMediaItemIndex
+        playing = p.playWhenReady && p.playbackState != Player.STATE_ENDED && p.playerError == null
+        loading = p.playbackState == Player.STATE_BUFFERING
+        shuffled = p.shuffleModeEnabled
+        repeat = p.repeatMode
+        if (p.playerError == null && p.playbackState == Player.STATE_READY) failure = null
+    }
+
+    override fun onPlayerError(error: PlaybackException) {
+        val p = player ?: return
+        val key = p.currentMediaItem?.mediaMetadata?.extras?.getString("session").orEmpty()
+        if (key != previousRetry && error.errorCode in listOf(
+                PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED,
+                PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_TIMEOUT)) {
+            previousRetry = key
+            viewModelScope.launch {
+                delay(2000)
+                if (p.playerError != null && p.currentMediaItem?.mediaMetadata?.extras?.getString("session") == key)
+                    p.prepare()
+            }
+        } else {
+            failure = "播放失败 · 可重试或切换音质"
+            expanded = true
+        }
+    }
+}
+
+@Stable
+class Collection(val query: Query) {
+    var items by mutableStateOf<List<Entry>>(emptyList())
+    var albums by mutableStateOf<List<Entry>>(emptyList())
+    var busy by mutableStateOf(false)
+    var error by mutableStateOf<String?>(null)
+    var notice by mutableStateOf<String?>(null)
+    var total by mutableIntStateOf(0)
+    private var offset = 0
+    private var cursor: Map<String,SourceOffset>? = null
+    internal var letters by mutableStateOf<LetterIndex?>(null)
+        private set
+    var indexedCount by mutableIntStateOf(0)
+        private set
+    private var first: Page? = null
+    private var version = -1
+    val scroll = androidx.compose.foundation.lazy.LazyListState()
+    internal var hydrated = false
+        private set
+    private var loadedRevision = -1
+    @Volatile private var serial = 0
+    val more get() = offset < total
+    private var completeFavorites = false
+    internal fun knownFavorite(id: String): Boolean? = when {
+        items.any { it.id == id } -> true
+        completeFavorites -> false
+        else -> null
+    }
+    internal fun updateFavorites(model: MusicModel,api: Emby) {
+        val updated = model.favorites.overlay(api,query.kind,items)
+        if (updated != items) {
+            letters = null
+            items = updated
+            first = null
+            loadedRevision = -1
+        }
+    }
+
+    suspend fun load(model: MusicModel, append: Boolean = false, manual: Boolean = false, indexed: Boolean = false) {
+        val api = model.api ?: return
+        if (busy && !manual || append && !more) return
+        if (!manual && !append && loadedRevision == model.revision && error == null && (!indexed || letters != null)) return
+        if (manual) api.leaves.forEach { it.local?.invalidate() }
+        val rev = model.revision
+        val favPage = query.kind == Kind.FAVORITES || query.kind == Kind.SAVED_PLAYLISTS
+        if (manual && favPage) model.syncFavorites()
+        val generation = model.libraryVersion
+        val request = ++serial
+        busy = true
+        error = null
+        try {
+            if (!hydrated && !append) {
+                val saved = model.library.read(api.account.keyId, query)
+                if (serial != request || api !== model.api) return
+                hydrated = true
+                if (saved != null) {
+                    items = model.favorites.overlay(api,query.kind,saved.items)
+                    albums = saved.albums
+                    total = saved.total
+                    offset = items.size
+                    model.restore(saved)
+                    model.warmRows(this)
+                }
+            }
+            if (favPage) updateFavorites(model,api)
+            coroutineScope {
+                val recent = if (!append && query.kind == Kind.RECENT) async {
+                    runCatching { api.load(Query(Kind.NEW_ALBUMS), 0, 12).items }.getOrNull()
+                } else null
+                val count = if (append || indexed || letters != null) 50 else maxOf(50, offset)
+                val result = if (indexed && !manual && rev == loadedRevision && first != null) first!!
+                    else api.load(query, if (append) offset else 0, count, if (append) cursor else null)
+                val covers = recent?.await()
+                ensureActive()
+                if (serial != request || api !== model.api) return@coroutineScope
+                if (covers != null) albums = covers
+                if (indexed && !manual && letters != null && generation == version && result == first && notice == null) {
+                    loadedRevision = rev
+                    return@coroutineScope
+                }
+                if (!append) {
+                    first = result
+                    letters = null
+                }
+                cursor = result.cursor
+                notice = result.notice
+                val rows = if (append) items + result.items else result.items
+                val unique = if (query.kind == Kind.PLAYLIST) rows else rows.distinctBy { it.id }
+                offset = (if (append) offset else 0) + result.items.size
+                total = if (result.items.isEmpty() || (append && unique.size == items.size)) offset else result.total
+                completeFavorites = favPage && !more && result.notice == null
+                items = model.favorites.overlay(api,query.kind,unique,completeFavorites)
+                loadedRevision = rev
+                if (!append) {
+                    if (query.kind == Kind.RECENT) {
+                        if (unique.isEmpty()) model.discovery = Discovery() else model.discover(unique, manual)
+                    }
+                    model.save(this@Collection)
+                    model.warmRows(this@Collection)
+                }
+                if (indexed) {
+                    indexedCount = unique.size
+                    val index = withContext(Dispatchers.Default) {
+                        val rowsById = unique.associateByTo(linkedMapOf()) { it.id }
+                        var next = result
+                        var start = result.items.size
+                        while (next.items.isNotEmpty() && start < next.total) {
+                            ensureActive()
+                            next = api.load(query, start, 400, next.cursor)
+                            if (serial != request) return@withContext null
+                            if (next.notice != null) notice = next.notice
+                            val before = rowsById.size
+                            for (entry in next.items) rowsById[entry.id] = entry
+                            if (rowsById.size == before) break
+                            start += next.items.size
+                            indexedCount = rowsById.size
+                        }
+                        letterIndex(rowsById.values.toList(),query.kind.grid)
+                    }
+                    if (index == null || serial != request || api !== model.api) return@coroutineScope
+                    version = generation
+                    completeFavorites = favPage && notice == null
+                    val merged = model.favorites.overlay(api,query.kind,index.songs,completeFavorites)
+                    val indexedRows = if (merged === index.songs || merged == index.songs) index
+                        else withContext(Dispatchers.Default) { letterIndex(merged,query.kind.grid) }
+                    if (serial != request || api !== model.api) return@coroutineScope
+                    val latest = model.favorites.overlay(api,query.kind,indexedRows.songs)
+                    letters = if (latest == indexedRows.songs) indexedRows else null
+                    items = latest
+                    offset = items.size
+                    total = offset
+                }
+            }
+        } catch (e: CancellationException) { throw e }
+        catch (e: Exception) {
+            if (serial == request && api === model.api) {
+                if (e is ApiFailure && e.status == 401 && api.sources.isEmpty()) model.logout(true) else error = e.userMessage()
+            }
+        } finally { if (serial == request) { busy = false; indexedCount = 0 } }
+    }
+}

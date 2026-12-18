@@ -1,0 +1,392 @@
+@file:OptIn(androidx.compose.material3.ExperimentalMaterial3Api::class)
+package app.echobay.music
+
+import android.content.Context
+import android.media.AudioManager
+import androidx.activity.compose.PredictiveBackHandler
+import androidx.compose.animation.*
+import androidx.compose.animation.core.*
+import androidx.compose.foundation.*
+import androidx.compose.foundation.gestures.*
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.*
+import androidx.compose.foundation.shape.*
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.*
+import androidx.compose.material.icons.rounded.*
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.*
+import androidx.compose.ui.draw.*
+import androidx.compose.ui.geometry.*
+import androidx.compose.ui.graphics.*
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.*
+import androidx.compose.ui.semantics.*
+import androidx.compose.ui.unit.*
+import androidx.media3.common.Player
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.CancellationException
+import kotlin.math.*
+
+@Composable fun MiniPlayer(model: MusicModel, song: Entry) {
+    Row(Modifier.fillMaxWidth().padding(horizontal = 14.dp).glass(RoundedCornerShape(23.dp))
+        .clickable { model.expanded = true }.padding(9.dp), verticalAlignment = Alignment.CenterVertically) {
+        Cover(song, Modifier.size(45.dp), 9)
+        Column(Modifier.weight(1f).padding(horizontal = 12.dp)) {
+            Line(song.title, 15, bold = true)
+            Line(if (model.loading) "缓冲中…" else song.artist, 12, Soft)
+        }
+        Glyph(if (model.playing) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
+            if (model.playing) "暂停" else "播放", size = 30) { model.toggle() }
+        Glyph(Icons.Rounded.FastForward, "下一首", size = 30) { next(model) }
+    }
+}
+
+private fun next(model: MusicModel) {
+    val p = model.player ?: return
+    if (p.hasNextMediaItem()) p.seekToNextMediaItem() else model.toast("已经是最后一首")
+}
+
+@Composable private fun Backdrop(song: Entry) {
+    val art = (LocalContext.current.applicationContext as TideApp).art
+    LaunchedEffect(song.artwork) { art.warm(song.artwork) }
+    Box(Modifier.fillMaxSize().background(Brush.verticalGradient(listOf(Color(0xFF704660), Color(0xFF231D2A))))) {
+        art.blurred[song.artwork]?.let {
+            Image(it, null, Modifier.fillMaxSize(), contentScale = ContentScale.FillBounds)
+        }
+        Box(Modifier.fillMaxSize().background(Brush.verticalGradient(listOf(Color.Black.copy(.22f),
+            Color.Black.copy(.46f), Color.Black.copy(.64f)))))
+    }
+}
+
+@Composable fun FullPlayer(model: MusicModel, song: Entry) {
+    var sheet by remember { mutableStateOf("") }
+    var drag by remember { mutableFloatStateOf(0f) }
+    val offset by animateFloatAsState(drag, spring(stiffness = Spring.StiffnessMedium), label = "下滑")
+    val density = LocalDensity.current
+    val threshold = with(density) { 64.dp.toPx() }
+    val state = remember(song.id) { LyricState(model) }
+    val embedded by model.embedded.collectAsState()
+    LaunchedEffect(song.id, embedded, model.onlineLyrics) { model.prepareSong(song) }
+    LaunchedEffect(song.id) {
+        while (true) {
+            state.position.longValue = model.player?.currentPosition ?: 0L
+            if (model.player?.isPlaying == true) { delay(8L); withFrameNanos { } } else delay(180L)
+        }
+    }
+    var words by remember { mutableStateOf(false) }
+    PredictiveBackHandler(sheet.isEmpty()) { progress ->
+        try {
+            progress.collect { if (!words) drag = it.progress * threshold * 2.8f }
+            if (words) words = false else model.expanded = false
+        } catch (_: CancellationException) {
+            // Predictive back can be cancelled before the finger is released.
+        } finally { drag = 0f }
+    }
+    Box(Modifier.fillMaxSize().graphicsLayer { translationY = if (offset < 0) offset * .26f else offset }
+        .clip(RoundedCornerShape(topStart = 22.dp, topEnd = 22.dp)).background(CanvasColor)
+        .semantics { if (!words) customActions = listOf(CustomAccessibilityAction("打开播放队列") { sheet = "queue"; true }) }
+        .pointerInput(words) {
+            if (words) return@pointerInput
+            detectVerticalDragGestures(onDragCancel = { drag = 0f },
+                onDragEnd = { if (drag > threshold) model.expanded = false
+                    if (drag < -threshold) sheet = "queue"
+                    drag = 0f }) { change, amount ->
+                change.consume()
+                drag = (drag + amount).coerceAtLeast(-threshold * 1.2f)
+            }
+        }) {
+        Backdrop(song)
+        if (words) {
+            key(song.id) {
+                LyricPanel(model, song, state, Modifier.fillMaxSize().systemBarsPadding()) { words = false }
+            }
+            return@Box
+        }
+        BoxWithConstraints(Modifier.fillMaxSize().systemBarsPadding().padding(horizontal = 28.dp)) {
+            val compact = maxHeight < 690.dp
+            val landscape = maxHeight < 460.dp
+            val lyricHeight = if (compact) 120.dp else 146.dp
+            val side = minOf(maxWidth, (maxHeight - lyricHeight - if (compact) 294.dp else 338.dp)
+                .coerceAtLeast(76.dp), 425.dp)
+            val scroll = if (landscape) Modifier.verticalScroll(rememberScrollState()) else Modifier
+            Column(Modifier.fillMaxWidth().then(scroll).height(if (landscape) 580.dp else maxHeight),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.SpaceEvenly) {
+                Box(Modifier.fillMaxWidth().height(30.dp).clickable { model.expanded = false }
+                    .semantics { contentDescription = "收起播放页" }, contentAlignment = Alignment.Center) {
+                    Box(Modifier.size(42.dp, 5.dp).background(White.copy(.42f), CircleShape))
+                }
+                val scale by animateFloatAsState(if (model.playing) 1f else .91f, spring(stiffness = 240f), label = "封面")
+                var swipe by remember { mutableFloatStateOf(0f) }
+                val dx by animateFloatAsState(swipe, spring(stiffness = 580f), label = "切歌")
+                Box(Modifier.size(side).graphicsLayer { translationX = dx; scaleX = scale; scaleY = scale }
+                    .shadow(28.dp, RoundedCornerShape(18.dp)).pointerInput(Unit) {
+                        detectHorizontalDragGestures(onDragCancel = { swipe = 0f }, onDragEnd = {
+                            if (swipe < -threshold * .8f) next(model)
+                            if (swipe > threshold * .8f) model.player?.seekToPreviousMediaItem()
+                            swipe = 0f
+                        }) { change, amount -> change.consume(); swipe += amount }
+                    }) {
+                    Crossfade(song, animationSpec = tween(350), label = "专辑封面") {
+                        Cover(it, Modifier.fillMaxSize(), 18)
+                    }
+                    if (model.loading) CircularProgressIndicator(Modifier.align(Alignment.Center).size(34.dp), color = White)
+                }
+                Spacer(Modifier.height(if (compact) 2.dp else 9.dp))
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f)) {
+                        Line(song.title, 23, bold = true)
+                        Line(song.artist.ifBlank { "未知艺人" }, 18, White.copy(.70f))
+                    }
+                    val liked = model.favorite(song)
+                    Glyph(if (liked) Icons.Rounded.Star else Icons.Rounded.StarOutline,
+                        if (liked) "取消收藏" else "收藏", if (liked) Accent else White, 28) { model.toggleFavorite(song) }
+                    IconButton({ sheet = "more" }, Modifier.size(40.dp)) {
+                        Icon(Icons.Rounded.MoreHoriz, "更多", Modifier.size(29.dp).glass(base = White.copy(.11f))
+                            .padding(4.dp), tint = White)
+                    }
+                }
+                model.failure?.let {
+                    Text(it, color = Color(0xFFFFD6BA), fontSize = 13.sp, modifier = Modifier.clickable { sheet = "quality" })
+                }
+                LyricPreview(model.lyricsFor(song), state, song.duration, lyricHeight, model.fetchingLyrics) { words = true }
+                Progress(model, song)
+                Row(Modifier.fillMaxWidth(.90f).height(if (compact) 62.dp else 84.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                    Transport(Icons.Rounded.FastRewind, "上一首", 48) { model.player?.seekToPrevious() }
+                    Transport(if (model.playing) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
+                        if (model.playing) "暂停" else "播放", 72) { model.toggle() }
+                    Transport(Icons.Rounded.FastForward, "下一首", 48) { next(model) }
+                }
+                Volume()
+                Icon(Icons.Rounded.KeyboardArrowUp, null, Modifier.size(22.dp), tint = White.copy(.5f))
+                Spacer(Modifier.height(2.dp))
+            }
+        }
+    }
+    if (sheet.isNotEmpty()) {
+        val close = { sheet = "" }
+        ModalBottomSheet(close, containerColor = Panel, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)) {
+            when (sheet) {
+                "queue" -> Queue(model, { sheet = "path" }) { sheet = "quality" }
+                "path" -> {
+                    val info = outputSnapshot(model)
+                    val original = model.current?.let { model.info.rows(it,null)["原曲音频"] }
+                    AudioPath(info,original) { sheet = "queue" }
+                }
+                "details" -> SongDetails(model, song)
+                "quality" -> QualityOptions(model, close)
+                "timer" -> {
+                    if (model.sleepUntil > 0) {
+                        val at = android.text.format.DateFormat.format("HH:mm", model.sleepUntil)
+                        SheetAction("取消定时（$at 停止）", Icons.Rounded.TimerOff) { model.sleep(0); close() }
+                    }
+                    listOf(15, 30, 45, 60).forEach { minutes ->
+                        SheetAction("$minutes 分钟后停止", Icons.Rounded.Bedtime) {
+                            model.sleep(minutes); model.toast("将在 $minutes 分钟后停止"); close()
+                        }
+                    }
+                }
+                else -> {
+                    SongRow(song, false, close) {}
+                    if (song.album.isNotEmpty()) Line(song.album, 14, Soft, modifier = Modifier.padding(horizontal = 24.dp))
+                    SheetAction("歌曲与歌手信息", Icons.Rounded.Info) { sheet = "details" }
+                    SheetAction("播放音质", Icons.Rounded.GraphicEq) { sheet = "quality" }
+                    SheetAction(if (model.sleepUntil > 0) "定时停止 · " + android.text.format.DateFormat.format("HH:mm", model.sleepUntil) else "定时停止", Icons.Rounded.Bedtime) { sheet = "timer" }
+                    SheetAction("播放队列", Icons.AutoMirrored.Rounded.QueueMusic) { sheet = "queue" }
+                }
+            }
+            Spacer(Modifier.height(20.dp))
+        }
+    }
+}
+
+@Composable private fun Transport(icon: androidx.compose.ui.graphics.vector.ImageVector, label: String,
+                                  size: Int, action: () -> Unit) {
+    Box(Modifier.size(size.dp).clip(CircleShape).clickable(onClick = action), contentAlignment = Alignment.Center) {
+        Icon(icon, label, Modifier.fillMaxSize(), tint = White)
+    }
+}
+
+@Composable private fun Progress(model: MusicModel, song: Entry) {
+    var position by remember(song.id) { mutableLongStateOf(0L) }
+    var duration by remember(song.id) { mutableLongStateOf(song.duration) }
+    var pending by remember(song.id) { mutableStateOf<Float?>(null) }
+    LaunchedEffect(song.id) {
+        while (true) {
+            model.player?.let {
+                position = it.currentPosition.coerceAtLeast(0)
+                if (it.duration > 0) duration = it.duration
+            }
+            delay(350)
+        }
+    }
+    val value = pending ?: (position.toFloat() / duration.coerceAtLeast(1)).coerceIn(0f, 1f)
+    val shown = (value * duration).toLong()
+    Column {
+        Track("播放进度", value, Modifier.fillMaxWidth(), { pending = it }, {
+            if (duration > 0) {
+                position = (it * duration).toLong()
+                model.player?.seekTo(position)
+            }
+            pending = null
+        })
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+            Line(durationString(shown), 12, White.copy(.65f))
+            Line("−" + durationString(duration - shown), 12, White.copy(.65f))
+        }
+    }
+}
+
+@Composable private fun Volume() {
+    val context = LocalContext.current
+    val audio = remember { context.getSystemService(Context.AUDIO_SERVICE) as AudioManager }
+    val stream = AudioManager.STREAM_MUSIC
+    val max = audio.getStreamMaxVolume(stream).coerceAtLeast(1)
+    var level by remember { mutableFloatStateOf(audio.getStreamVolume(stream).toFloat() / max) }
+    LaunchedEffect(Unit) {
+        while (true) { delay(500); level = audio.getStreamVolume(stream).toFloat() / max }
+    }
+    val change: (Float) -> Unit = { level = it; audio.setStreamVolume(stream, (it * max).roundToInt(), 0) }
+    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+        Icon(Icons.AutoMirrored.Rounded.VolumeMute, null, Modifier.size(21.dp), tint = White.copy(.75f))
+        Track("媒体音量", level, Modifier.weight(1f).padding(horizontal = 10.dp), change, change)
+        Icon(Icons.AutoMirrored.Rounded.VolumeUp, null, Modifier.size(21.dp), tint = White.copy(.75f))
+    }
+}
+
+@Composable private fun Track(label: String, value: Float, modifier: Modifier,
+                              move: (Float) -> Unit, commit: (Float) -> Unit) {
+    var held by remember { mutableStateOf(false) }
+    val height by animateDpAsState(if (held) 10.dp else 6.dp, label = "拖动")
+    val latestMove by rememberUpdatedState(move)
+    val latestCommit by rememberUpdatedState(commit)
+    Canvas(modifier.height(38.dp).semantics {
+        contentDescription = label
+        progressBarRangeInfo = ProgressBarRangeInfo(value, 0f..1f)
+        setProgress { commit(it.coerceIn(0f, 1f)); true }
+    }.pointerInput(Unit) {
+        detectTapGestures { latestCommit((it.x / size.width).coerceIn(0f, 1f)) }
+    }.pointerInput(Unit) {
+        var pos = 0f
+        detectHorizontalDragGestures(onDragStart = { held = true; pos = (it.x / size.width).coerceIn(0f,1f) },
+            onDragEnd = { held = false; latestCommit(pos) }, onDragCancel = { held = false; latestCommit(pos) }) { change, _ ->
+            change.consume()
+            pos = (change.position.x / size.width).coerceIn(0f, 1f)
+            latestMove(pos)
+        }
+    }) {
+        val h = height.toPx()
+        val origin = Offset(0f, center.y - h / 2)
+        drawRoundRect(White.copy(.22f), origin, Size(size.width, h), CornerRadius(h))
+        drawRoundRect(White.copy(if (held) 1f else .72f), origin, Size(size.width * value, h), CornerRadius(h))
+    }
+}
+
+@Composable internal fun QueueOutput(info: OutputInfo, quality: () -> Unit) {
+    Column(Modifier.fillMaxWidth().padding(horizontal = 18.dp, vertical = 6.dp)
+        .glass(RoundedCornerShape(18.dp), White.copy(.045f), .09f)
+        .clickable(onClickLabel = "查看音频路径", onClick = quality)
+        .padding(horizontal = 15.dp, vertical = 11.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Icon(Icons.Rounded.GraphicEq, null, Modifier.size(18.dp), tint = Accent)
+            Line("输出参数", 14, bold = true, modifier = Modifier.weight(1f).padding(start = 6.dp))
+            if (info.device.isNotEmpty()) Line(info.device, 13, Accent)
+            Icon(Icons.Rounded.ChevronRight,null,Modifier.size(18.dp),tint = Soft)
+        }
+        if (info.stream.isNotBlank()) Text("音频流　" + info.stream, fontSize = 13.sp, color = Soft)
+        if (info.output.isNotBlank()) Text("输出　　" + info.output, fontSize = 13.sp, color = White)
+        else Line("等待音频输出", 13, Soft)
+        Line("重采样　" + info.conversion,13,Accent)
+    }
+}
+
+@Composable private fun Queue(model: MusicModel, path: () -> Unit, quality: () -> Unit) {
+    val list = rememberLazyListState(initialFirstVisibleItemIndex = model.trackIndex.coerceAtLeast(0))
+    Row(Modifier.fillMaxWidth().padding(horizontal = 18.dp), verticalAlignment = Alignment.CenterVertically) {
+        Line("播放队列 · ${model.queue.size}", 20, bold = true, modifier = Modifier.weight(1f))
+        Glyph(Icons.Rounded.GraphicEq, "播放音质", White) { quality() }
+        Glyph(Icons.Rounded.Shuffle, "随机播放", if (model.shuffled) Accent else Soft) {
+            model.player?.shuffleModeEnabled = !model.shuffled
+        }
+        Glyph(if (model.repeat == Player.REPEAT_MODE_ONE) Icons.Rounded.RepeatOne else Icons.Rounded.Repeat,
+            "循环模式", if (model.repeat == Player.REPEAT_MODE_OFF) Soft else Accent) {
+            model.player?.repeatMode = when (model.repeat) {
+                Player.REPEAT_MODE_OFF -> Player.REPEAT_MODE_ALL
+                Player.REPEAT_MODE_ALL -> Player.REPEAT_MODE_ONE
+                else -> Player.REPEAT_MODE_OFF
+            }
+        }
+    }
+    QueueOutput(outputSnapshot(model), path)
+    val cache by model.buffer.state.collectAsState()
+    LazyColumn(Modifier.fillMaxWidth().fillMaxHeight(.68f), state = list) {
+        itemsIndexed(model.queue) { index, song ->
+            SongRow(song, index == model.trackIndex, { model.choose(index) },
+                model.api?.takeIf { it.sources.isNotEmpty() }?.label(song.id)) {
+                val session = model.player?.let { if (index < it.mediaItemCount)
+                    it.getMediaItemAt(index).mediaMetadata.extras?.getString("session") else null }
+                if (session != null && index != model.trackIndex) {
+                    if (session == cache.loading) CircularProgressIndicator(Modifier.padding(start = 6.dp).size(15.dp),
+                        strokeWidth = 2.dp, color = Accent)
+                    else if (session in cache.ready) Icon(Icons.Rounded.OfflineBolt, "已预缓存",
+                        Modifier.padding(start = 6.dp).size(17.dp), tint = Accent)
+                }
+                if (index != model.trackIndex) Glyph(Icons.Rounded.RemoveCircleOutline, "移出队列", Soft, 20) {
+                    model.player?.removeMediaItem(index)
+                } else Spacer(Modifier.width(48.dp))
+            }
+        }
+    }
+}
+
+
+@Composable private fun outputSnapshot(model: MusicModel): OutputInfo {
+    val monitor = (LocalContext.current.applicationContext as TideApp).output
+    val info by produceState(monitor.snapshot(), model.current?.id, model.quality) {
+        while (true) {
+            value = monitor.snapshot()
+            delay(800)
+        }
+    }
+    return info
+}
+
+@Composable internal fun AudioPath(info: OutputInfo, original: String?, back: () -> Unit) {
+    Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal = 18.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Glyph(Icons.AutoMirrored.Rounded.KeyboardArrowLeft,"返回播放队列",Accent) { back() }
+            Line("音频路径",22,bold = true,modifier = Modifier.weight(1f))
+            Line(info.device,13,Accent)
+        }
+        val steps = listOf(
+            Triple("音频输入",info.stream.ifBlank { "等待音频流" },
+                listOfNotNull(original?.let { "原曲　$it" },if (info.bitrate.isBlank()) "流比特率未提供" else null)),
+            Triple("解码",info.decoded.ifBlank { "格式未提供" },listOf(info.decoder)),
+            Triple("Android 输出",info.output.ifBlank { "等待 AudioTrack" },
+                listOfNotNull("重采样　" + info.conversion,
+                    info.pcmBitrate.takeIf { it.isNotBlank() }?.let { "PCM 数据率　$it" },
+                    info.buffer.takeIf { it.isNotBlank() }?.let { "缓冲区　$it" })),
+            Triple("输出设备",info.product.ifBlank { info.device.ifBlank { "等待设备连接" } },emptyList())
+        )
+        steps.forEachIndexed { i,(title,value,notes) ->
+            Row(Modifier.fillMaxWidth().glass(Round,if (i == 2) Accent.copy(.11f) else White.copy(.025f))
+                .padding(14.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                Box(Modifier.size(28.dp).background(Accent.copy(.16f),CircleShape),contentAlignment = Alignment.Center) {
+                    Line("0${i+1}",12,Accent,true)
+                }
+                Column(Modifier.weight(1f),verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Line(title,13,Accent,true)
+                    Text(value,color = White,fontSize = 15.sp,lineHeight = 20.sp)
+                    for (note in notes) if (note.isNotBlank()) Text(note,color = Soft,fontSize = 12.sp,lineHeight = 17.sp)
+                }
+            }
+        }
+        Text("重采样仅比较收到的音频流、解码和 AudioTrack 的采样率。后续系统混音、蓝牙编码及硬件转换无法确认。",
+            color = Soft,fontSize = 12.sp,lineHeight = 18.sp,modifier = Modifier.padding(horizontal = 5.dp))
+    }
+}
