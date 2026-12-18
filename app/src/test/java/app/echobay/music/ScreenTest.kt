@@ -1,0 +1,463 @@
+package app.echobay.music
+
+import android.graphics.Bitmap
+import android.media.AudioManager
+import android.content.Context
+import androidx.compose.foundation.layout.*
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.Modifier
+import okhttp3.mockwebserver.*
+import okio.Buffer
+import org.robolectric.Robolectric
+import org.robolectric.Shadows
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
+import androidx.activity.ComponentActivity
+import androidx.core.view.drawToBitmap
+import androidx.compose.ui.test.*
+import androidx.compose.ui.test.junit4.createAndroidComposeRule
+import androidx.test.core.app.ApplicationProvider
+import org.junit.*
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.*
+import java.io.File
+
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [35], qualifiers = "zh-rCN-w384dp-h832dp-xxhdpi")
+@GraphicsMode(GraphicsMode.Mode.NATIVE)
+class ScreenTest {
+    @get:Rule val compose = createAndroidComposeRule<ComponentActivity>()
+    private val model by lazy { MusicModel(ApplicationProvider.getApplicationContext<TideApp>()) }
+
+    private fun capture(name: String) {
+        compose.waitForIdle()
+        val bitmap = compose.runOnIdle { compose.activity.window.decorView.drawToBitmap() }
+        val file = File("build/screens/$name.png")
+        file.parentFile?.mkdirs()
+        file.outputStream().use { bitmap.compress(Bitmap.CompressFormat.PNG, 100, it) }
+    }
+
+    @Test fun login() {
+        compose.setContent { MaterialTheme(colorScheme = theme) { Surface { Login(model) } } }
+        compose.onNodeWithText("连接并登录").assertIsNotEnabled()
+        capture("login")
+        compose.onNodeWithText("服务器地址（含端口）").performTextInput("https://music.example.com")
+        compose.onNodeWithText("用户名").performTextInput("listener")
+        compose.onNodeWithText("连接并登录").assertIsEnabled()
+    }
+
+    private fun cover(variant: Int = 0): String {
+        val file = File(compose.activity.cacheDir, "test-cover.png")
+        val image = Bitmap.createBitmap(840, 840, Bitmap.Config.ARGB_8888)
+        val canvas = android.graphics.Canvas(image)
+        val brush = android.graphics.Paint(1)
+        val skies = listOf(
+            intArrayOf(0xff282455.toInt(), 0xffcb5169.toInt(), 0xffffc891.toInt()),
+            intArrayOf(0xff17495e.toInt(), 0xff40888c.toInt(), 0xffffcb75.toInt()),
+            intArrayOf(0xff522567.toInt(), 0xffba7e9f.toInt(), 0xffdaeff5.toInt()),
+            intArrayOf(0xff072645.toInt(), 0xff147ba8.toInt(), 0xffd2e7f2.toInt()),
+            intArrayOf(0xff6a2f20.toInt(), 0xffd37518.toInt(), 0xffead0b0.toInt()),
+            intArrayOf(0xff152828.toInt(), 0xff426144.toInt(), 0xffb1dbba.toInt())
+        )
+        brush.shader = android.graphics.LinearGradient(0f, 0f, 0f, 760f, skies[variant], null, android.graphics.Shader.TileMode.CLAMP)
+        canvas.drawPaint(brush)
+        brush.shader = null
+        brush.color = 0xffffcf96.toInt()
+        if (variant % 2 == 0) canvas.drawCircle(530f, 396f, 160f, brush)
+        else {
+            brush.color = 0xfffff0c4.toInt()
+            canvas.drawCircle(235f, 298f, 65f, brush)
+        }
+        for (i in 0..45) {
+            brush.color = if (variant == 0) android.graphics.Color.rgb(116 - i*2, 56 - i, 104 - i)
+            else android.graphics.Color.HSVToColor(floatArrayOf((166f + variant*28f)%360, .60f, .48f - i*.008f))
+            val path = android.graphics.Path()
+            path.moveTo(0f, 840f)
+            for (x in 0..840 step 3) {
+                val y = 450 + i*10 + 52*kotlin.math.sin(x*.006 + i*.1 + variant) + 21*kotlin.math.sin(x*.016 - i*.08) + variant*17*kotlin.math.cos(x*.008 + variant)
+                path.lineTo(x.toFloat(), y.toFloat())
+            }
+            path.lineTo(840f,840f)
+            canvas.drawPath(path, brush)
+        }
+        file.outputStream().use { image.compress(Bitmap.CompressFormat.PNG, 100, it) }
+        return file.toURI().toString()
+    }
+
+    @Test fun playerAndControls() {
+        val song = Entry("1", "Echoes of Summer", "潮汐乐队", "海边", cover(), 259000, false, "FLAC", "Audio", 1)
+        val audio = compose.activity.getSystemService(Context.AUDIO_SERVICE) as AudioManager
+        audio.setStreamVolume(AudioManager.STREAM_MUSIC, 7, 0)
+        model.playing = true
+        model.queue = listOf(song)
+        compose.setContent { MaterialTheme(colorScheme = theme) { Surface { FullPlayer(model, song) } } }
+        compose.onNodeWithText(song.title).assertIsDisplayed()
+        compose.onNodeWithContentDescription("媒体音量").assertIsDisplayed()
+        compose.onNodeWithContentDescription("歌词").assertDoesNotExist()
+        compose.onNodeWithText("定时停止").assertDoesNotExist()
+        settle()
+        capture("player")
+        compose.onRoot().performTouchInput { swipeUp() }
+        compose.onNodeWithText("播放队列 · 1").assertIsDisplayed()
+        compose.onNodeWithContentDescription("播放音质").assertIsDisplayed()
+        compose.onNodeWithText("输出参数").assertIsDisplayed()
+    }
+
+    private fun settle() {
+        repeat(12) {
+            Thread.sleep(55)
+            compose.mainClock.advanceTimeBy(120)
+            compose.waitForIdle()
+        }
+    }
+
+    @Test fun homeAndLibrary() {
+        val server = MockWebServer()
+        val covers = List(6) { File(java.net.URI(cover(it))).readBytes() }
+        val titles = listOf("夏日回声", "Golden Hour", "城市漫游", "起风之前", "Before Dawn", "星光")
+        val artists = listOf("潮汐乐队", "Sunset Echo", "海岸线", "月光列车", "Leo", "南屿")
+        server.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse {
+                val url = request.requestUrl!!
+                if (url.encodedPath.endsWith("Items/Counts")) return MockResponse().setBody(
+                    """{"SongCount":6,"AlbumCount":6,"ArtistCount":6}""")
+                if (url.encodedPath.endsWith("Images/Primary")) {
+                    return MockResponse().setHeader("Content-Type","image/png").setBody(Buffer().write(covers[url.pathSegments[3].toInt() % 100]))
+                }
+                if (url.encodedPath.endsWith("/Sessions")) return MockResponse().setBody(
+                    """[{"UserId":"12","NowPlayingItem":{"Id":"0","Type":"Audio"}},{"UserId":"8","NowPlayingItem":{"Id":"2","Type":"Audio"}},{"UserId":"7","NowPlayingItem":{"Id":"4","Type":"Audio"}}]""")
+                val type = url.queryParameter("IncludeItemTypes") ?: "Audio"
+                val album = type == "MusicAlbum"
+                val rows = titles.indices.joinToString(",") { i ->
+                    val id = if (album) 100 + i else i
+                    val title = if (album) listOf("海边来信", "Horizon", "远行", "晚风", "Dawn", "云层")[i] else titles[i]
+                    """{"Name":"$title","Artists":["${artists[i]}"],"Type":"$type","Id":"$id","RunTimeTicks":${2020000000L + i*90000000L}}"""
+                }
+                return MockResponse().setBody("""{"Items":[$rows],"TotalRecordCount":6}""")
+            }
+        }
+        server.start()
+        try {
+            model.api = Emby(Account(server.url("/music").toString(), "Luna", "1", "test", "device"))
+            model.profiles = Profiles(listOf(model.api!!.account, Account(server.url("/second").toString(),"River","2","other","device")))
+            compose.setContent { MaterialTheme(colorScheme = paletteFor(model.palette).scheme) { Surface(Modifier.fillMaxSize()) { Browse(model) } } }
+            // IO runs on real worker threads while the preview clock and Android looper are virtual.
+            compose.waitUntil(9000) {
+                Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
+                model.discovery.picks.isNotEmpty()
+            }
+            settle()
+            compose.onNodeWithText("猜你喜欢").assertIsDisplayed()
+            capture("home")
+            compose.onAllNodesWithText("今日推荐").onFirst().assertIsDisplayed()
+            compose.onNodeWithText("大家都在听").assertIsDisplayed()
+            compose.onNodeWithContentDescription("切换服务").performClick()
+            compose.onNodeWithContentDescription("设置").performClick()
+            compose.onNodeWithText("青屿").performClick()
+            settle()
+            Assert.assertEquals(2,model.palette)
+            compose.onNodeWithText("32 MB").performClick()
+            Assert.assertEquals(32,model.buffer.settings.value.mb)
+            compose.onNodeWithContentDescription("返回我的唱片").performClick()
+            compose.onNodeWithText("添加服务").assertIsDisplayed()
+            compose.onNodeWithText("添加服务").performClick()
+            org.junit.Assert.assertTrue(model.adding)
+            compose.onNodeWithText("音乐库").performClick()
+            compose.onNodeWithText("搜索歌曲").assertIsDisplayed()
+            compose.onNodeWithText("本地音乐").assertDoesNotExist()
+            compose.onNodeWithText("搜索歌曲").performTextInput("潮汐")
+            settle()
+            compose.onNodeWithContentDescription("清除").performClick()
+            compose.onNodeWithText("艺人").assertIsDisplayed()
+            compose.onNodeWithText("我的").performClick()
+            settle()
+            compose.onNodeWithText("我喜欢的音乐").assertIsDisplayed()
+            compose.onNodeWithText("播放历史").assertIsDisplayed()
+            compose.onNodeWithText("收藏歌单").assertIsDisplayed()
+            capture("personal")
+            compose.onNodeWithText("收藏歌单").performClick()
+            settle()
+            compose.onAllNodesWithContentDescription("取消收藏歌单").onFirst().assertIsDisplayed()
+        } finally { server.shutdown() }
+    }
+
+    @Test @Config(qualifiers = "zh-rCN-w360dp-h800dp-xxxhdpi")
+    fun fullResolutionLaunch() {
+        compose.setContent { MaterialTheme(colorScheme = theme) { LaunchScene() } }
+        compose.onNodeWithText("潮音").assertIsDisplayed()
+        capture("launch")
+    }
+
+    @Test fun lyricsAndReturn() {
+        val song = Entry("song", "夏日回声", "潮汐乐队", "海边", cover(), 224000, true, "FLAC", "Audio", 1)
+        model.api = Emby(Account("https://music.example.org","River","2","other","device"))
+        val lyrics = LyricParser.text("""[00:00.00]<00:00.00>海<00:00.40>风<00:00.90>吹<00:01.20>过<00:01.50>窗<00:02.00>台
+[00:03.30]暮色在海面铺开
+[00:07.00]你把夏天写成信
+[00:11.00]随潮水寄来
+[00:15.50]每一朵浪花的回音
+[00:19.00]我都听见
+[00:24.20]等星星落到指尖
+[00:28.00]晚风把灯火吹远
+[00:32.00]船慢慢驶向明天
+[00:36.00]留一盏月光在岸边
+[00:40.00]你在听吗
+[00:43.00]夏日的回声""","音乐服")!!
+        val actual = androidx.media3.exoplayer.ExoPlayer.Builder(compose.activity).build()
+        var clock = 4800L
+        model.player = object : androidx.media3.common.ForwardingPlayer(actual) {
+            override fun isPlaying() = true
+            override fun getCurrentPosition() = clock
+            override fun seekTo(positionMs: Long) { clock = positionMs }
+        }
+        model.lyricsCache.put("${model.api!!.account.keyId}|song",lyrics)
+        model.playing = true
+        compose.setContent { MaterialTheme(colorScheme = theme) { Surface { FullPlayer(model,song) } } }
+        settle()
+        lyrics.rows.take(5).forEach { compose.onNodeWithText(it.text).assertIsDisplayed() }
+        compose.onNodeWithText(lyrics.rows.last().text).assertDoesNotExist()
+        fun film(folderName: String, begin: Long, count: Int) {
+            val folder = File("build/preview51/$folderName").also { it.mkdirs() }
+            val view = compose.activity.window.decorView
+            val frame = Bitmap.createBitmap(view.width / 2, view.height / 2, Bitmap.Config.ARGB_8888)
+            val canvas = android.graphics.Canvas(frame).apply { scale(.5f,.5f) }
+            val old = clock
+            compose.runOnIdle { clock = begin }
+            settle()
+            compose.mainClock.autoAdvance = false
+            try {
+                for (step in 0 until count) {
+                    compose.runOnUiThread { clock = begin + step * 32L }
+                    compose.mainClock.advanceTimeBy(32L)
+                    compose.runOnUiThread { view.draw(canvas) }
+                    File(folder, "%03d.jpg".format(step)).outputStream().use {
+                        frame.compress(Bitmap.CompressFormat.JPEG, 95, it)
+                    }
+                }
+            } finally {
+                compose.mainClock.autoAdvance = true
+                clock = old
+                frame.recycle()
+            }
+            settle()
+        }
+        if (System.getenv("ECHO_PREVIEW") == "1") film("mini",4800L,145)
+        capture("five")
+        compose.runOnIdle { clock = 7300L }
+        settle()
+        compose.onNodeWithText("海风吹过窗台").assertDoesNotExist()
+        compose.onNodeWithText("我都听见").assertIsDisplayed()
+        compose.runOnIdle { clock = 4800L }
+        settle()
+        compose.onNodeWithText("暮色在海面铺开").performClick()
+        settle()
+        compose.onNodeWithText("音乐服  ·  逐字时间轴").assertDoesNotExist()
+        compose.onNodeWithText("暮色在海面铺开").assertIsDisplayed()
+        capture("words")
+        compose.onNodeWithText("回到当前歌词").assertDoesNotExist()
+        compose.onNodeWithContentDescription("定位当前歌词").assertDoesNotExist()
+        compose.onNode(hasScrollToIndexAction()).performTouchInput {
+            swipe(center.copy(y = height * .74f), center.copy(y = height * .35f), 550)
+        }
+        compose.onNodeWithContentDescription("定位当前歌词").assertIsDisplayed()
+        capture("locate")
+        compose.onNodeWithContentDescription("定位当前歌词").performClick()
+        compose.onNodeWithContentDescription("定位当前歌词").assertDoesNotExist()
+        compose.onNodeWithText("暮色在海面铺开").assertIsDisplayed()
+        if (System.getenv("ECHO_PREVIEW") == "1") {
+            compose.runOnIdle { model.alignLyrics(1) }
+            film("full",0,218)
+            compose.runOnIdle { model.alignLyrics(0) }
+        }
+        compose.onNodeWithText("暮色在海面铺开").performClick()
+        org.junit.Assert.assertEquals(3300L,clock)
+        settle()
+        compose.onNodeWithContentDescription("歌词同步调整").performClick()
+        compose.onNodeWithText("快 0.5 秒").performClick()
+        compose.onNodeWithText("+0.5 秒").assertIsDisplayed()
+        compose.onNodeWithText("右对齐").performClick()
+        Assert.assertEquals(2,model.lyricAlign)
+        compose.onNodeWithText("左对齐").performClick()
+        Assert.assertEquals(0,model.lyricAlign)
+        compose.onNodeWithText("居中").performClick()
+        settle()
+        Assert.assertEquals(1,MusicModel(ApplicationProvider.getApplicationContext<TideApp>()).lyricAlign)
+        capture("alignment")
+        compose.onNodeWithContentDescription("返回封面").performClick()
+        compose.onNodeWithContentDescription("媒体音量").assertIsDisplayed()
+        actual.release()
+    }
+
+    @Test fun countsForEachService() {
+        val server = MockWebServer()
+        server.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse {
+                val url = request.requestUrl!!
+                if (url.encodedPath.contains("/Users/1/") && request.getHeader("X-Emby-Token") == "one") {
+                    val type = url.queryParameter("IncludeItemTypes")
+                    val count = if (type == "Audio") 12836 else 960
+                    return MockResponse().setBody("""{"Items":[{"Type":"$type","Id":"a"}],"TotalRecordCount":$count}""")
+                }
+                if (url.encodedPath.endsWith("/Views")) return MockResponse().setBody(
+                    """{"Items":[{"Id":"f","CollectionType":"movies"},{"Id":"s","CollectionType":"tvshows"}]}""")
+                return MockResponse().setBody("""{"Items":[],"TotalRecordCount":0}""")
+            }
+        }
+        server.start()
+        try {
+            val one = Account(server.url("/music").toString(),"音乐库示例","1","one","device")
+            val two = Account(server.url("/cloud").toString(),"云端服务示例","2","two","device")
+            model.api = Emby(two)
+            model.profiles = Profiles(listOf(two,one))
+            compose.setContent { MaterialTheme(colorScheme = theme) {
+                Surface(modifier = Modifier.fillMaxSize(),color = Panel) {
+                    Column(Modifier.padding(top = 50.dp)) { Services(model, {}) }
+                }
+            } }
+            compose.waitUntil(10000) {
+                Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
+                model.resources.size == 2
+            }
+            settle()
+            listOf("12,836","960").forEach { compose.onNodeWithText(it).assertIsDisplayed() }
+            compose.onAllNodesWithText("0", useUnmergedTree = true).assertCountEquals(2)
+            listOf("电影","剧集","MV","艺人").forEach { compose.onNodeWithText(it, substring = true).assertDoesNotExist() }
+            compose.onNodeWithContentDescription("刷新资源数量").assertIsDisplayed()
+            compose.onNodeWithText("我的唱片").assertIsDisplayed()
+            val left = compose.onNodeWithText("聚合 · 全部来源").fetchSemanticsNode().boundsInRoot
+            val right = compose.onNodeWithText("本地音乐").fetchSemanticsNode().boundsInRoot
+            Assert.assertEquals(left.height,right.height,.01f)
+            capture("services")
+            Assert.assertEquals(two,model.api!!.account)
+        } finally { server.shutdown() }
+    }
+
+    @Test fun dragToFInFullLibrary() {
+        val server = MockWebServer()
+        val covers = List(6) { File(java.net.URI(cover(it))).readBytes() }
+        val titles = listOf("安静","白月光","春日","等风来","Echo","枫","光年","海岸线","Island","久别",
+            "空山","流星","梦境","南方","Ocean","破晓","晴天","日落","山海","天空","Until","Velvet","晚风","星空","远方","昨日")
+        val artists = listOf("潮汐乐队","日落飞车","海岸线","月光列车","夏末","南屿")
+        server.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse {
+                val url = request.requestUrl!!
+                if (url.encodedPath.endsWith("Images/Primary")) {
+                    return MockResponse().setHeader("Content-Type","image/png").setBody(Buffer().write(covers[url.pathSegments[3].toInt() % 6]))
+                }
+                if (url.queryParameter("SortBy") != "SortName" || url.queryParameter("Filters") != null)
+                    return MockResponse().setBody("""{"Items":[],"TotalRecordCount":0}""")
+                val start = url.queryParameter("StartIndex")!!.toInt()
+                val limit = url.queryParameter("Limit")!!.toInt()
+                val rows = (0 until 104).drop(start).take(limit).joinToString { i ->
+                    val title = if (i % 26 == 5) listOf("枫","风的形状","Falling","繁星")[i/26]
+                        else titles[i%26] + listOf(""," (Live)"," · 夏"," (Acoustic)")[i/26]
+                    """{"Name":"$title","Artists":["${artists[i%6]}"],"Type":"Audio","Id":"$i","RunTimeTicks":2040000000}"""
+                }
+                return MockResponse().setBody("""{"Items":[$rows],"TotalRecordCount":104}""")
+            }
+        }
+        server.start()
+        try {
+            val api = Emby(Account(server.url("/music").toString(),"Luna","1","test","device"))
+            model.api = api
+            model.profiles = Profiles(listOf(api.account))
+            compose.setContent { MaterialTheme(colorScheme = paletteFor(1).scheme) { Surface(Modifier.fillMaxSize()) { Browse(model) } } }
+            compose.onNodeWithText("音乐库").performClick()
+            compose.onNodeWithText("全部歌曲").performClick()
+            val page = model.page(Query(Kind.ALL))
+            compose.waitUntil(12000) {
+                Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
+                page.letters != null
+            }
+            val groups = page.letters!!.groups
+            Assert.assertEquals(104,page.items.size)
+            val f = groups.indexOfFirst { it.letter == "F" }
+            val rail = compose.onNodeWithContentDescription("首字母索引")
+            rail.performTouchInput {
+                down(center.copy(y = 1f))
+                moveTo(center.copy(y = height * (f+.5f)/groups.size),160)
+            }
+            settle()
+            compose.onNodeWithText("枫").assertIsDisplayed()
+            compose.onNodeWithText("Falling").assertIsDisplayed()
+            Assert.assertEquals(groups[f].row+1,page.scroll.firstVisibleItemIndex)
+            capture("alphabet")
+            rail.performTouchInput { up() }
+            settle()
+            compose.onNodeWithText("繁星").assertIsDisplayed()
+        } finally { server.shutdown() }
+    }
+
+    @Test fun themePicker() {
+        compose.setContent { MaterialTheme(colorScheme = paletteFor(model.palette).scheme) {
+            Surface(Modifier.fillMaxSize(),color = Panel) {
+                Column(Modifier.padding(top = 28.dp)) { Preferences(model) {} }
+            }
+        } }
+        compose.onNodeWithText("暮紫").performClick()
+        compose.onNodeWithText("512 MB").performClick()
+        Assert.assertEquals(512,model.buffer.state.value.limitMb)
+        compose.onNodeWithText("4 GB").performClick()
+        settle()
+        Assert.assertEquals(4096,model.buffer.state.value.limitMb)
+        Assert.assertEquals(4096,QueueCache(ApplicationProvider.getApplicationContext<TideApp>()).settings.value.mb)
+        capture("preferences")
+    }
+
+    @Test fun queueParameters() {
+        val info = OutputInfo("FLAC · 96 kHz · 2180 kbps",
+            outputDescription(android.media.AudioFormat.ENCODING_PCM_16BIT,48000,2), "蓝牙",96000,96000,48000)
+        var clicked = false
+        compose.setContent { MaterialTheme(colorScheme = theme) {
+            Surface(modifier = Modifier.fillMaxSize(),color = Panel) {
+                Column(Modifier.padding(top = 50.dp)) { QueueOutput(info) { clicked = true } }
+            }
+        } }
+        compose.onNodeWithText("输出　　PCM 16 bit · 48 kHz · 立体声").assertIsDisplayed()
+        compose.onNodeWithText("蓝牙").assertIsDisplayed()
+        compose.onNodeWithText("重采样　有 · 96 kHz → 48 kHz").assertIsDisplayed()
+        compose.onNodeWithText("输出参数").performClick()
+        Assert.assertTrue(clicked)
+        capture("outputs")
+    }
+
+    @Test fun audioSignalPath() {
+        val info = OutputInfo("FLAC · 96 kHz · 2 声道 · 2180 kbps",
+            outputDescription(android.media.AudioFormat.ENCODING_PCM_16BIT,48000,2), "蓝牙",96000,96000,48000,
+            "PCM 24 bit · 96 kHz · 立体声","c2.android.flac.decoder","2180 kbps","1536 kbps","9600 帧 · 200 ms","蓝牙耳机")
+        compose.setContent { MaterialTheme(colorScheme = paletteFor(1).scheme) {
+            Surface(Modifier.fillMaxSize(),color = Panel) {
+                Column(Modifier.padding(top = 42.dp)) { AudioPath(info,"FLAC · 24 bit · 96 kHz · 2180 kbps") {} }
+            }
+        } }
+        compose.onNodeWithText("重采样　有 · 96 kHz → 48 kHz").assertIsDisplayed()
+        compose.onNodeWithText("PCM 数据率　1536 kbps").assertIsDisplayed()
+        capture("audio-path")
+    }
+
+    @Test fun libraryLocalShortcut() {
+        val app = ApplicationProvider.getApplicationContext<TideApp>()
+        Shadows.shadowOf(app).grantPermissions(audioPermission)
+        val local = localSource(app)
+        model.api = combine(listOf(local))
+        compose.setContent { MaterialTheme(colorScheme = paletteFor(1).scheme) {
+            Surface(Modifier.fillMaxSize()) { Browse(model) }
+        } }
+        compose.onNodeWithText("音乐库").performClick()
+        compose.onNodeWithText("本地音乐").assertIsDisplayed()
+        capture("library")
+        compose.onNodeWithText("本地音乐").performClick()
+        compose.onNodeWithContentDescription("返回").assertIsDisplayed()
+        Assert.assertEquals(SourceMode.ALL,model.api!!.account.mode)
+        compose.onNodeWithContentDescription("返回").performClick()
+        compose.runOnIdle { model.api = local }
+        compose.onNodeWithText("本地音乐").assertIsDisplayed()
+    }
+
+    @Test fun serviceStartsAndStops() {
+        val service = Robolectric.buildService(PlaybackService::class.java).create()
+        Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
+        service.destroy()
+    }
+}
