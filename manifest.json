@@ -1,0 +1,110 @@
+[
+  {
+    "tag": "v0.1.0",
+    "commit": "4c1156e6bbf4c90839ecb220ea911f014698ecb4",
+    "title": "EchoMusic · 潮音 v0.1.0 — Emby 音乐播放",
+    "file": "EchoBay-0.1.0.apk",
+    "blob": "40711da9a4257c91e4ac43c7fcf4a8b8d00a33ee",
+    "sha": "6ded445c147272e74859e2b8c524bb8373776241413240109fbf0676c8ce5340",
+    "notes": "## 本版功能\n\n- 使用自己的 Emby 账号浏览曲库，支持下拉刷新、星标收藏和后台播放。\n- 左右滑动封面切歌，可设置随机、循环、定时停止和播放音质。\n\n## 安装与校验\n\n适用于 Android 9 及以上。下载附件 `EchoBay-0.1.0.apk` 安装。文件沿用交付时的 EchoBay 命名，应用包名为 `app.echobay.music`，版本代码为 1。已安装更高版本时，Android 通常会阻止降级。\n\n- APK SHA-256 `6ded445c147272e74859e2b8c524bb8373776241413240109fbf0676c8ce5340`\n- 签名证书 SHA-256 `2fc3580fa0da119945ff15dbabec09ee5c2b3470055eb1df858a6e43d6bdb05a`\n\n## 归档说明\n\n本次补发历史交付的 APK，未重新编译或重新签名。此版未找到原始开发提交。标签对应本次从交付 ZIP 补录的独立源码快照，提交日期为归档时间。 [查看源码](https://github.com/Heasitation/EchoMusic/tree/v0.1.0)。\n"
+  },
+  {
+    "tag": "v0.2.0",
+    "commit": "4514db27c61e4385060419b7e1e562833eb1eb33",
+    "title": "EchoMusic · 潮音 v0.2.0 — 多服务与首页推荐",
+    "file": "EchoBay-0.2.0.apk",
+    "blob": "95e8be8589dd0d46999f2cc3c88266c7cbc47b40",
+    "sha": "2fb02e61ba09616f943821fb59b035e5722a799f38227a7bdbdbfe9bc1d68e20",
+    "notes": "## 本版功能\n\n- 支持添加、切换和移除多个 Emby 账号，各服务独立保存播放偏好。\n- 首页新增今日推荐、猜你喜欢、大家都在听和最近添加，支持同步歌词及可选的在线歌词。\n\n## 安装与校验\n\n适用于 Android 9 及以上。下载附件 `EchoBay-0.2.0.apk` 安装。文件沿用交付时的 EchoBay 命名，应用包名为 `app.echobay.music`，版本代码为 2。已安装更高版本时，Android 通常会阻止降级。\n\n- APK SHA-256 `2fb02e61ba09616f943821fb59b035e5722a799f38227a7bdbdbfe9bc1d68e20`\n- 签名证书 SHA-256 `2fc3580fa0da119945ff15dbabec09ee5c2b3470055eb1df858a6e43d6bdb05a`\n\n## 归档说明\n\n本次补发历史交付的 APK，未重新编译或重新签名。此版未找到原始开发提交。标签对应本次从交付 ZIP 补录的独立源码快照，提交日期为归档时间。 [查看源码](https://github.com/Heasitation/EchoMusic/tree/v0.2.0)。\n"
+  },
+  {
+    "tag": "v0.3.0",
+    "commit": "2055a065b671bfd69e937f3b619d752984f43f42",
+    "title": "EchoMusic · 潮音 v0.3.0 — 五行歌词与播放队列",
+    "file": "EchoBay-0.3.0.apk",
+    "blob": "3e77021af7e70f6fb72ac33a441ca3f83c5b8666",
+    "sha": "0c94f3a876cdffa372c0079344c131aeb0b275137c6433f1bdd51e712492285b",
+    "notes": "## 本版功能\n\n- 播放页预览五行歌词，点按进入歌词全文。向上滑动查看队列和调整音质。\n- 服务选择改用图标，增加页面数据预取、封面缓存和歌曲信息。\n\n## 安装与校验\n\n适用于 Android 9 及以上。下载附件 `EchoBay-0.3.0.apk` 安装。文件沿用交付时的 EchoBay 命名，应用包名为 `app.echobay.music`，版本代码为 3。已安装更高版本时，Android 通常会阻止降级。\n\n- APK SHA-256 `0c94f3a876cdffa372c0079344c131aeb0b275137c6433f1bdd51e712492285b`\n- 签名证书 SHA-256 `2fc3580fa0da119945ff15dbabec09ee5c2b3470055eb1df858a6e43d6bdb05a`\n\n## 归档说明\n\n本次补发历史交付的 APK，未重新编译或重新签名。此版未找到原始开发提交。标签对应本次从交付 ZIP 补录的独立源码快照，提交日期为归档时间。 [查看源码](https://github.com/Heasitation/EchoMusic/tree/v0.3.0)。\n"
+  },
+  {
+    "tag": "v0.3.1",
+    "commit": "07070cf7456725aa62169f5eadf51ee7e9f3b516",
+    "title": "EchoMusic · 潮音 v0.3.1 — 音乐库兼容与输出信息",
+    "file": "EchoBay-0.3.1.apk",
+    "blob": "53aeb74336c08e30f852dbe60e791e70f455de5f",
+    "sha": "8cf8c7d1ef3ea94b615df8f678f7cf92e1cff056c5d320f243b502f58413860f",
+    "notes": "## 本版功能\n\n- 兼容更多 Emby 音乐库查询方式，排除视频和文件夹，细分空曲库和查询异常提示。\n- 服务面板显示资源统计，播放队列新增音频格式、码率和设备输出信息。\n\n## 安装与校验\n\n适用于 Android 9 及以上。下载附件 `EchoBay-0.3.1.apk` 安装。文件沿用交付时的 EchoBay 命名，应用包名为 `app.echobay.music`，版本代码为 4。已安装更高版本时，Android 通常会阻止降级。\n\n- APK SHA-256 `8cf8c7d1ef3ea94b615df8f678f7cf92e1cff056c5d320f243b502f58413860f`\n- 签名证书 SHA-256 `2fc3580fa0da119945ff15dbabec09ee5c2b3470055eb1df858a6e43d6bdb05a`\n\n## 归档说明\n\n本次补发历史交付的 APK，未重新编译或重新签名。此版未找到原始开发提交。标签对应本次从交付 ZIP 补录的独立源码快照，提交日期为归档时间。 [查看源码](https://github.com/Heasitation/EchoMusic/tree/v0.3.1)。\n"
+  },
+  {
+    "tag": "v0.4.0",
+    "commit": "818ca4b76ef48bd13e8e430ffdd5969d1af9e048",
+    "title": "EchoMusic · 潮音 v0.4.0 — 我的、音乐库搜索与主题",
+    "file": "EchoBay-0.4.0.apk",
+    "blob": "0a2b1b8aa1e8bf200ecd3863a5a991d00b1cb93b",
+    "sha": "484fa9053abe21eaeaa748863c2740b95ec922dc658b9b4fa35dd1364e62dae9",
+    "notes": "## 本版功能\n\n- 将搜索移到音乐库顶部，在“我的”查看收藏歌曲、播放历史与收藏歌单。\n- 提供六款配色主题，支持在设置中管理待播预缓存、在线歌词和播放音质。\n\n## 安装与校验\n\n适用于 Android 9 及以上。下载附件 `EchoBay-0.4.0.apk` 安装。文件沿用交付时的 EchoBay 命名，应用包名为 `app.echobay.music`，版本代码为 5。已安装更高版本时，Android 通常会阻止降级。\n\n- APK SHA-256 `484fa9053abe21eaeaa748863c2740b95ec922dc658b9b4fa35dd1364e62dae9`\n- 签名证书 SHA-256 `2fc3580fa0da119945ff15dbabec09ee5c2b3470055eb1df858a6e43d6bdb05a`\n\n## 归档说明\n\n本次补发历史交付的 APK，未重新编译或重新签名。此版未找到原始开发提交。标签对应本次从交付 ZIP 补录的独立源码快照，提交日期为归档时间。 [查看源码](https://github.com/Heasitation/EchoMusic/tree/v0.4.0)。\n"
+  },
+  {
+    "tag": "v0.4.1",
+    "commit": "bf3ab4a14ba8c065d3f0062c65f2671586d5b127",
+    "title": "EchoMusic · 潮音 v0.4.1 — 待播预缓存",
+    "file": "EchoBay-0.4.1.apk",
+    "blob": "098323128921cff215d3dc3ffc74e2fd12afada8",
+    "sha": "d98811a612c0c229bc1e449fa394101c1cc84b58e2ec4ad54cc4f7e041b4e469",
+    "notes": "## 本版功能\n\n- 支持自动内存档和手动容量档，磁盘预缓存上限为 4 GB，默认仅在 Wi-Fi 下预取。\n- 按实际播放顺序预取下一首，在队列中标记缓存状态。支持查看占用并手动清空。\n\n## 安装与校验\n\n适用于 Android 9 及以上。下载附件 `EchoBay-0.4.1.apk` 安装。文件沿用交付时的 EchoBay 命名，应用包名为 `app.echobay.music`，版本代码为 6。已安装更高版本时，Android 通常会阻止降级。\n\n- APK SHA-256 `d98811a612c0c229bc1e449fa394101c1cc84b58e2ec4ad54cc4f7e041b4e469`\n- 签名证书 SHA-256 `2fc3580fa0da119945ff15dbabec09ee5c2b3470055eb1df858a6e43d6bdb05a`\n\n## 归档说明\n\n本次补发历史交付的 APK，未重新编译或重新签名。此版未找到原始开发提交。标签对应本次从交付 ZIP 补录的独立源码快照，提交日期为归档时间。 [查看源码](https://github.com/Heasitation/EchoMusic/tree/v0.4.1)。\n"
+  },
+  {
+    "tag": "v0.5.0",
+    "commit": "d3e931653ee0b77fd8c5534e0591e8d8401f49d2",
+    "title": "EchoMusic · 潮音 v0.5.0 — 多来源聚合与手机音乐",
+    "file": "EchoBay-0.5.0.apk",
+    "blob": "2530bbebb4afc42be045909206c119f89296621e",
+    "sha": "785253364b0ce971a9300e3ee5a8b545b657b96403e654d069bdb8dbc12413c8",
+    "notes": "## 本版功能\n\n- 汇总多个 Emby 服务及已授权的手机音乐，可单独查看各个来源。\n- 支持本地播放、搜索以及中文拼音和英文字母快速定位。\n\n## 安装与校验\n\n适用于 Android 9 及以上。下载附件 `EchoBay-0.5.0.apk` 安装。文件沿用交付时的 EchoBay 命名，应用包名为 `app.echobay.music`，版本代码为 7。已安装更高版本时，Android 通常会阻止降级。\n\n- APK SHA-256 `785253364b0ce971a9300e3ee5a8b545b657b96403e654d069bdb8dbc12413c8`\n- 签名证书 SHA-256 `2fc3580fa0da119945ff15dbabec09ee5c2b3470055eb1df858a6e43d6bdb05a`\n\n## 归档说明\n\n本次补发历史交付的 APK，未重新编译或重新签名。此版未找到原始开发提交。标签对应本次从交付 ZIP 补录的独立源码快照，提交日期为归档时间。 [查看源码](https://github.com/Heasitation/EchoMusic/tree/v0.5.0)。\n"
+  },
+  {
+    "tag": "v0.5.1",
+    "commit": "8303bab9a840a8a45a0835cfe23d531f8f077459",
+    "title": "EchoMusic · 潮音 v0.5.1 — 歌词对齐与音频路径",
+    "file": "EchoBay-0.5.1.apk",
+    "blob": "f5d8796ab644f92c35f26bc4ef62bad62476fc43",
+    "sha": "70915b572b93c1f61eb06817c8a31f0330da2f8b250f623c9098d06d1a12ca63",
+    "notes": "## 本版功能\n\n- 音乐库新增本地音乐入口，优化“我的唱片”服务切换面板。\n- 五行歌词居中显示，全文歌词支持左、中、右对齐。输出参数展示采样率转换信息。\n\n## 安装与校验\n\n适用于 Android 9 及以上。下载附件 `EchoBay-0.5.1.apk` 安装。文件沿用交付时的 EchoBay 命名，应用包名为 `app.echobay.music`，版本代码为 8。已安装更高版本时，Android 通常会阻止降级。\n\n- APK SHA-256 `70915b572b93c1f61eb06817c8a31f0330da2f8b250f623c9098d06d1a12ca63`\n- 签名证书 SHA-256 `2fc3580fa0da119945ff15dbabec09ee5c2b3470055eb1df858a6e43d6bdb05a`\n\n## 归档说明\n\n本次补发历史交付的 APK，未重新编译或重新签名。此版未找到原始开发提交。标签对应本次从交付 ZIP 补录的独立源码快照，提交日期为归档时间。 [查看源码](https://github.com/Heasitation/EchoMusic/tree/v0.5.1)。\n"
+  },
+  {
+    "tag": "v0.6.0",
+    "commit": "eae01b05306442295578d4b716fff63c07bcc4f0",
+    "title": "EchoMusic · 潮音 v0.6.0 — 热歌榜与收藏同步",
+    "file": "EchoBay-0.6.0.apk",
+    "blob": "0ef2885a2d4bf02c6ee3a5904f61458c6ae1f411",
+    "sha": "77fa8340debc322159642e88114878259b29c63b88cabf36195817399e1f9fd4",
+    "notes": "## 本版功能\n\n- 新增多来源热歌榜，点选歌曲后再匹配当前曲库。猜你喜欢支持逐列吸附。\n- 收藏先在本地更新，再按来源同步到 Emby。失败时保留待同步记录并支持重试。\n\n## 安装与校验\n\n适用于 Android 9 及以上。下载附件 `EchoBay-0.6.0.apk` 安装。文件沿用交付时的 EchoBay 命名，应用包名为 `app.echobay.music`，版本代码为 9。已安装更高版本时，Android 通常会阻止降级。\n\n- APK SHA-256 `77fa8340debc322159642e88114878259b29c63b88cabf36195817399e1f9fd4`\n- 签名证书 SHA-256 `2fc3580fa0da119945ff15dbabec09ee5c2b3470055eb1df858a6e43d6bdb05a`\n\n## 归档说明\n\n本次补发历史交付的 APK，未重新编译或重新签名。此版未找到原始开发提交。标签对应本次从交付 ZIP 补录的独立源码快照，提交日期为归档时间。 [查看源码](https://github.com/Heasitation/EchoMusic/tree/v0.6.0)。\n"
+  },
+  {
+    "tag": "v0.7.0",
+    "commit": "ee2696392d3ac7909ce915e6711d7713451322a2",
+    "title": "EchoMusic · 潮音 v0.7.0 — 原生输出与蓝牙车机歌词",
+    "file": "EchoBay-0.7.0.apk",
+    "blob": "f04726191ca1e5ae1af5243015bec4d15521f39c",
+    "sha": "bc87b96bc4b5a08de233ed2d6791c67b62f14c02e88b1690998de1f1b1dc9adb",
+    "notes": "## 本版功能\n\n- 增加 AAudio、OpenSL ES、Direct PCM 和 Direct 等输出选项，显示实际输出及回退原因。\n- 支持蓝牙媒体标题显示同步歌词，改进长句跟随与歌词全文换行。\n\n## 安装与校验\n\n适用于 Android 9 及以上。下载附件 `EchoBay-0.7.0.apk` 安装。文件沿用交付时的 EchoBay 命名，应用包名为 `app.echobay.music`，版本代码为 10。已安装更高版本时，Android 通常会阻止降级。\n\n- APK SHA-256 `bc87b96bc4b5a08de233ed2d6791c67b62f14c02e88b1690998de1f1b1dc9adb`\n- 签名证书 SHA-256 `2fc3580fa0da119945ff15dbabec09ee5c2b3470055eb1df858a6e43d6bdb05a`\n\n## 归档说明\n\n本次补发历史交付的 APK，未重新编译或重新签名。此版未找到原始开发提交。标签对应本次从交付 ZIP 补录的独立源码快照，提交日期为归档时间。 [查看源码](https://github.com/Heasitation/EchoMusic/tree/v0.7.0)。\n"
+  },
+  {
+    "tag": "v0.7.1",
+    "commit": "709b4b323b36eccc71ba7a26903b32dedeebe46b",
+    "title": "EchoMusic · 潮音 v0.7.1 — 分设备音频设置与切歌手势",
+    "file": "EchoBay-0.7.1.apk",
+    "blob": "2ac70239774d63931c45537803ddf752b0b8cd8a",
+    "sha": "168e271762f9f964780133c78049ec130ffd02b748730f11ca589043889fbcb4",
+    "notes": "## 本版功能\n\n- 可分别设置扬声器、耳机、蓝牙、USB DAC 和 HDMI 的音频输出偏好。\n- 迷你播放器新增上一首与可选滑动切歌，改进播放控件动效和本地音乐音质入口。\n\n## 安装与校验\n\n适用于 Android 9 及以上。下载附件 `EchoBay-0.7.1.apk` 安装。文件沿用交付时的 EchoBay 命名，应用包名为 `app.echobay.music`，版本代码为 11。已安装更高版本时，Android 通常会阻止降级。\n\n- APK SHA-256 `168e271762f9f964780133c78049ec130ffd02b748730f11ca589043889fbcb4`\n- 签名证书 SHA-256 `2fc3580fa0da119945ff15dbabec09ee5c2b3470055eb1df858a6e43d6bdb05a`\n\n## 归档说明\n\n本次补发历史交付的 APK，未重新编译或重新签名。此版未找到原始开发提交。标签对应本次从交付 ZIP 补录的独立源码快照，提交日期为归档时间。 [查看源码](https://github.com/Heasitation/EchoMusic/tree/v0.7.1)。\n"
+  },
+  {
+    "tag": "v0.7.2",
+    "commit": "a0efb6fe6853946f69b5c0385d715b662c78ff9b",
+    "title": "EchoMusic · 潮音 v0.7.2 — 自建歌单、聚合搜索与字母定位",
+    "file": "EchoBay-0.7.2.apk",
+    "blob": "2e87bea703df5d6d868be46d99dfd26688d39272",
+    "sha": "da04579ceb97dead7f5c6dd06bad7130ffe2160764c82db33992c0f0f999931c",
+    "notes": "## 本版功能\n\n- 新增自建歌单和批量导入，支持服务备注、来源筛选、本地匹配优先及同曲多版本选择。\n- 恢复并扩展字母滑动定位，优化在线歌词匹配、进度条缓冲显示和收藏歌曲定位。\n\n## 安装与校验\n\n适用于 Android 9 及以上。下载附件 `EchoBay-0.7.2.apk` 安装。文件沿用交付时的 EchoBay 命名，应用包名为 `app.echobay.music`，版本代码为 12。已安装更高版本时，Android 通常会阻止降级。\n\n- APK SHA-256 `da04579ceb97dead7f5c6dd06bad7130ffe2160764c82db33992c0f0f999931c`\n- 签名证书 SHA-256 `2fc3580fa0da119945ff15dbabec09ee5c2b3470055eb1df858a6e43d6bdb05a`\n\n## 归档说明\n\n本次补发历史交付的 APK，未重新编译或重新签名。沿用已有 v0.7.2 标签及原始源码导入提交。 [查看源码](https://github.com/Heasitation/EchoMusic/tree/v0.7.2)。\n"
+  }
+]
