@@ -1,5 +1,7 @@
 # EchoMusic · 潮音
 
+Personal Local And Emby Music Player.
+
 潮音是一款支持多台 Emby 服务器和手机本地音乐的 Android 播放器。适用于 Android 9 及以上手机，界面为简体中文。应用不内置曲库或服务器，不需要管理员权限或单独的 API Key。
 
 当前版本为 Android 0.7.2。`main` 分支包含最新开发进度，`v0.7.2` 标签保留该版本的完整源码。
