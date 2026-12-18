@@ -1,0 +1,135 @@
+package app.echobay.music
+
+import android.os.Looper
+import androidx.media3.common.Player
+import androidx.media3.datasource.okhttp.OkHttpDataSource
+import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
+import androidx.test.core.app.ApplicationProvider
+import okhttp3.mockwebserver.MockResponse
+import okhttp3.mockwebserver.MockWebServer
+import okio.Buffer
+import org.junit.Assert.*
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.Shadows.shadowOf
+import org.robolectric.annotation.Config
+import java.time.Duration
+import kotlin.math.sin
+
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [35])
+class AudioTest {
+    private fun sample(): Buffer {
+        val rate = 44100
+        val frames = rate * 3
+        val wav = Buffer().writeUtf8("RIFF").writeIntLe(36 + frames * 2).writeUtf8("WAVE")
+            .writeUtf8("fmt ").writeIntLe(16).writeShortLe(1).writeShortLe(1)
+            .writeIntLe(rate).writeIntLe(rate * 2).writeShortLe(2).writeShortLe(16)
+            .writeUtf8("data").writeIntLe(frames * 2)
+        repeat(frames) { frame -> wav.writeShortLe((600 * sin(frame * 2 * Math.PI * 440 / rate)).toInt()) }
+        return wav
+    }
+
+    @Test fun sampleRateChangesAndUnknowns() {
+        assertEquals("待检测",OutputInfo(streamHz = 48000).conversion)
+        assertEquals("未检测到 · 44.1 kHz",OutputInfo(streamHz = 44100,decodedHz = 44100,outputHz = 44100).conversion)
+        assertEquals("有 · 44.1 kHz → 48 kHz → 44.1 kHz",
+            OutputInfo(streamHz = 44100,decodedHz = 48000,outputHz = 44100).conversion)
+        assertEquals("1536 kbps",pcmRate(android.media.AudioFormat.ENCODING_PCM_16BIT,48000,2))
+        assertNull(pcmRate(android.media.AudioFormat.ENCODING_INVALID,48000,2))
+    }
+
+    @Test fun carProjectsOnlyTheCurrentTimedLine() {
+        val lyrics = Lyrics(listOf(LyricLine(500,"海风"), LyricLine(2000,"两行\n歌词")),"音乐服")
+        assertNull(lyrics.carLine(0))
+        assertEquals("海风",lyrics.carLine(1999))
+        assertEquals("两行 歌词",lyrics.carLine(2000))
+        assertNull(Lyrics(listOf(LyricLine(-1,"无时间")),"文本").carLine(2000))
+        val app = ApplicationProvider.getApplicationContext<TideApp>()
+        val source = ExoPlayer.Builder(app).build()
+        val api = Emby(Account("https://music.example.org","River","2","other","device"))
+        val song = Entry("id","晚风","Tide","",null,3000L,false,"WAV","Audio",1)
+        val original = api.media(song,0)
+        source.setMediaItem(original)
+        var running = true
+        val wrapped = object : androidx.media3.common.ForwardingPlayer(source) {
+            override fun isPlaying() = running
+        }
+        val car = CarPlayer(wrapped)
+        try {
+            car.show("海风")
+            assertEquals("海风",car.mediaMetadata.title)
+            assertEquals("晚风",car.currentMediaItem?.mediaMetadata?.title)
+            assertEquals("晚风",source.mediaMetadata.title)
+            running = false
+            car.show(null)
+            assertEquals("晚风",car.mediaMetadata.title)
+            running = true
+            car.show("海风")
+            source.setMediaItem(api.media(song.copy(id = "other",title = "清晨"),0))
+            shadowOf(Looper.getMainLooper()).idle()
+            assertEquals("清晨",car.mediaMetadata.title)
+        } finally { source.release() }
+    }
+
+    @Test fun nativeUnavailableFallsBackToSystem() = playWav(Engine.AAUDIO)
+    @Test fun directUnavailableFallsBackToSystem() = playWav(Engine.DIRECT)
+    @Test fun exoplayerBuffersAudioFromUniversalEndpoint() = playWav(Engine.TRACK)
+    private fun playWav(engine: Engine) {
+        val server = MockWebServer()
+        server.enqueue(MockResponse().setHeader("Content-Type", "audio/wav").setBody(sample()))
+        server.start()
+        val api = Emby(Account(server.url("/music").toString(), "listener", "u", "sample", "phone"))
+        val data = OkHttpDataSource.Factory(Network.streamClient { api.account })
+        val app = ApplicationProvider.getApplicationContext<TideApp>()
+        app.output.engine = engine
+        val player = ExoPlayer.Builder(app, app.output.renderers(app)).setMediaSourceFactory(DefaultMediaSourceFactory(data)).build()
+        player.applyEngine(engine,false)
+        app.output.attach(player)
+        try {
+            val item = Entry("123", "Test", "Tide", "", null, 3000L, false, "WAV", "Audio", 1)
+            player.setMediaItem(api.media(item, 0))
+            player.prepare()
+            val main = shadowOf(Looper.getMainLooper())
+            for (tick in 0 until 250) {
+                main.idleFor(Duration.ofMillis(20))
+                if ((player.playbackState == Player.STATE_READY && player.bufferedPosition > 0) || player.playerError != null) break
+                Thread.sleep(10)
+            }
+            assertNull(player.playerError)
+            assertEquals(Player.STATE_READY, player.playbackState)
+            assertEquals(3000L, player.duration)
+            assertTrue(player.bufferedPosition > 0)
+            player.play()
+            for (i in 0..100) {
+                main.idleFor(Duration.ofMillis(10))
+                if (app.output.snapshot().output.isNotEmpty()) break
+                Thread.sleep(8)
+            }
+            val info = app.output.snapshot()
+            assertTrue(info.toString(), info.stream.contains("44.1 kHz"))
+            assertEquals("PCM 16 bit · 44.1 kHz · 单声道", info.output)
+            assertEquals(44100,info.decodedHz)
+            assertEquals(44100,info.outputHz)
+            assertEquals("705 kbps",info.pcmBitrate)
+            assertEquals("AudioTrack",info.engine)
+            assertEquals(engine != Engine.TRACK,info.fallback.isNotEmpty())
+            player.pause()
+            player.seekTo(1200)
+            player.applyEngine(Engine.OPENSL,true)
+            assertEquals(1200L,player.currentPosition)
+            assertFalse(player.playWhenReady)
+            assertEquals("123",player.currentMediaItem?.mediaId)
+            app.output.attach(null)
+            assertEquals(OutputInfo(), app.output.snapshot())
+            val request = server.takeRequest()
+            assertEquals("/music/emby/Audio/123/universal", request.requestUrl!!.encodedPath)
+            assertEquals("sample", request.getHeader("X-Emby-Token"))
+        } finally {
+            player.release()
+            server.shutdown()
+        }
+    }
+}
