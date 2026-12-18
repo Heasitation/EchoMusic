@@ -1,0 +1,160 @@
+@file:androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
+package app.echobay.music
+
+import android.app.PendingIntent
+import android.content.Intent
+import android.net.Uri
+import android.os.Bundle
+import androidx.media3.common.*
+import androidx.media3.datasource.DataSourceBitmapLoader
+import androidx.media3.datasource.okhttp.OkHttpDataSource
+import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
+import androidx.media3.session.MediaSession
+import androidx.media3.session.MediaSessionService
+import kotlinx.coroutines.*
+import java.util.UUID
+
+fun Emby.media(song: Entry, quality: Int): MediaItem {
+    val key = UUID.randomUUID().toString().replace("-", "")
+    val extras = Bundle().apply {
+        putString("session", key)
+        putLong("duration", song.duration)
+        putBoolean("favorite", song.favorite)
+        putString("format", song.format)
+        putString("albumId", song.albumId)
+        putInt("quality", quality)
+    }
+    val metadata = MediaMetadata.Builder().setTitle(song.title).setArtist(song.artist)
+        .setAlbumTitle(song.album).setArtworkUri(song.artwork?.let(Uri::parse))
+        .setMediaType(MediaMetadata.MEDIA_TYPE_MUSIC).setIsPlayable(true).setExtras(extras).build()
+    return MediaItem.Builder().setMediaId(song.id).setMediaMetadata(metadata)
+        .setUri(stream(song.id, key, quality).toString()).build()
+}
+
+fun MediaItem.entry(): Entry = with(mediaMetadata) {
+    Entry(mediaId, title?.toString().orEmpty(), artist?.toString().orEmpty(), albumTitle?.toString().orEmpty(),
+        artworkUri?.toString(), extras?.getLong("duration") ?: 0, extras?.getBoolean("favorite") == true,
+        extras?.getString("format").orEmpty(), "Audio", 0, extras?.getString("albumId").orEmpty())
+}
+
+class PlaybackService : MediaSessionService(), Player.Listener {
+    private lateinit var session: MediaSession
+    private lateinit var player: ExoPlayer
+    private val app get() = application as TideApp
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    private var active: MediaItem? = null
+    private var reporting: Emby? = null
+    private var last = 0L
+    private var started = false
+
+    override fun onCreate() {
+        super.onCreate()
+        val source = OkHttpDataSource.Factory(app.client)
+        player = ExoPlayer.Builder(this)
+            .setMediaSourceFactory(DefaultMediaSourceFactory(source))
+            .setAudioAttributes(AudioAttributes.DEFAULT, true)
+            .setWakeMode(C.WAKE_MODE_NETWORK)
+            .setHandleAudioBecomingNoisy(true).build()
+        player.addListener(this)
+        val intent = PendingIntent.getActivity(this, 0, Intent(this, MainActivity::class.java),
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
+        session = MediaSession.Builder(this, player).setSessionActivity(intent)
+            .setBitmapLoader(DataSourceBitmapLoader(DataSourceBitmapLoader.DEFAULT_EXECUTOR_SERVICE.get(), source))
+            .build()
+        scope.launch {
+            var seconds = 0
+            while (isActive) {
+                delay(1000)
+                if (player.isPlaying) {
+                    last = player.currentPosition
+                    if (++seconds >= 10) { send("TimeUpdate"); seconds = 0 }
+                }
+            }
+        }
+    }
+
+    private fun send(action: String) {
+        val item = active ?: return
+        val api = reporting ?: return
+        val key = item.mediaMetadata.extras?.getString("session") ?: return
+        if (!started) return
+        val position = last
+        val paused = !player.playWhenReady
+        app.submit { api.report(item.mediaId, key, action, position, paused) }
+    }
+
+    private fun finish() {
+        if (started) send("Stop")
+        started = false
+    }
+
+    override fun onPositionDiscontinuity(oldPosition: Player.PositionInfo, newPosition: Player.PositionInfo, reason: Int) {
+        if (reason == Player.DISCONTINUITY_REASON_SEEK && oldPosition.mediaItemIndex == newPosition.mediaItemIndex) {
+            last = newPosition.positionMs
+            send("TimeUpdate")
+        } else last = oldPosition.positionMs
+    }
+
+    override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
+        finish()
+        last = 0
+        app.embedded.value = null
+        active = mediaItem
+        reporting = app.api
+        startIfPlaying()
+    }
+
+    private fun startIfPlaying() {
+        if (!started && player.isPlaying && active != null) {
+            started = true
+            last = player.currentPosition
+            send("Start")
+        }
+    }
+
+    override fun onIsPlayingChanged(isPlaying: Boolean) { startIfPlaying() }
+    override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
+        last = player.currentPosition
+        send(if (playWhenReady) "Unpause" else "Pause")
+    }
+    override fun onPlaybackStateChanged(playbackState: Int) {
+        if (playbackState == Player.STATE_ENDED || playbackState == Player.STATE_IDLE) {
+            if (player.currentMediaItem != null) last = player.currentPosition
+            finish()
+        }
+    }
+
+    @Suppress("DEPRECATION")
+    override fun onTracksChanged(tracks: Tracks) {
+        val owner = reporting?.account?.keyId ?: return
+        val song = active?.mediaId ?: return
+        for (group in tracks.groups) for (index in 0 until group.length) {
+            val entries = group.getTrackFormat(index).metadata ?: continue
+            for (i in 0 until entries.length()) {
+                val text = when (val tag = entries[i]) {
+                    is androidx.media3.extractor.metadata.flac.VorbisComment ->
+                        tag.value.takeIf { tag.key.uppercase() in setOf("LYRICS", "UNSYNCEDLYRICS", "SYNCEDLYRICS") }
+                    is androidx.media3.extractor.metadata.id3.BinaryFrame ->
+                        if (tag.id == "USLT") unsyncedId3(tag.data) else null
+                    else -> null
+                }
+                if (!text.isNullOrBlank() && text.length <= 512_000) {
+                    app.embedded.value = Embedded(owner, song, text)
+                    return
+                }
+            }
+        }
+    }
+
+    override fun onGetSession(controllerInfo: MediaSession.ControllerInfo): MediaSession = session
+
+    override fun onDestroy() {
+        finish()
+        scope.cancel()
+        player.removeListener(this)
+        session.release()
+        player.release()
+        super.onDestroy()
+    }
+}
