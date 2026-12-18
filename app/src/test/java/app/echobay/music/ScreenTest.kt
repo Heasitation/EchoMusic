@@ -645,7 +645,8 @@ class ScreenTest {
             override fun isPlaying() = running
             override fun getPlayWhenReady() = running
             override fun getCurrentPosition() = 80000L
-            override fun getBufferedPosition() = 156000L
+            override fun getPlaybackState() = androidx.media3.common.Player.STATE_BUFFERING
+            override fun getBufferedPosition(): Long = error("本地迷你播放器不应读取网络缓冲进度")
         }
         model.onEvents(model.player!!,androidx.media3.common.Player.Events(androidx.media3.common.FlagSet.Builder().build()))
         compose.setContent { MaterialTheme(colorScheme = theme) {
@@ -666,6 +667,7 @@ class ScreenTest {
         compose.onNodeWithText("根据最近播放和常听艺人").assertDoesNotExist()
         compose.onAllNodesWithContentDescription("正在播放",useUnmergedTree = true).onLast().assertIsDisplayed()
         compose.onNodeWithContentDescription("暂停").assertIsDisplayed()
+        compose.onNode(hasStateDescription("缓冲中")).assertDoesNotExist()
         capture("mini-controls")
         if (System.getenv("ECHO_CONTROLS") == "1") {
             val folder = File("build/preview71").apply { mkdirs() }
@@ -710,13 +712,17 @@ class ScreenTest {
             "[00:00]海风吹过窗台\n[00:50]暮色在海面铺开\n[01:00]你把夏天写成信\n[01:10]随潮水寄来\n[01:20]每一朵浪花的回音","测试")!!)
         var position = 50000L
         val actual = androidx.media3.exoplayer.ExoPlayer.Builder(compose.activity).build()
+        val media = model.api!!.media(song,0)
         model.player = object : androidx.media3.common.ForwardingPlayer(actual) {
+            override fun getCurrentMediaItem() = media
+            override fun getDuration() = 200000L
+            override fun getPlaybackState() = androidx.media3.common.Player.STATE_BUFFERING
+            override fun getPlayWhenReady() = true
             override fun getCurrentPosition() = position
             override fun getBufferedPosition() = 120000L
             override fun seekTo(positionMs: Long) { position = positionMs }
         }
         model.playing = true
-        model.loading = true
         compose.setContent { MaterialTheme(colorScheme = theme) { Surface { FullPlayer(model,song) } } }
         settle()
         val bar = compose.onNodeWithContentDescription("播放进度")
@@ -725,7 +731,53 @@ class ScreenTest {
         bar.performSemanticsAction(androidx.compose.ui.semantics.SemanticsActions.SetProgress) { it(.75f) }
         Assert.assertEquals(150000L,position)
         bar.assert(hasStateDescription("缓冲中，已播放 75%"))
-        compose.runOnIdle { model.loading = false; actual.release() }
+        compose.runOnIdle { actual.release() }
+    }
+
+    @Test fun mixedQueueDropsNetworkBufferWhenSwitchingToLocalAndSeeking() {
+        val phone = localSource(ApplicationProvider.getApplicationContext<TideApp>())
+        val server = Emby(Account("https://music.example.org","River","2","other","device"))
+        val sources = combine(listOf(server, phone))
+        model.api = sources
+        val song = Entry("42","海边","潮汐乐队","夏日",null,200000,false,"FLAC","Audio",1)
+        val remote = server.scoped(song)
+        val local = phone.scoped(song)
+        model.current = remote
+        var media = sources.media(remote,0)
+        var position = 50000L
+        var buffered = 120000L
+        val actual = androidx.media3.exoplayer.ExoPlayer.Builder(compose.activity).build()
+        model.player = object : androidx.media3.common.ForwardingPlayer(actual) {
+            override fun getCurrentMediaItem() = media
+            override fun getDuration() = 200000L
+            override fun getPlaybackState() = androidx.media3.common.Player.STATE_BUFFERING
+            override fun getPlayWhenReady() = true
+            override fun getCurrentPosition() = position
+            override fun getBufferedPosition(): Long {
+                check(media.mediaId == remote.id)
+                return buffered
+            }
+            override fun seekTo(positionMs: Long) { position = positionMs }
+        }
+        compose.setContent { MaterialTheme(colorScheme = theme) { Surface { FullPlayer(model,model.current!!) } } }
+        val bar = compose.onNodeWithContentDescription("播放进度")
+        bar.assert(hasStateDescription("缓冲中，已播放 25%，已缓冲至 60%"))
+        compose.runOnIdle {
+            media = sources.media(local,0)
+            model.current = local
+        }
+        bar.assert(SemanticsMatcher.keyNotDefined(androidx.compose.ui.semantics.SemanticsProperties.StateDescription))
+        bar.performSemanticsAction(androidx.compose.ui.semantics.SemanticsActions.SetProgress) { it(.75f) }
+        Assert.assertEquals(150000L,position)
+        bar.assert(SemanticsMatcher.keyNotDefined(androidx.compose.ui.semantics.SemanticsProperties.StateDescription))
+        capture("local-track")
+        compose.runOnIdle {
+            buffered = androidx.media3.common.C.TIME_UNSET
+            media = sources.media(remote,0)
+            model.current = remote
+        }
+        bar.assert(hasStateDescription("缓冲中，已播放 75%"))
+        compose.runOnIdle { actual.release() }
     }
 
     @Test fun createAndImportCustomList() {

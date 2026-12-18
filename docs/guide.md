@@ -15,7 +15,7 @@
 - 音乐库搜索优先显示已授权并启用的本地匹配。单独使用某个服务时默认查询该服务和已启用的本地库，点“聚合搜索”可查询所有已添加的来源。可以点单个来源筛选。搜索框下的来源标签、切换提示、队列和来源选择使用服务备注，未设置时使用域名。备注可在登录时填写，或在“我的唱片”点铅笔修改，清空后恢复域名。
 - 聚合的全部歌曲、搜索和自建歌单按录音归组。核对歌名、艺人、版本、专辑、时间差和可用的 MusicBrainz 录音 ID、ISRC。标识冲突、现场或混音等版本不同、信息不足时保留独立条目。同一服务内保留不同曲目 ID。点叠层图标查看各来源的编码和音质并点播。服务商可能缺少元数据，此时只能保守匹配。
 - 搜索优先选中本地版本。其余场景同曲优先已识别的无损编码，再按位深及采样率排序。有损版本优先每声道码率较高的来源。手机本地码率根据文件大小与时长估算，标为“约”。这些是来源参数，实际输出受转码设置、解码器和音频设备影响。128 或 320 kbps 的流量设置继续生效。
-- 播放页和迷你播放条上，亮色为已播放，浅色为已缓冲，底色为未加载。用 Media3 当前曲目的缓冲终点绘制，等待数据时显示流动提示。预缓存下一首的状态独立显示。队列里分别显示顺序或随机播放、关闭循环或列表或单曲循环。
+- 播放页和迷你播放条都用亮色表示已播放部分。本地歌曲只显示播放进度和剩余轨道。网络歌曲仅在播放器提供有效时长和缓冲终点时，用浅色表示已缓冲的部分。队列的预缓存状态独立显示，只针对网络歌曲。队列里分别显示顺序或随机播放、关闭循环或列表或单曲循环。
 - 在“我的”顶部点定位按钮可滚动到当前收藏歌曲并短暂高亮。迷你播放器封面不再叠加波形。
 
 实现参考了 [Media3 DefaultTimeBar](https://github.com/androidx/media/blob/1.7.1/libraries/ui/src/main/java/androidx/media3/ui/DefaultTimeBar.java)、[Music Assistant 曲目比较](https://github.com/music-assistant/server/blob/main/music_assistant/helpers/compare.py)、[Music Assistant 音频格式](https://github.com/music-assistant/models/blob/main/music_assistant_models/media_items/audio_format.py) 和 [MusicBrainz 录音规范](https://musicbrainz.org/doc/Style/Recording)。

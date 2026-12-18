@@ -391,7 +391,6 @@ class MusicModel(application: Application) : AndroidViewModel(application), Play
         return source.local == null
     }
 
-    var loading by mutableStateOf(false)
     var shuffled by mutableStateOf(false)
     var repeat by mutableIntStateOf(0)
     var trackIndex by mutableIntStateOf(0)
@@ -695,7 +694,6 @@ class MusicModel(application: Application) : AndroidViewModel(application), Play
         trackIndex = p.currentMediaItemIndex
         audible = p.isPlaying
         playing = p.playWhenReady && p.playbackState != Player.STATE_ENDED && p.playerError == null
-        loading = p.playbackState == Player.STATE_BUFFERING
         shuffled = p.shuffleModeEnabled
         repeat = p.repeatMode
         if (p.playerError == null && p.playbackState == Player.STATE_READY) failure = null

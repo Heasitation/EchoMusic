@@ -17,6 +17,13 @@ import androidx.media3.session.MediaSessionService
 import kotlinx.coroutines.*
 import java.util.UUID
 
+internal val Uri.isNetworkAudio: Boolean get() = scheme == "http" || scheme == "https"
+
+// A MediaController can receive an item without its localConfiguration.
+// Carry just the transport flag across the session, never the stream URL.
+internal val MediaItem.isNetworkAudio: Boolean get() =
+    localConfiguration?.uri?.isNetworkAudio ?: (mediaMetadata.extras?.getBoolean("networkAudio") == true)
+
 fun Emby.media(song: Entry, quality: Int): MediaItem {
     val key = UUID.randomUUID().toString().replace("-", "")
     val provider = origin(song.id)
@@ -28,6 +35,7 @@ fun Emby.media(song: Entry, quality: Int): MediaItem {
     }
     val extras = Bundle().apply {
         putString("session", key)
+        putBoolean("networkAudio", uri.isNetworkAudio)
         putLong("duration", song.duration)
         putBoolean("favorite", song.favorite)
         putString("format", song.format)

@@ -229,23 +229,33 @@ import kotlin.math.*
     }
 }
 
-private data class Timeline(val position: Long, val duration: Long, val buffered: Long) {
+private data class Timeline(val position: Long, val duration: Long, val buffered: Long = 0, val waiting: Boolean = false) {
     fun fraction(ms: Long) = if (duration > 0) (ms.toFloat() / duration).coerceIn(0f, 1f) else 0f
+}
+
+private fun Player?.readTimeline(song: Entry): Timeline {
+    val fallback = song.duration.coerceAtLeast(0)
+    val item = this?.currentMediaItem?.takeIf { it.mediaId == song.id } ?: return Timeline(0, fallback)
+    val position = currentPosition.coerceAtLeast(0)
+    val length = duration.takeIf { it > 0 }
+    // Local decoder read-ahead is unrelated to network progress.
+    val waiting = playbackState == Player.STATE_BUFFERING
+    if (!item.isNetworkAudio || (!waiting && playbackState != Player.STATE_READY))
+        return Timeline(position, length ?: fallback)
+    val end = if (length != null) bufferedPosition.takeIf { it > position && it <= length } else null
+    return Timeline(position, length ?: fallback, end ?: 0, waiting && playWhenReady)
 }
 
 @Composable private fun rememberTimeline(model: MusicModel, song: Entry): MutableState<Timeline> {
     val player = model.player
-    val waiting = model.loading
-    // Media3 reports the buffered endpoint in the current item, not bytes cached for the queue.
-    fun read() = Timeline(player?.currentPosition?.coerceAtLeast(0) ?: 0,
-        player?.duration?.takeIf { it > 0 } ?: song.duration.coerceAtLeast(0),
-        player?.bufferedPosition ?: 0)
-    val timeline = remember(player, song.id, song.duration, model.trackIndex, model.quality) { mutableStateOf(read()) }
-    LaunchedEffect(timeline, waiting, model.playing) {
+    val timeline = remember(player, song.id, song.duration, model.trackIndex, model.quality, model.api) {
+        mutableStateOf(player.readTimeline(song))
+    }
+    LaunchedEffect(timeline, model.audible, model.playing) {
         if (player == null) return@LaunchedEffect
         while (true) {
-            timeline.value = read()
-            delay(if (waiting) 150L else 350L)
+            timeline.value = player.readTimeline(song)
+            delay(if (timeline.value.waiting) 150L else 350L)
         }
     }
     return timeline
@@ -253,10 +263,9 @@ private data class Timeline(val position: Long, val duration: Long, val buffered
 
 @Composable private fun MiniProgress(model: MusicModel, song: Entry, modifier: Modifier) {
     val time by rememberTimeline(model, song)
-    val waiting = model.loading
-    val sweep = bufferSweep(waiting)
+    val waiting = time.waiting
     Canvas(modifier.semantics { if (waiting) stateDescription = "缓冲中" }) {
-        drawTrack(size.height, time.fraction(time.position), time.fraction(time.buffered), sweep?.value)
+        drawTrack(size.height, time.fraction(time.position), time.fraction(time.buffered))
     }
 }
 
@@ -270,11 +279,12 @@ private data class Timeline(val position: Long, val duration: Long, val buffered
         Track("播放进度", value, Modifier.fillMaxWidth(), { if (duration > 0) pending = it }, {
             if (duration > 0) {
                 val position = (it * duration).toLong()
-                model.player?.seekTo(position)
-                time = time.copy(position = position, buffered = model.player?.bufferedPosition ?: 0)
+                val player = model.player
+                if (player?.currentMediaItem?.mediaId == song.id) player.seekTo(position)
+                time = player.readTimeline(song)
             }
             pending = null
-        }, buffered = time.fraction(time.buffered), waiting = model.loading)
+        }, buffered = time.fraction(time.buffered), waiting = time.waiting)
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
             Line(durationString(shown), 12, White.copy(.65f))
             Line(if (duration > 0) "−" + durationString(duration - shown) else "−:−−", 12, White.copy(.65f))
@@ -299,28 +309,12 @@ private data class Timeline(val position: Long, val duration: Long, val buffered
     }
 }
 
-// Only animate while stalled. The sweep has no hard edge that could be mistaken for loaded data.
-@Composable private fun bufferSweep(waiting: Boolean): State<Float>? {
-    if (!waiting) return null
-    return rememberInfiniteTransition(label = "缓冲").animateFloat(-.18f, 1.18f,
-        infiniteRepeatable(tween(1450, easing = LinearEasing)), label = "缓冲提示")
-}
-
-private fun DrawScope.drawTrack(h: Float, played: Float, buffered: Float, sweep: Float?, held: Boolean = false) {
+private fun DrawScope.drawTrack(h: Float, played: Float, buffered: Float, held: Boolean = false) {
     val origin = Offset(0f, center.y - h / 2)
     val radius = CornerRadius(h / 2)
     drawRoundRect(White.copy(.22f), origin, Size(size.width, h), radius)
     if (buffered > played) drawRoundRect(White.copy(.30f), origin, Size(size.width * buffered, h), radius)
     if (played > 0f) drawRoundRect(White.copy(if (held) 1f else .78f), origin, Size(size.width * played, h), radius)
-    if (sweep != null && played < 1f) {
-        val left = size.width * played
-        val remaining = size.width - left
-        val x = left + remaining * sweep
-        val width = (remaining * .18f).coerceAtLeast(1f)
-        val light = Brush.horizontalGradient(listOf(White.copy(0f), White.copy(.55f), White.copy(0f)),
-            startX = x - width, endX = x + width)
-        drawRoundRect(light, Offset(left, origin.y), Size(remaining, h), radius)
-    }
 }
 
 @Composable private fun Track(label: String, value: Float, modifier: Modifier,
@@ -330,7 +324,6 @@ private fun DrawScope.drawTrack(h: Float, played: Float, buffered: Float, sweep:
     val height by animateDpAsState(if (held) 10.dp else 6.dp, label = "拖动")
     val latestMove by rememberUpdatedState(move)
     val latestCommit by rememberUpdatedState(commit)
-    val sweep = bufferSweep(waiting && !held)
     Canvas(modifier.height(38.dp).semantics {
         contentDescription = label
         progressBarRangeInfo = ProgressBarRangeInfo(value, 0f..1f)
@@ -350,7 +343,7 @@ private fun DrawScope.drawTrack(h: Float, played: Float, buffered: Float, sweep:
             latestMove(pos)
         }
     }) {
-        drawTrack(height.toPx(), value, buffered, sweep?.value, held)
+        drawTrack(height.toPx(), value, buffered, held)
     }
 }
 
@@ -404,7 +397,8 @@ private fun DrawScope.drawTrack(h: Float, played: Float, buffered: Float, sweep:
             SongRow(song, index == model.trackIndex, { model.choose(index) },
                 model.api?.takeIf { it.sources.isNotEmpty() }?.label(song.id),moving = model.audible) {
                 val session = model.player?.let { if (index < it.mediaItemCount)
-                    it.getMediaItemAt(index).mediaMetadata.extras?.getString("session") else null }
+                    it.getMediaItemAt(index).takeIf { item -> item.mediaId == song.id && item.isNetworkAudio }
+                        ?.mediaMetadata?.extras?.getString("session") else null }
                 if (session != null && index != model.trackIndex) {
                     if (session == cache.loading) LinearProgressIndicator(Modifier.padding(start = 6.dp)
                         .size(28.dp, 3.dp).semantics { contentDescription = "正在预缓存" },
