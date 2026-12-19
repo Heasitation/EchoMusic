@@ -28,9 +28,10 @@ fun Emby.media(song: Entry, quality: Int): MediaItem {
     val key = UUID.randomUUID().toString().replace("-", "")
     val provider = origin(song.id)
     val id = raw(song.id)
+    val target = if (provider.local != null) AUTO_QUALITY else provider.account.playbackQuality(quality)
     val uri = if (provider.local != null) audioUri(id) else {
-        if (sources.isNotEmpty() && quality != 0) hlsOwners[key] = provider.account
-        val url = provider.stream(id,key,quality)
+        if (sources.isNotEmpty() && target > 0) hlsOwners[key] = provider.account
+        val url = provider.stream(id,key,target)
         Uri.parse(if (sources.isEmpty()) url.toString() else provider.mark(url))
     }
     val extras = Bundle().apply {
@@ -41,7 +42,7 @@ fun Emby.media(song: Entry, quality: Int): MediaItem {
         putString("format", song.format)
         if (song.signal != TrackSignal()) putString("signal", song.signal.pack().toString())
         putString("albumId", song.albumId)
-        putInt("quality", if (provider.local != null) 0 else quality)
+        putInt("quality", target)
     }
     val metadata = MediaMetadata.Builder().setTitle(song.title).setArtist(song.artist)
         .setAlbumTitle(song.album).setArtworkUri(song.artwork?.let(Uri::parse))

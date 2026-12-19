@@ -27,12 +27,12 @@ import androidx.compose.foundation.selection.selectable
     }
 }
 
-@Composable internal fun Preferences(model: MusicModel, back: () -> Unit) {
+@Composable internal fun Preferences(model: MusicModel, backLabel: String = "返回我的唱片", back: () -> Unit) {
     val config by model.buffer.settings.collectAsState()
     val status by model.buffer.state.collectAsState()
     LaunchedEffect(Unit) { while (true) { model.buffer.measure(); kotlinx.coroutines.delay(4000) } }
     Row(Modifier.fillMaxWidth().padding(start = 4.dp,bottom = 10.dp),verticalAlignment = Alignment.CenterVertically) {
-        Glyph(Icons.AutoMirrored.Rounded.ArrowBack,"返回我的唱片",Accent) { back() }
+        Glyph(Icons.AutoMirrored.Rounded.ArrowBack,backLabel,Accent) { back() }
         Line("设置",22,bold = true)
     }
     ThemePicker(model)

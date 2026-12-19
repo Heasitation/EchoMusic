@@ -15,9 +15,11 @@ data class ServerLines(
     val serverId: String = "",
     val extra: List<ServerLine> = emptyList(),
     val selected: String? = null,
-    val automatic: Boolean = false
+    val automatic: Boolean = false,
+    val defaultName: String = ""
 ) {
     fun json() = JSONObject().put("server",serverId).put("selected",selected).put("auto",automatic)
+        .put("defaultName",defaultName)
         .put("items",JSONArray().apply {
             extra.forEach { put(JSONObject().put("url",it.url).put("label",it.label).put("proxy",it.proxy)) }
         })
@@ -33,24 +35,41 @@ data class ServerLines(
                 ServerLine(url,row.optString("label"),row.optBoolean("proxy"))
             }.distinctBy { it.url }
             val selected = data.optString("selected").takeIf { id.isNotBlank() && extra.any { line -> line.url == it } }
-            return ServerLines(id,extra,selected,data.optBoolean("auto") && extra.isNotEmpty())
+            return ServerLines(id,extra,selected,data.optBoolean("auto") && extra.isNotEmpty(),
+                data.optString("defaultName").trim())
         }
     }
 }
 
 internal val Account.endpoint get() = lines.selected ?: base
-internal val Account.allLines get() = listOf(ServerLine(base,"服务商原线")) + lines.extra
+internal val Account.defaultLine get() = ServerLine(base,lines.defaultName.ifBlank { "默认线路" })
+internal val Account.allLines get() = listOf(defaultLine) + lines.extra
+internal val Account.currentLine get() = lines.extra.firstOrNull { it.url == lines.selected } ?: defaultLine
+
+// Store drafts without contacting the server. Only a verified address may become selected.
+internal fun Account.editLine(previous: ServerLine?, input: String, name: String, proxy: Boolean): ServerLines {
+    val label = name.trim().replace(Regex("[\r\n]+")," ")
+    if (previous?.url == base) return lines.copy(defaultName = label)
+    val url = lineAddress(input,base)
+    val index = lines.extra.indexOfFirst { it == previous }
+    requireInput(previous == null || index >= 0) { "线路已变更，请重新打开" }
+    requireInput(lines.extra.none { it.url == url && it != previous }) { "该线路已存在" }
+    val line = ServerLine(url,label.ifBlank { url.substringAfter("://") },proxy)
+    val updated = lines.extra.toMutableList()
+    if (index < 0) updated.add(line) else updated[index] = line
+    return lines.copy(extra = updated,selected = lines.selected?.takeIf { id -> updated.any { it.url == id } })
+}
 
 internal fun lineAddress(input: String, base: String): String {
-    require(input.isNotBlank() && input.none { it == '?' || it == '#' }) { "请填写不带查询参数的线路地址" }
+    requireInput(input.isNotBlank() && input.none { it == '?' || it == '#' }) { "请填写不带查询参数的线路地址" }
     val url = address(input)
-    require(url != base) { "已包含服务商原线" }
-    require(!base.startsWith("https://") || url.startsWith("https://")) { "请使用 HTTPS 线路" }
+    requireInput(url != base) { "该地址已是默认线路" }
+    requireInput(!base.startsWith("https://") || url.startsWith("https://")) { "请使用 HTTPS 线路" }
     return url
 }
 
 internal data class LineCheck(val id: String = "", val delayMs: Long? = null, val mbps: Double? = null,
-                              val error: String? = null) {
+                              val error: String? = null, val speedError: String? = null) {
     val valid get() = delayMs != null && error == null && id.isNotBlank()
 }
 
@@ -67,8 +86,8 @@ internal data class LineReport(val serverId: String, val results: Map<String,Lin
     }
 }
 
-internal class LineTester(private val http: OkHttpClient = Network.base.newBuilder()
-    .callTimeout(5,TimeUnit.SECONDS).followRedirects(false).build()) {
+internal class LineTester(private val http: OkHttpClient = Network.api.newBuilder()
+    .callTimeout(5,TimeUnit.SECONDS).build()) {
     private val permits = Semaphore(3)
 
     private fun identity(url: String): LineCheck {
@@ -76,11 +95,11 @@ internal class LineTester(private val http: OkHttpClient = Network.base.newBuild
             .header("Cache-Control","no-cache").build()
         val start = System.nanoTime()
         return http.newCall(request).execute().use { response ->
-            if (!response.isSuccessful) return@use LineCheck(error = "HTTP ${response.code}")
+            if (!response.isSuccessful) return@use LineCheck(error = httpIssue(response.code).text)
             val data = response.peekBody(65536).string()
             val elapsed = (System.nanoTime()-start)/1_000_000
             val id = JSONObject(data).optString("Id").trim()
-            if (id.isBlank() || id == "null") LineCheck(error = "未返回服务 ID")
+            if (id.isBlank() || id == "null") LineCheck(error = "L01 · 未返回服务 ID")
             else LineCheck(id,elapsed)
         }
     }
@@ -92,7 +111,8 @@ internal class LineTester(private val http: OkHttpClient = Network.base.newBuild
             .header("Cache-Control","no-cache").header("Accept-Encoding","identity").build()
         val start = System.nanoTime()
         return http.newCall(request).execute().use { response ->
-            if (!response.isSuccessful || response.body?.contentType()?.type != "application" ||
+            if (!response.isSuccessful) throw ApiFailure(httpIssue(response.code),response.code)
+            if (response.body?.contentType()?.type != "application" ||
                 response.body?.contentType()?.subtype != "octet-stream") return@use null
             if (response.peekBody(size+1L).bytes().size != size) return@use null
             val ns = System.nanoTime()-start
@@ -107,9 +127,7 @@ internal class LineTester(private val http: OkHttpClient = Network.base.newBuild
                 line.url to permits.withPermit {
                     try { identity(line.url) }
                     catch (e: CancellationException) { throw e }
-                    catch (_: java.net.SocketTimeoutException) { LineCheck(error = "连接超时") }
-                    catch (_: org.json.JSONException) { LineCheck(error = "未识别 Emby") }
-                    catch (_: Exception) { LineCheck(error = "连接失败") }
+                    catch (e: Exception) { LineCheck(error = e.issue(Issue("L04","线路连接失败")).text) }
                 }
             }
         }.awaitAll().toMap()
@@ -117,12 +135,17 @@ internal class LineTester(private val http: OkHttpClient = Network.base.newBuild
         val results = checks.mapValues { (url, result) ->
             when {
                 !result.valid -> result
-                expected.isBlank() -> result.copy(error = "请先连通原线以核对服务")
-                result.id != expected -> result.copy(error = "服务 ID 不一致")
+                expected.isBlank() -> result.copy(error = "L02 · 请先连通默认线路以核对服务")
+                result.id != expected -> result.copy(error = "L03 · 服务 ID 不一致")
                 !throughput -> result
-                else -> result.copy(mbps = withContext(Dispatchers.IO) {
-                    try { speed(url) } catch (_: java.io.IOException) { null }
-                })
+                else -> withContext(Dispatchers.IO) {
+                    try {
+                        speed(url)?.let { result.copy(mbps = it) }
+                            ?: result.copy(speedError = "L05 · 未获得有效测速样本")
+                    } catch (e: java.io.IOException) {
+                        result.copy(speedError = e.issue(Issue("L06","测速中断")).text)
+                    }
+                }
             }
         }
         LineReport(expected,results)

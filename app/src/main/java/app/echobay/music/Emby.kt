@@ -9,11 +9,10 @@ import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONObject
-import java.io.IOException
 import java.util.concurrent.TimeUnit
 
 data class Account(val base: String, val name: String, val user: String, val token: String, val device: String,
-                   val lines: ServerLines = ServerLines())
+                   val lines: ServerLines = ServerLines(), val canTranscodeAudio: Boolean = true)
 data class Entry(
     val id: String, val title: String, val artist: String, val album: String,
     val artwork: String?, val duration: Long, val favorite: Boolean, val format: String,
@@ -29,7 +28,6 @@ enum class Kind(val label: String) {
 data class Query(val kind: Kind, val key: String = "")
 data class Page(val items: List<Entry>, val total: Int, val notice: String? = null, val exactTotal: Boolean = true,
     val cursor: Map<String,SourceOffset>? = null)
-class ApiFailure(val status: Int, message: String) : IOException(message)
 
 private fun JSONObject.str(key: String) = if (isNull(key)) "" else optString(key)
 private val audioFiles = setOf("mp3","flac","wav","m4a","aac","ogg","opus","alac","ape","dsf","dff","wma")
@@ -57,8 +55,8 @@ private val jsonType = "application/json; charset=utf-8".toMediaType()
 fun address(input: String): String {
     val text = input.trim().trimEnd('/')
     val parsed = (if ("://" in text) text else "https://$text").toHttpUrlOrNull()
-        ?: throw IllegalArgumentException("请输入有效的服务器地址和端口")
-    require(parsed.username.isEmpty() && parsed.password.isEmpty()) { "请在下方填写账号和密码" }
+        ?: throw InputError("请输入有效的服务器地址和端口")
+    requireInput(parsed.username.isEmpty() && parsed.password.isEmpty()) { "请在下方填写账号和密码" }
     val clean = parsed.newBuilder().query(null).fragment(null).build().toString().trimEnd('/')
     return clean.replace(Regex("(?i)/(web(/index\\.html)?|emby)$"), "")
         .replace(Regex("(?i)/emby$"), "")
@@ -69,37 +67,40 @@ object Network {
         .readTimeout(24, TimeUnit.SECONDS).pingInterval(24, TimeUnit.SECONDS)
         .followRedirects(false).build()
 
+    internal val api = base.newBuilder().addInterceptor(Redirects.API).build()
+    internal val download = base.newBuilder().addInterceptor(Redirects.DOWNLOAD).build()
+
     fun streamClient(account: () -> Account?): OkHttpClient = routedClient { account() }
 
     fun routedClient(account: (HttpUrl) -> Account?): OkHttpClient = base.newBuilder()
-        .followRedirects(true).followSslRedirects(false)
         // Stored covers and queue entries keep their original provider URL. Resolve
         // only that account's Emby path before opening a connection, never redirects.
         .addInterceptor { chain ->
             val request = chain.request()
             val owner = account(request.url)
             val url = request.url.toString()
-            if (owner != null && owner.endpoint != owner.base && url.startsWith(owner.base + "/emby/")) {
-                chain.proceed(request.newBuilder().url(owner.endpoint + url.removePrefix(owner.base)).build())
-            } else chain.proceed(request)
+            val routed = if (owner != null && owner.endpoint != owner.base && url.startsWith(owner.base + "/emby/")) {
+                request.newBuilder().url(owner.endpoint + url.removePrefix(owner.base)).build()
+            } else request
+            val clean = routed.url.newBuilder().removeAllQueryParameters(ROUTE).build()
+            val next = routed.newBuilder().url(clean).removeHeader("X-Emby-Token")
+            if (owner != null && clean.toString().startsWith(owner.endpoint.trimEnd('/') + "/emby/"))
+                next.header("X-Emby-Token",owner.token)
+            chain.proceed(next.build())
         }
+        .addInterceptor(Redirects.MEDIA)
         .addNetworkInterceptor { chain ->
             val request = chain.request()
-            val auth = account(chain.call().request().url)
-            val clean = request.url.newBuilder().removeAllQueryParameters(ROUTE).build()
-            val target = request.url.toString()
-            val next = if (auth != null && target.startsWith(auth.endpoint.trimEnd('/') + "/emby/")) {
-                request.newBuilder().url(clean).header("X-Emby-Token", auth.token).apply {
-                    if ("/Audio/" in request.url.encodedPath && request.url.queryParameter("api_key") == null) {
-                        url(clean.newBuilder().addQueryParameter("api_key", auth.token).build())
-                    }
-                }.build()
-            } else request.newBuilder().url(clean).removeHeader("X-Emby-Token").build()
+            val token = request.header("X-Emby-Token")
+            val url = request.url
+            val next = if (token != null && "/Audio/" in url.encodedPath && url.queryParameter("api_key") == null) {
+                request.newBuilder().url(url.newBuilder().addQueryParameter("api_key",token).build()).build()
+            } else request
             chain.proceed(next)
         }.build()
 }
 
-class Emby(account: Account, private val http: OkHttpClient = Network.base,
+class Emby(account: Account, private val http: OkHttpClient = Network.api,
            internal val local: PhoneLibrary? = null, internal val sources: List<Emby> = emptyList()) {
     @Volatile var account: Account = account
         private set
@@ -126,8 +127,9 @@ class Emby(account: Account, private val http: OkHttpClient = Network.base,
             val user = response.getJSONObject("User")
             return draft.copy(name = user.optString("Name", draft.name), user = user.getString("Id"),
                 token = response.getString("AccessToken"),
+                canTranscodeAudio = user.optJSONObject("Policy")?.optBoolean("EnableAudioPlaybackTranscoding",true) != false,
                 lines = ServerLines(serverId = response.str("ServerId").ifBlank { user.str("ServerId") })).also {
-                if (it.user.isBlank() || it.token.isBlank()) throw ApiFailure(401, "服务器未返回有效的会话")
+                if (it.user.isBlank() || it.token.isBlank()) throw ApiFailure(Issue("D02","服务器未返回有效的会话"))
             }
         }
     }
@@ -143,7 +145,7 @@ class Emby(account: Account, private val http: OkHttpClient = Network.base,
 
     internal suspend fun request(path: String, args: Map<String, String> = emptyMap(), method: String = "GET",
                                 body: JSONObject? = null): JSONObject = withContext(Dispatchers.IO) {
-        val identity = """Client="EchoBay", Device="Android", DeviceId="${account.device}", Version="0.7.3"""" +
+        val identity = """Client="EchoBay", Device="Android", DeviceId="${account.device}", Version="0.7.5"""" +
             if (account.user.isBlank()) "" else """, UserId="${account.user}""""
         val request = Request.Builder().url(url(path, args))
             .header("Authorization", "Emby $identity")
@@ -159,7 +161,7 @@ class Emby(account: Account, private val http: OkHttpClient = Network.base,
                 in 300..399 -> "服务地址发生跳转，请使用服务商提供的最终地址"
                 404 -> "未找到 Emby 接口，请检查地址和端口"
                 429 -> "请求过于频繁，请稍后再试"
-                else -> "服务暂不可用（HTTP ${response.code}）"
+                else -> httpIssue(response.code).hint
             })
             if (method != "GET" && body?.has("Username") != true) return@withContext JSONObject()
             val payload = response.body?.string().orEmpty()
@@ -172,7 +174,7 @@ class Emby(account: Account, private val http: OkHttpClient = Network.base,
 
     suspend fun load(query: Query, offset: Int = 0, limit: Int = 50, cursor: Map<String,SourceOffset>? = null): Page {
         if (query.kind == Kind.LOCAL) {
-            val phone = leaves.firstOrNull { it.local != null } ?: throw ApiFailure(403,"请先授权本地音乐")
+            val phone = leaves.firstOrNull { it.local != null } ?: throw ApiFailure(Issue("F01","请先授权本地音乐"))
             val page = phone.local!!.load(query,offset,limit)
             return if (sources.isEmpty()) page else page.copy(items = page.items.map(phone::scoped))
         }
@@ -257,15 +259,21 @@ class Emby(account: Account, private val http: OkHttpClient = Network.base,
 
     fun stream(id: String, playId: String, bitrate: Int): HttpUrl {
         val args = mutableMapOf("UserId" to account.user, "DeviceId" to account.device,
-            "PlaySessionId" to playId, "MaxStreamingBitrate" to "${if (bitrate == 0) 140000000 else bitrate}",
-            "EnableRedirection" to "false", "EnableRemoteMedia" to "false")
-        if (bitrate == 0) {
+            "PlaySessionId" to playId, "EnableRedirection" to "false", "EnableRemoteMedia" to "false")
+        val target = account.playbackQuality(bitrate)
+        if (target == DIRECT_QUALITY) {
+            args["Static"] = "true"
+            args["MediaSourceId"] = id
+            return buildUrl(account.base,"Audio/$id/stream",args)
+        }
+        args["MaxStreamingBitrate"] = if (target == AUTO_QUALITY) "140000000" else target.toString()
+        if (target == AUTO_QUALITY) {
             args["Container"] = "mp3,aac,m4a,flac,wav,ogg,oga,opus,mp4,webm"
             args["TranscodingContainer"] = "mp3"
             args["AudioCodec"] = "mp3"
             return buildUrl(account.base,"Audio/$id/universal", args)
         }
-        args.putAll(mapOf("MediaSourceId" to id, "AudioCodec" to "aac", "AudioBitRate" to "$bitrate",
+        args.putAll(mapOf("MediaSourceId" to id, "AudioCodec" to "aac", "AudioBitRate" to "$target",
             "Container" to "ts", "SegmentContainer" to "ts", "EnableAutoStreamCopy" to "false",
             "MaxAudioChannels" to "2", "AllowAudioStreamCopy" to "false"))
         return buildUrl(account.base,"Audio/$id/master.m3u8", args)

@@ -88,6 +88,11 @@ internal class AudioOutput {
         }
     }
 
+    // MediaController may lose a nested HTTP exception across the session boundary.
+    fun playbackError(session: String) = source.get()?.takeIf {
+        session.isNotEmpty() && it.currentMediaItem?.mediaMetadata?.extras?.getString("session") == session
+    }?.playerError
+
     fun attach(player: ExoPlayer?) {
         source.get()?.removeAnalyticsListener(analytics)
         player?.addAnalyticsListener(analytics)
@@ -157,7 +162,7 @@ internal class AudioOutput {
         val reason = if (status?.requested == Engine.DIRECT && !offload) "Direct · 当前格式或设备未启用硬件卸载"
             else status?.reason?.takeIf { it.isNotEmpty() }?.let { status.requested.title + " · " + it }.orEmpty()
         return input.copy(output = outputDescription(encoding,hz,channels), device = device, outputHz = hz,
-            engine = actual, fallback = if (rejected == null) reason else "自定义输出失败，已恢复随源采样和自动缓冲",
+            engine = actual, fallback = if (rejected == null) reason else "O01 · 自定义输出失败，已恢复随源采样和自动缓冲",
             profileName = appliedRoute.title, levelDb = profile.levelDb,
             underruns = if (track != null && !offload) runCatching { track.underrunCount }.getOrNull() else null,
             product = routed?.productName?.toString().orEmpty(),

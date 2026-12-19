@@ -51,6 +51,7 @@ class ScreenTest {
 
     @Test fun login() {
         compose.setContent { MaterialTheme(colorScheme = theme) { Surface { Login(model) } } }
+        compose.onNodeWithText("使用服务商提供的 Emby 账号登录").assertDoesNotExist()
         compose.onNodeWithText("连接并登录").assertIsNotEnabled()
         capture("login")
         compose.onNodeWithText("服务器地址（含端口）").performTextInput("https://music.example.com")
@@ -263,6 +264,10 @@ class ScreenTest {
             compose.onNodeWithText("艺人").assertIsDisplayed()
             compose.onNodeWithText("我的").performClick()
             settle()
+            compose.onNodeWithContentDescription("设置").performClick()
+            compose.onNodeWithText("待播预缓存").assertIsDisplayed()
+            compose.onNodeWithContentDescription("返回我的").performClick()
+            settle()
             compose.onNodeWithText("我喜欢的音乐").assertIsDisplayed()
             compose.onNodeWithText("播放历史").assertIsDisplayed()
             compose.onNodeWithText("收藏歌单").assertIsDisplayed()
@@ -462,15 +467,20 @@ class ScreenTest {
             capture("services")
             compose.onNodeWithText("云端音乐").assertIsDisplayed()
             compose.onNodeWithText("家庭唱片库").assertIsDisplayed()
-            compose.onAllNodesWithContentDescription("管理线路").onFirst().performClick()
-            compose.onNodeWithText("服务商原线").assertIsDisplayed()
+            compose.onAllNodesWithContentDescription("选择线路").onFirst().performClick()
+            compose.onNodeWithContentDescription("编辑默认线路").performClick()
+            compose.onNodeWithText("编辑线路").assertIsDisplayed()
+            compose.onNodeWithText("登录地址").assertIsDisplayed()
+            compose.onNodeWithContentDescription("返回").performClick()
+            compose.onNodeWithText("默认线路").assertIsDisplayed()
             compose.onNodeWithText("自动选择").assertIsDisplayed()
             compose.onNodeWithText("未测速").assertIsDisplayed()
             compose.onNodeWithText("添加线路").performClick()
-            compose.onNodeWithText("我的反代").performClick()
+            compose.onNodeWithContentDescription("线路类型").performClick()
+            compose.onNodeWithText("反向代理").performClick()
             compose.onNodeWithText("线路地址").performTextInput(two.base)
-            compose.onNodeWithText("核验并添加").performClick()
-            compose.onNodeWithText("已包含服务商原线").assertIsDisplayed()
+            compose.onNodeWithText("保存线路").performClick()
+            compose.onNodeWithText("L08 · 该地址已是默认线路").assertIsDisplayed()
             repeat(2) { compose.onNodeWithContentDescription("返回").performClick() }
             compose.onAllNodesWithContentDescription("编辑服务备注").onFirst().performClick()
             compose.onNodeWithContentDescription("清空备注").performClick()
@@ -678,15 +688,58 @@ class ScreenTest {
         var clicked = false
         compose.setContent { MaterialTheme(colorScheme = theme) {
             Surface(modifier = Modifier.fillMaxSize(),color = Panel) {
-                Column(Modifier.padding(top = 50.dp)) { QueueOutput(info) { clicked = true } }
+                Column(Modifier.padding(top = 50.dp)) { QueueOutput(info,"32.50 MB") { clicked = true } }
             }
         } }
+        compose.onNodeWithText("原文件大小　32.50 MB").assertIsDisplayed()
         compose.onNodeWithText("输出　　PCM 16 bit · 48 kHz · 立体声").assertIsDisplayed()
         compose.onNodeWithText("蓝牙").assertIsDisplayed()
         compose.onNodeWithText("重采样　有 · 96 kHz → 48 kHz").assertIsDisplayed()
         compose.onNodeWithText("输出参数").performClick()
         Assert.assertTrue(clicked)
         capture("outputs")
+    }
+
+    @Test fun remotePlaybackQualityUsesRealTargets() {
+        val account = Account("https://music.example.org","River","2","other","device")
+        model.api = Emby(account)
+        val song = Entry("42","夏日回声","潮汐乐队","海边",null,240000,false,"FLAC","Audio",1)
+        model.current = song
+        model.trackIndex = 1
+        model.queue = listOf(song.copy(id = "41"),song)
+        val actual = androidx.media3.exoplayer.ExoPlayer.Builder(compose.activity).build()
+        var prepared = 0
+        fun waitForQueue(count: Int) = compose.waitUntil(6000) {
+            Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
+            prepared == count
+        }
+        model.player = object : androidx.media3.common.ForwardingPlayer(actual) {
+            override fun getCurrentPosition() = 81234L
+            override fun prepare() { prepared++ } // inspect the Media3 queue before any network access
+        }
+        try {
+            compose.setContent { MaterialTheme(colorScheme = theme) { Column { QualityOptions(model) {} } } }
+            compose.onNodeWithText("无损直放 · FLAC").performClick()
+            waitForQueue(1)
+            Assert.assertEquals("true",actual.currentMediaItem!!.localConfiguration!!.uri.getQueryParameter("Static"))
+            compose.onNodeWithText("高品质 · AAC 256 kbps").performClick()
+            waitForQueue(2)
+            Assert.assertEquals(1,actual.currentMediaItemIndex)
+            Assert.assertEquals(81234L,actual.currentPosition)
+            Assert.assertFalse(actual.playWhenReady)
+            for (index in 0..1) {
+                val uri = actual.getMediaItemAt(index).localConfiguration!!.uri
+                Assert.assertEquals("256000",uri.getQueryParameter("AudioBitRate"))
+            }
+            compose.runOnIdle { model.api = Emby(account.copy(canTranscodeAudio = false)) }
+            compose.onNodeWithText("高品质 · AAC 256 kbps").assertDoesNotExist()
+            compose.onNodeWithText("自动 · 原音优先").performClick()
+            waitForQueue(3)
+            Assert.assertEquals("universal",actual.currentMediaItem!!.localConfiguration!!.uri.lastPathSegment)
+        } finally {
+            model.player = null
+            actual.release()
+        }
     }
 
     @Test fun localTrackHidesRemoteQualityAcrossSheets() {
@@ -985,10 +1038,11 @@ class ScreenTest {
             engine = "AudioTrack", fallback = "Direct PCM · 设备未授予独占输出")
         compose.setContent { MaterialTheme(colorScheme = paletteFor(1).scheme) {
             Surface(Modifier.fillMaxSize(),color = Panel) {
-                Column(Modifier.padding(top = 42.dp)) { AudioPath(info,"FLAC · 24 bit · 96 kHz · 2180 kbps") {} }
+                Column(Modifier.padding(top = 42.dp)) { AudioPath(info,"FLAC · 24 bit · 96 kHz · 2180 kbps","56.25 MB") {} }
             }
         } }
         compose.onNodeWithText("重采样　有 · 96 kHz → 48 kHz").assertIsDisplayed()
+        compose.onNodeWithText("原文件大小　56.25 MB").assertIsDisplayed()
         compose.onNodeWithText("PCM 数据率　1536 kbps").assertIsDisplayed()
         compose.onNodeWithText("生效引擎　AudioTrack").assertIsDisplayed()
         compose.onNodeWithText("已回退　Direct PCM · 设备未授予独占输出").assertIsDisplayed()

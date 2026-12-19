@@ -215,11 +215,14 @@ import kotlin.math.*
                 "queue" -> Queue(model, queueState, canChooseQuality, { sheet = "path" }) { sheet = "quality" }
                 "path" -> {
                     val info = outputSnapshot(model)
-                    val original = model.current?.let { model.info.rows(it,null)["原曲音频"] }
-                    AudioPath(info,original) { sheet = "queue" }
+                    val source = model.infoFor(song)
+                    AudioPath(info,source.rows(song,null)["原曲音频"],source.sizeLabel(song)) { sheet = "queue" }
                 }
                 "details" -> SongDetails(model, song)
-                "quality" -> if (canChooseQuality) QualityOptions(model, close)
+                "quality" -> if (canChooseQuality) Column(Modifier.verticalScroll(rememberScrollState())) {
+                    Line("播放音质",20,bold = true,modifier = Modifier.padding(horizontal = 24.dp))
+                    QualityOptions(model, close)
+                }
                 "timer" -> {
                     if (model.sleepUntil > 0) {
                         val at = android.text.format.DateFormat.format("HH:mm", model.sleepUntil)
@@ -233,6 +236,7 @@ import kotlin.math.*
                 }
                 else -> Column(Modifier.verticalScroll(rememberScrollState())) {
                     SongRow(song, false, close) {}
+                    SongSize(model,song)
                     if (song.album.isNotEmpty()) Line(song.album, 14, Soft, modifier = Modifier.padding(horizontal = 24.dp))
                     model.api?.let { DownloadAction(model,it,song) }
                     SheetAction("歌曲与歌手信息", Icons.Rounded.Info) { sheet = "details" }
@@ -378,7 +382,7 @@ private fun DrawScope.drawTrack(h: Float, played: Float, buffered: Float, held: 
     }
 }
 
-@Composable internal fun QueueOutput(info: OutputInfo, quality: () -> Unit) {
+@Composable internal fun QueueOutput(info: OutputInfo, sizeLabel: String = "未知", quality: () -> Unit) {
     Column(Modifier.fillMaxWidth().padding(horizontal = 18.dp, vertical = 6.dp)
         .glass(RoundedCornerShape(18.dp), White.copy(.045f), .09f)
         .clickable(onClickLabel = "查看音频路径", onClick = quality)
@@ -390,6 +394,7 @@ private fun DrawScope.drawTrack(h: Float, played: Float, buffered: Float, held: 
             Icon(Icons.Rounded.ChevronRight,null,Modifier.size(18.dp),tint = Soft)
         }
         if (info.engine.isNotBlank()) Line("引擎　　" + info.engine,13,White)
+        Line("原文件大小　$sizeLabel",13,Soft)
         if (info.stream.isNotBlank()) Text("音频流　" + info.stream, fontSize = 13.sp, color = Soft)
         if (info.output.isNotBlank()) Text("输出　　" + info.output, fontSize = 13.sp, color = White)
         else Line("等待音频输出", 13, Soft)
@@ -443,7 +448,8 @@ private class QueueGesture : NestedScrollConnection {
         }
         BoxWithConstraints(Modifier.weight(1f).fillMaxWidth()) {
             Column(Modifier.fillMaxSize()) {
-                if (this@BoxWithConstraints.maxHeight > 290.dp) QueueOutput(outputSnapshot(model),path)
+                if (this@BoxWithConstraints.maxHeight > 290.dp) QueueOutput(outputSnapshot(model),
+                    model.current?.let { model.infoFor(it).sizeLabel(it) } ?: "未知",path)
                 else SheetAction("输出参数", Icons.Rounded.GraphicEq, path)
                 LazyColumn(Modifier.fillMaxWidth().weight(1f).nestedScroll(gesture)
                     .pointerInput(list) {
@@ -487,7 +493,7 @@ private class QueueGesture : NestedScrollConnection {
     return info
 }
 
-@Composable internal fun AudioPath(info: OutputInfo, original: String?, back: () -> Unit) {
+@Composable internal fun AudioPath(info: OutputInfo, original: String?, sizeLabel: String = "未知", back: () -> Unit) {
     Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal = 18.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -497,7 +503,7 @@ private class QueueGesture : NestedScrollConnection {
         }
         val steps = listOf(
             Triple("音频输入",info.stream.ifBlank { "等待音频流" },
-                listOfNotNull(original?.let { "原曲　$it" },if (info.bitrate.isBlank()) "流比特率未提供" else null)),
+                listOfNotNull("原文件大小　$sizeLabel",original?.let { "原曲　$it" },if (info.bitrate.isBlank()) "流比特率未提供" else null)),
             Triple("解码",info.decoded.ifBlank { "格式未提供" },listOf(info.decoder)),
             Triple("Android 输出",info.output.ifBlank { "等待音频输出" },
                 listOfNotNull(info.engine.takeIf { it.isNotBlank() }?.let { "生效引擎　$it" },

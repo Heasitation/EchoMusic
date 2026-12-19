@@ -34,11 +34,11 @@ internal data class PublicPlaylist(val netease: Boolean, val id: String) {
     fun decode(json: JSONObject): List<ImportRow> {
         val list = if (netease) json.optJSONObject("result") ?: json.optJSONObject("playlist")
             else json.optJSONArray("cdlist")?.optJSONObject(0)
-        require(list != null) { "歌单不存在或需要登录，请改用导出文件" }
+        if (list == null) throw InputError("歌单不存在或需要登录，请改用导出文件")
         val tracks = list.optJSONArray(if (netease) "tracks" else "songlist")
-        require(tracks != null && tracks.length() > 0) { "平台未公开曲目，请改用导出文件" }
+        if (tracks == null || tracks.length() == 0) throw InputError("平台未公开曲目，请改用导出文件")
         val total = list.optInt(if (netease) "trackCount" else "songnum")
-        require(total <= tracks.length()) { "平台只返回了 " + tracks.length() + " / $total 首，请改用完整导出文件" }
+        requireInput(total <= tracks.length()) { "平台只返回了 " + tracks.length() + " / $total 首，请改用完整导出文件" }
         return List(tracks.length()) { index ->
             val song = tracks.optJSONObject(index) ?: JSONObject()
             val artists = song.optJSONArray("artists") ?: song.optJSONArray("ar") ?: song.optJSONArray("singer")
@@ -56,11 +56,11 @@ internal data class PublicPlaylist(val netease: Boolean, val id: String) {
         val client = Network.base.newBuilder().callTimeout(15,TimeUnit.SECONDS).build()
         val request = Request.Builder().url(endpoint).header("Accept","application/json").build()
         client.newCall(request).execute().use { response ->
-            require(response.isSuccessful) { "平台未允许读取此歌单，请使用导出文件" }
-            val body = response.body ?: throw IllegalArgumentException("未返回歌单")
-            require(!body.source().request(8_388_609)) { "歌单响应过大，请分批导入" }
+            if (!response.isSuccessful) throw ApiFailure(response.code,"无法读取公开歌单，请使用导出文件")
+            val body = response.body ?: throw InputError("未返回歌单")
+            requireInput(!body.source().request(8_388_609)) { "歌单响应过大，请分批导入" }
             val json = try { JSONObject(body.string()) }
-            catch (_: org.json.JSONException) { throw IllegalArgumentException("平台未返回公开歌单，请使用导出文件") }
+            catch (_: org.json.JSONException) { throw InputError("平台未返回公开歌单，请使用导出文件") }
             decode(json)
         }
     }
