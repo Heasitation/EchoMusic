@@ -1,4 +1,4 @@
-name: Android · 检查与测试版 APK
+name: Android · 潮音 APK
 
 on:
   pull_request:
@@ -16,6 +16,7 @@ concurrency:
 
 jobs:
   android:
+    if: github.event_name != 'workflow_dispatch'
     name: Android 编译与测试
     runs-on: ubuntu-24.04
     timeout-minutes: 40
@@ -43,7 +44,7 @@ jobs:
         run: |
           ./gradlew --console=plain --stacktrace \
             :app:compileDebugKotlin :app:mergeDebugNativeLibs \
-            :app:compilePreviewKotlin :app:mergePreviewNativeLibs \
+            :app:compileReleaseKotlin :app:mergeReleaseNativeLibs \
             :app:testDebugUnitTest
 
       - name: 测试原生音频队列
@@ -54,39 +55,53 @@ jobs:
             app/src/test/cpp/QueueTest.cpp -o app/build/echo-queue-test
           timeout 60 app/build/echo-queue-test
 
-      - name: 手动构建并检查测试版签名和包名
-        if: github.event_name == 'workflow_dispatch'
-        run: |
-          ./gradlew --console=plain --stacktrace :app:assemblePreview
-          apk=app/build/outputs/apk/preview/app-preview.apk
-          tools="$ANDROID_HOME/build-tools/35.0.0"
-          "$tools/apksigner" verify --verbose --print-certs "$apk"
-          package=$("$tools/aapt2" dump packagename "$apk")
-          test "$package" = app.echobay.music.preview
-          cp "$apk" "EchoMusic-preview-${GITHUB_SHA:0:8}.apk"
+      - name: 合并后构建普通版
+        if: github.event_name == 'push'
+        run: ./gradlew --console=plain :app:assembleRelease
 
-      - name: 上传可直接安装的 APK
-        id: preview
-        if: github.event_name == 'workflow_dispatch'
+  apk:
+    name: 核验并上传潮音覆盖安装包
+    needs: android
+    if: >-
+      always() && !cancelled() &&
+      (github.event_name == 'workflow_dispatch' ||
+       (github.event_name == 'push' && needs.android.result == 'success'))
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+
+      - name: 核对源码、原签名、版本、包名和校验值
+        id: verify
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if [[ ! -x "$ANDROID_HOME/build-tools/35.0.0/apksigner" ]]; then
+            "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "build-tools;35.0.0"
+          fi
+          python3 scripts/actions-apk.py deliver
+
+      - name: 上传唯一的潮音 APK
+        if: steps.verify.outputs.apk != ''
+        id: apk
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          path: EchoMusic-preview-*.apk
+          path: ${{ steps.verify.outputs.apk }}
           archive: false
           if-no-files-found: error
           retention-days: 14
 
-      - name: 在运行摘要中提供下载链接
-        if: github.event_name == 'workflow_dispatch'
+      - name: 下载链接
+        if: steps.verify.outputs.apk != ''
         env:
-          APK_URL: ${{ steps.preview.outputs.artifact-url }}
+          APK_URL: ${{ steps.apk.outputs.artifact-url }}
+          DIGEST: ${{ steps.verify.outputs.digest }}
         run: |
           {
-            echo "### [下载潮音测试版 APK]($APK_URL)"
-            echo "登录 GitHub 后可下载，保留 14 天。测试版与正式版分开安装。"
-            echo "若测试版签名冲突，仅卸载旧测试版再安装。卸载会清除测试版数据。"
+            echo "### [下载潮音 APK]($APK_URL)"
+            echo "原包名与原签名，可覆盖安装。请勿卸载原应用。附件保留 14 天。"
             echo
-            echo 'SHA-256'
-            echo '~~~'
-            sha256sum "EchoMusic-preview-${GITHUB_SHA:0:8}.apk"
-            echo '~~~'
+            echo "SHA-256  $DIGEST"
           } >> "$GITHUB_STEP_SUMMARY"
