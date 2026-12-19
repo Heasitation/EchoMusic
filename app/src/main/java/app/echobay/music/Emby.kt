@@ -145,7 +145,7 @@ class Emby(account: Account, private val http: OkHttpClient = Network.api,
 
     internal suspend fun request(path: String, args: Map<String, String> = emptyMap(), method: String = "GET",
                                 body: JSONObject? = null): JSONObject = withContext(Dispatchers.IO) {
-        val identity = """Client="EchoBay", Device="Android", DeviceId="${account.device}", Version="0.7.4"""" +
+        val identity = """Client="EchoBay", Device="Android", DeviceId="${account.device}", Version="0.7.5"""" +
             if (account.user.isBlank()) "" else """, UserId="${account.user}""""
         val request = Request.Builder().url(url(path, args))
             .header("Authorization", "Emby $identity")
