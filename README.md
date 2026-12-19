@@ -14,6 +14,18 @@ Personal Local And Emby Music Player.
 - **播放与歌词**　左右滑动封面切歌，上滑查看队列和音频输出参数。点五行歌词展开全文，点歌词行跳转。逐字显示需要歌词本身带有逐字时间戳。
 - **收藏与歌单**　Emby 收藏可与原服务同步。自建歌单保存在手机上，可从收藏、历史和音乐库批量导入。待播预缓存可在设置中调整，不能替代离线下载。
 
+## 在 GitHub 上构建测试版
+
+向 `main` 提交 PR 或更新 `main` 时，GitHub Actions 自动编译 Debug 和 Preview，运行 Android 单元测试、界面测试和 C++ 音频队列测试。这两种触发方式均不生成 APK。
+
+1. 登录 GitHub，打开 [Actions → Android · 检查与测试版 APK](https://github.com/Heasitation/EchoMusic/actions/workflows/android.yml)。
+2. 点击 **Run workflow**，选择 `main` 或本仓库里要验收的开发分支，再点击 **Run workflow**。手动入口需要工作流已合入默认分支，且操作者拥有仓库写入权限。
+3. 等待检查和构建成功，进入该次运行，点击摘要中的 **下载潮音测试版 APK**。也可在 **Artifacts** 下下载 `EchoMusic-preview-<提交短编号>.apk`。文件保留 14 天，摘要附 SHA-256 校验值。
+
+**安装提示**　「潮音测试版」使用独立包名 `app.echobay.music.preview` 和调试签名，与「潮音」正式版可同时安装，数据互不共享。不同运行的调试签名可能不同。如果提示签名冲突，只卸载旧的「潮音测试版」再安装。卸载会清除测试版数据。
+
+工作流只读仓库内容，无需提供正式签名密钥、账号或服务器配置。手动构建不会修改正式版本号、创建标签或发布 Release。
+
 ## 从源码构建
 
 使用 **Linux x86_64**，需要 Bash、JDK 17 和 Android SDK 命令行工具。项目使用 Gradle Wrapper 8.11.1、Android Gradle Plugin 8.9.2、Kotlin 2.1.21 和 NDK r27d。原生音频构建脚本使用 Linux 版 NDK 工具链。
