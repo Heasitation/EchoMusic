@@ -40,10 +40,12 @@ internal val tabs = listOf("首页" to Icons.Rounded.Home, "音乐库" to Icons.
     }
 }
 
+private enum class SettingsPage { SERVICES, PREFERENCES }
+
 @Composable fun Browse(model: MusicModel) {
     var tab by rememberSaveable { mutableIntStateOf(0) }
     var search by rememberSaveable { mutableStateOf("") }
-    var settings by remember { mutableStateOf(false) }
+    var settings by remember { mutableStateOf<SettingsPage?>(null) }
     var chart by remember { mutableStateOf<String?>(null) }
     val stack = remember { mutableStateListOf<Pair<Query, Entry?>>() }
     val mode = model.api?.account?.mode
@@ -81,8 +83,11 @@ internal val tabs = listOf("首页" to Icons.Rounded.Home, "音乐库" to Icons.
                     model.page(query).locateRequest++
                 }
             }
+            if (tab == 2 && top == null && chart == null) {
+                Glyph(Icons.Rounded.Settings,"设置",White,23) { settings = SettingsPage.PREFERENCES }
+            }
             model.api?.account?.let { account ->
-                PulseIconButton({ settings = true }) { ProviderIcon(account, "切换服务") }
+                PulseIconButton({ settings = SettingsPage.SERVICES }) { ProviderIcon(account, "切换服务") }
             }
         }
         if (tab == 1 && top == null) {
@@ -131,7 +136,7 @@ internal val tabs = listOf("首页" to Icons.Rounded.Home, "音乐库" to Icons.
         GlassNav(tab) { chart = null; stack.clear(); tab = it }
     }
     model.missed?.let { ChangeChartSource(model,it) }
-    if (settings) Settings(model) { settings = false }
+    settings?.let { Settings(model,it == SettingsPage.PREFERENCES) { settings = null } }
 }
 
 // All header controls share the same full-width frame, independent of the song index.
@@ -491,13 +496,14 @@ val qualities = listOf(0 to "原音优先", 320000 to "高音质 · 320 kbps", 1
     Text("切换音质会重新载入当前队列。转码需服务商支持。", Modifier.padding(horizontal = 24.dp), color = Soft, fontSize = 12.sp)
 }
 
-@Composable fun Settings(model: MusicModel, close: () -> Unit) {
-    var prefs by remember { mutableStateOf(false) }
+@Composable fun Settings(model: MusicModel, direct: Boolean = false, close: () -> Unit) {
+    var prefs by remember { mutableStateOf(direct) }
+    val back = { if (direct) close() else prefs = false }
     ModalBottomSheet(close, containerColor = Panel, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)) {
-        BackHandler(prefs) { prefs = false }
+        BackHandler(prefs,back)
         key(prefs) {
             Column(Modifier.verticalScroll(rememberScrollState()).padding(bottom = 24.dp)) {
-                if (prefs) Preferences(model) { prefs = false }
+                if (prefs) Preferences(model,if (direct) "返回我的" else "返回我的唱片",back)
                 else Services(model, close) { prefs = true }
             }
         }

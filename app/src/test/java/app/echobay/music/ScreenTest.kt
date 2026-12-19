@@ -51,6 +51,7 @@ class ScreenTest {
 
     @Test fun login() {
         compose.setContent { MaterialTheme(colorScheme = theme) { Surface { Login(model) } } }
+        compose.onNodeWithText("使用服务商提供的 Emby 账号登录").assertDoesNotExist()
         compose.onNodeWithText("连接并登录").assertIsNotEnabled()
         capture("login")
         compose.onNodeWithText("服务器地址（含端口）").performTextInput("https://music.example.com")
@@ -262,6 +263,10 @@ class ScreenTest {
             compose.onNodeWithContentDescription("清除").performClick()
             compose.onNodeWithText("艺人").assertIsDisplayed()
             compose.onNodeWithText("我的").performClick()
+            settle()
+            compose.onNodeWithContentDescription("设置").performClick()
+            compose.onNodeWithText("待播预缓存").assertIsDisplayed()
+            compose.onNodeWithContentDescription("返回我的").performClick()
             settle()
             compose.onNodeWithText("我喜欢的音乐").assertIsDisplayed()
             compose.onNodeWithText("播放历史").assertIsDisplayed()
