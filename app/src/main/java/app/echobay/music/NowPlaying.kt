@@ -80,10 +80,17 @@ import kotlin.math.*
     val state = remember(song.id) { LyricState(model) }
     val embedded by model.embedded.collectAsState()
     LaunchedEffect(song.id, embedded, model.onlineLyrics) { model.prepareSong(song) }
-    LaunchedEffect(song.id) {
+    LaunchedEffect(song.id, model.player, model.audible) {
+        val player = model.player ?: return@LaunchedEffect
         while (true) {
-            state.position.longValue = model.player?.currentPosition ?: 0L
-            if (model.player?.isPlaying == true) { delay(8L); withFrameNanos { } } else delay(180L)
+            val position = player.currentPosition
+            val advanced = position != state.position.longValue
+            state.position.longValue = position
+            when {
+                !player.isPlaying -> delay(180L)
+                !advanced -> delay(16L)
+                else -> withFrameNanos { }
+            }
         }
     }
     var words by remember { mutableStateOf(false) }

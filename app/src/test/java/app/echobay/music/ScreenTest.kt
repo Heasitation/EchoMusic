@@ -532,6 +532,42 @@ class ScreenTest {
         capture("engine")
     }
 
+    @Test fun previewKeepsFiveRowsAlignedAcrossFastLyricsAndSeeks() {
+        val lines = List(18) { LyricLine(it * 220L, "旋律第${it}行") }
+        val lyrics = Lyrics(lines, "测试")
+        val state = LyricState(model).apply { position.longValue = lines[1].start }
+        compose.setContent {
+            MaterialTheme(colorScheme = theme) {
+                LyricPreview(lyrics, state, 4500L, 145.dp, false) {}
+            }
+        }
+        fun center(index: Int) = compose.onNodeWithText(lines[index].text, useUnmergedTree = true)
+            .fetchSemanticsNode().boundsInRoot.center.y
+        val anchor = center(1)
+        compose.mainClock.autoAdvance = false
+        try {
+            val initial = center(2)
+            fun advanceTo(index: Int, milliseconds: Long) {
+                compose.runOnIdle {
+                    state.position.longValue = lines[index].start
+                    androidx.compose.runtime.snapshots.Snapshot.sendApplyNotifications()
+                }
+                compose.mainClock.advanceTimeByFrame()
+                compose.waitForIdle()
+                compose.mainClock.advanceTimeBy(milliseconds)
+                compose.waitForIdle()
+            }
+            advanceTo(2, 80L)
+            val midway = center(2)
+            Assert.assertTrue("行切换应连续移动 $initial → $midway → $anchor", midway < initial && midway > anchor)
+            for (index in listOf(3,4,5,12,2)) {
+                advanceTo(index, 204L)
+                Assert.assertEquals("密集时间戳和跳转后当前行应归位", anchor, center(index), 2f)
+                (index-1..index+3).forEach { compose.onNodeWithText(lines[it].text).assertIsDisplayed() }
+            }
+        } finally { compose.mainClock.autoAdvance = true }
+    }
+
     @Test fun longLyricViewportAndWrapping() {
         val song = Entry("s","海的另一边","潮汐乐队","海边",cover(),240000,true,"FLAC","Audio",1)
         model.api = Emby(Account("https://music.example.org","River","2","other","device"))
