@@ -45,13 +45,28 @@ import kotlin.math.*
     }
 }
 
+@Composable private fun SongChange(model: MusicModel, song: Entry, modifier: Modifier = Modifier,
+                                    artwork: Boolean = false, content: @Composable (Entry) -> Unit) {
+    AnimatedContent(song to model.trackIndex, modifier.clipToBounds(), contentKey = { it.first.id },
+        transitionSpec = {
+            val direction = if (targetState.second < initialState.second) -1 else 1
+            val travel = if (artwork) 5 else 9
+            val enter = slideInHorizontally(tween(285,easing = LinearOutSlowInEasing)) { direction * it / travel } +
+                fadeIn(tween(215,35)) + scaleIn(tween(280),initialScale = if (artwork) .94f else .99f)
+            val exit = slideOutHorizontally(tween(170)) { -direction * it / travel } + fadeOut(tween(155))
+            (enter togetherWith exit).using(null)
+        },label = "切换曲目") { (row,_) -> content(row) }
+}
+
 @Composable private fun MiniControls(model: MusicModel, song: Entry) {
     Row(Modifier.fillMaxWidth().padding(9.dp), verticalAlignment = Alignment.CenterVertically) {
-        Row(Modifier.weight(1f).trackSwipe(model,song.id),verticalAlignment = Alignment.CenterVertically) {
-            Cover(song, Modifier.size(45.dp), 9)
-            Column(Modifier.weight(1f).padding(start = 10.dp,end = 3.dp)) {
-                Line(song.title, 15, bold = true)
-                Line(song.artist, 12, Soft)
+        SongChange(model,song,Modifier.weight(1f).trackSwipe(model,song.id)) { row ->
+            Row(Modifier.fillMaxWidth(),verticalAlignment = Alignment.CenterVertically) {
+                Cover(row, Modifier.size(45.dp), 9)
+                Column(Modifier.weight(1f).padding(start = 10.dp,end = 3.dp)) {
+                    Line(row.title, 15, bold = true)
+                    Line(row.artist, 12, Soft)
+                }
             }
         }
         Glyph(Icons.Rounded.FastRewind,"上一首",size = 27) { model.skipTrack(false) }
@@ -64,8 +79,8 @@ import kotlin.math.*
     val art = (LocalContext.current.applicationContext as TideApp).art
     LaunchedEffect(song.artwork) { art.warm(song.artwork) }
     Box(Modifier.fillMaxSize().background(Brush.verticalGradient(listOf(Color(0xFF704660), Color(0xFF231D2A))))) {
-        art.blurred[song.artwork]?.let {
-            Image(it, null, Modifier.fillMaxSize(), contentScale = ContentScale.FillBounds)
+        Crossfade(art.blurred[song.artwork],animationSpec = tween(420),label = "封面背景") { image ->
+            if (image != null) Image(image, null, Modifier.fillMaxSize(), contentScale = ContentScale.FillBounds)
         }
         Box(Modifier.fillMaxSize().background(Brush.verticalGradient(listOf(Color.Black.copy(.22f),
             Color.Black.copy(.46f), Color.Black.copy(.64f)))))
@@ -149,15 +164,17 @@ import kotlin.math.*
                 Box(Modifier.size(side).trackSwipe(model,song.id)
                     .graphicsLayer { scaleX = scale; scaleY = scale }
                     .shadow(28.dp, RoundedCornerShape(18.dp))) {
-                    Crossfade(song, animationSpec = tween(350), label = "专辑封面") {
+                    SongChange(model,song,Modifier.fillMaxSize(),artwork = true) {
                         Cover(it, Modifier.fillMaxSize(), 18)
                     }
                 }
                 Spacer(Modifier.height(if (compact) 2.dp else 9.dp))
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                    Column(Modifier.weight(1f).trackSwipe(model,song.id)) {
-                        Line(song.title, 23, bold = true)
-                        Line(song.artist.ifBlank { "未知艺人" }, 18, White.copy(.70f))
+                    SongChange(model,song,Modifier.weight(1f).trackSwipe(model,song.id)) { row ->
+                        Column(Modifier.fillMaxWidth()) {
+                            Line(row.title, 23, bold = true)
+                            Line(row.artist.ifBlank { "未知艺人" }, 18, White.copy(.70f))
+                        }
                     }
                     val liked = model.favorite(song)
                     Glyph(if (liked) Icons.Rounded.Star else Icons.Rounded.StarOutline,
@@ -214,9 +231,10 @@ import kotlin.math.*
                         }
                     }
                 }
-                else -> {
+                else -> Column(Modifier.verticalScroll(rememberScrollState())) {
                     SongRow(song, false, close) {}
                     if (song.album.isNotEmpty()) Line(song.album, 14, Soft, modifier = Modifier.padding(horizontal = 24.dp))
+                    model.api?.let { DownloadAction(model,it,song) }
                     SheetAction("歌曲与歌手信息", Icons.Rounded.Info) { sheet = "details" }
                     SheetAction("添加到歌单", Icons.AutoMirrored.Rounded.PlaylistAdd) { sheet = "userLists" }
                     if (model.onlineLyrics && !model.fetchingLyrics && model.lyricsFor(song)?.timed != true) {

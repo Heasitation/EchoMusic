@@ -93,7 +93,7 @@ internal val tabs = listOf("首页" to Icons.Rounded.Home, "音乐库" to Icons.
                 colors = TextFieldDefaults.colors(focusedIndicatorColor = Color.Transparent,
                     unfocusedIndicatorColor = Color.Transparent, unfocusedContainerColor = Panel, focusedContainerColor = Panel))
         }
-        Box(Modifier.weight(1f).fillMaxWidth()) {
+        Box(Modifier.weight(1f).fillMaxWidth().destinationMotion(tab,stack.size + if (chart != null) 1 else 0)) {
             PreparedPage(query?.kind == Kind.RECENT && chart == null) {
                 Songs(model, Query(Kind.RECENT), null, showChart = { chart = it }) { kind, entry -> stack.add(Query(kind, entry?.id.orEmpty()) to entry) }
             }
@@ -379,6 +379,9 @@ internal val tabs = listOf("首页" to Icons.Rounded.Home, "音乐库" to Icons.
                         if (page.notice != null) PulseTextButton({ scope.launch { page.load(model, manual = true, indexed = indexed) } }) {
                             Text("重新检查")
                         }
+                        if (query.kind == Kind.ALL) model.api?.takeIf {
+                            it.sources.isEmpty() && it.local == null
+                        }?.let { CatalogDiagnosis(it) }
                     }
                 }
             }
@@ -424,6 +427,7 @@ internal val tabs = listOf("首页" to Icons.Rounded.Home, "音乐库" to Icons.
                 lists = page.variants[song.id] ?: listOf(song)
                 selected = null
             }
+            model.api?.let { DownloadAction(model,it,song) }
             if (song.albumId.isNotBlank() && query.kind != Kind.ALBUM) {
                 SheetAction("查看专辑", Icons.Rounded.Album) {
                     selected = null

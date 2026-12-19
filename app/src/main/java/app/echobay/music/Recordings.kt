@@ -5,12 +5,28 @@ import org.json.JSONObject
 import java.text.Normalizer
 import kotlin.math.abs
 
+internal fun JSONObject.audioBytes(): Long =
+    optJSONArray("MediaSources")?.optJSONObject(0)?.optLong("Size")?.takeIf { it > 0 }
+        ?: optLong("Size").coerceAtLeast(0)
+
+internal fun fileSize(bytes: Long): String {
+    if (bytes <= 0) return ""
+    if (bytes < 1000) return "$bytes B"
+    val (unit,base) = when {
+        bytes >= 1_000_000_000 -> "GB" to 1e9
+        bytes >= 1_000_000 -> "MB" to 1e6
+        else -> "KB" to 1e3
+    }
+    return "%.2f %s".format(java.util.Locale.ROOT,bytes / base,unit)
+}
+
 data class TrackSignal(val codec: String = "", val bitrate: Int = 0, val depth: Int = 0, val rate: Int = 0,
-                       val channels: Int = 0, val recording: String = "", val isrc: String = "", val estimated: Boolean = false) {
-    fun pack() = JSONArray(listOf(codec,bitrate,depth,rate,channels,recording,isrc,estimated))
+                       val channels: Int = 0, val recording: String = "", val isrc: String = "", val estimated: Boolean = false,
+                       val bytes: Long = 0) {
+    fun pack() = JSONArray(listOf(codec,bitrate,depth,rate,channels,recording,isrc,estimated,bytes))
     companion object {
         fun unpack(a: JSONArray?) = if (a == null) TrackSignal() else TrackSignal(a.optString(0),a.optInt(1),
-            a.optInt(2),a.optInt(3),a.optInt(4),a.optString(5),a.optString(6),a.optBoolean(7))
+            a.optInt(2),a.optInt(3),a.optInt(4),a.optString(5),a.optString(6),a.optBoolean(7),a.optLong(8,0).coerceAtLeast(0))
 
         fun from(item: JSONObject): TrackSignal {
             val source = item.optJSONArray("MediaSources")?.optJSONObject(0)
@@ -24,7 +40,7 @@ data class TrackSignal(val codec: String = "", val bitrate: Int = 0, val depth: 
                     ?: item.optInt("BitRate").takeIf { it > 0 } ?: source?.optInt("Bitrate") ?: 0,
                 audio?.optInt("BitDepth") ?: 0, audio?.optInt("SampleRate") ?: 0, audio?.optInt("Channels") ?: 0,
                 id("MusicBrainzTrack").ifEmpty { id("MusicBrainzRecording") },
-                id("ISRC").ifEmpty { id("Isrc") }.replace("-",""))
+                id("ISRC").ifEmpty { id("Isrc") }.replace("-",""),bytes = item.audioBytes())
         }
     }
 }

@@ -48,9 +48,10 @@ import kotlinx.coroutines.*
     val rows = remember(incoming,model.api) { if (scoped) incoming else incoming.mapNotNull { model.api?.forList(it) } }
     var id by remember { mutableStateOf<String?>(null) }
     val list = store.lists.firstOrNull { it.id == id }
-    var alphabetic by remember(id) { mutableStateOf(true) }
+    var alphabetic by remember { mutableStateOf(true) }
     val letters = if (list != null && alphabetic) rememberLetters(list.grouped.songs) else null
     val order = letters?.songs ?: list?.grouped?.songs.orEmpty()
+    var external by remember { mutableStateOf(false) }
     var importing by remember { mutableStateOf(false) }
     var naming by remember { mutableStateOf(false) }
     var deleting by remember { mutableStateOf(false) }
@@ -67,10 +68,28 @@ import kotlinx.coroutines.*
             finally { busy = false }
         }
     }
-    val back: () -> Unit = { when { naming -> naming = false; importing -> importing = false; id != null -> id = null; else -> close() } }
+    val back: () -> Unit = { when { external -> external = false; naming -> naming = false; importing -> importing = false; id != null -> id = null; else -> close() } }
     ModalBottomSheet(close,containerColor = Panel,sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)) {
-        BackHandler(naming || importing || list != null,back)
+        BackHandler(external || naming || importing || list != null,back)
         Column(Modifier.fillMaxWidth().fillMaxHeight(if (adding) .62f else .91f).imePadding()) {
+            if (external) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Glyph(Icons.AutoMirrored.Rounded.ArrowBack,"返回",Accent) { back() }
+                    Line("导入外部歌单",21,bold = true)
+                }
+                ExternalPlaylist(model,list,busy) { title,tracks ->
+                    submit {
+                        if (list == null) {
+                            id = store.name(null,title,tracks)
+                            model.toast("已导入 ${store.lists.first { it.id == id }.grouped.songs.size} 首")
+                        } else model.toast(store.add(list.id,tracks))
+                        alphabetic = false
+                        external = false
+                        importing = false
+                    }
+                }
+                return@Column
+            }
             if (naming) {
                 var text by remember { mutableStateOf(list?.name.orEmpty()) }
                 Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal = 22.dp),
@@ -106,6 +125,7 @@ import kotlinx.coroutines.*
             if (store.failed) PulseTextButton({ scope.launch { store.load() } }) { Text("读取歌单失败，点击重试") }
             if (!store.loaded || busy) LinearProgressIndicator(Modifier.fillMaxWidth().height(2.dp),color = Accent)
             if (list == null) {
+                if (store.loaded && !adding) SheetAction("导入外部歌单",Icons.Rounded.FileOpen) { external = true }
                 if (store.loaded && store.lists.isEmpty()) Column(Modifier.fillMaxWidth().padding(top = 64.dp),
                     horizontalAlignment = Alignment.CenterHorizontally) {
                     Icon(Icons.AutoMirrored.Rounded.QueueMusic,null,Modifier.size(54.dp),tint = Accent)
@@ -115,7 +135,7 @@ import kotlinx.coroutines.*
                 LazyColumn {
                     items(store.lists,key = { it.id }) { item ->
                         Row(Modifier.fillMaxWidth().clickable {
-                            if (!adding) id = item.id else submit {
+                            if (!adding) { alphabetic = true; id = item.id } else submit {
                                 model.toast(store.add(item.id,rows)); close()
                             }
                         }.padding(horizontal = 20.dp,vertical = 9.dp),verticalAlignment = Alignment.CenterVertically) {
@@ -133,6 +153,7 @@ import kotlinx.coroutines.*
                     }
                 }
             } else if (importing) {
+                SheetAction("导入外部歌单",Icons.Rounded.FileOpen) { external = true }
                 ImportSongs(model,list) { picked -> submit {
                     model.toast(store.add(list.id,picked)); importing = false
                 } }

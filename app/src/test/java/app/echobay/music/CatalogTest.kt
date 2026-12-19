@@ -20,6 +20,37 @@ class CatalogTest {
         }
     }
 
+    @Test fun reportSeparatesStrmFromAudioAndNeverIncludesPrivateFields() = runBlocking {
+        serve { url ->
+            when {
+                url.encodedPath.endsWith("/Views") -> """{"Items":[{"Id":"hidden","CollectionType":"movies"},{"Id":"album","CollectionType":"music"}]}"""
+                url.queryParameter("ParentId") == "album" -> """{"Items":[
+                    {"Id":"secret-one","Name":"private-title","Type":"Audio","Container":"strm"},
+                    {"Id":"secret-two","MediaSources":[{"Path":"https://private.example/test.STRM?key=test","MediaStreams":[{"Type":"Audio"}]}]},
+                    {"Id":"secret-three","Type":"Movie","MediaType":"Video","MediaStreams":[{"Type":"Audio"}]}
+                ]}"""
+                else -> empty
+            }
+        }
+        val report = api.diagnoseCatalog()
+        assertTrue(report.contains("单曲类型 · 返回空列表"))
+        assertTrue(report.contains("返回 3 条，识别单曲 1，文件夹 0，视频标记 1"))
+        assertTrue(report.contains("含音轨 2，STRM 标记 2，其中未识别为单曲 1"))
+        for (privateValue in listOf("secret","private","album","local-auth","hidden","u1","test.STRM"))
+            assertFalse(report.contains(privateValue))
+        repeat(server.requestCount) {
+            val request = server.takeRequest()
+            assertNotEquals("hidden",request.requestUrl!!.queryParameter("ParentId"))
+            assertEquals("GET",request.method)
+        }
+    }
+
+    @Test fun diagnosticsStopWhenDenied() = runBlocking {
+        server.enqueue(MockResponse().setResponseCode(403))
+        assertTrue(api.diagnoseCatalog().contains("HTTP 403"))
+        assertEquals(1,server.requestCount)
+    }
+
     @Test fun twoScopedLibraries() = runBlocking {
         serve { url ->
             val id = url.queryParameter("ParentId")

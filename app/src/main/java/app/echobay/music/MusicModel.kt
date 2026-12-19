@@ -132,6 +132,7 @@ class MusicModel(application: Application) : AndroidViewModel(application), Play
     private var lastUpdate = 0L
     private var lastDay = java.time.LocalDate.MIN
     val library get() = app.library
+    internal val downloads = SongDownloads(this)
     internal var userLists = app.userLists
     init { viewModelScope.launch { userLists.load() } }
     private val pages = android.util.LruCache<Query,Collection>(36)
@@ -508,6 +509,7 @@ class MusicModel(application: Application) : AndroidViewModel(application), Play
         val oldLabel = profiles.label(account)
         val old = if (account == api?.account) api else Emby(account)
         if (!updateProfiles(profiles.without(account),api?.account?.mode ?: SourceMode.SERVER)) return
+        old?.let { downloads.removeSource(it.tag) }
         if (!expired && old != null) favorites.drop(old)
         resources.remove(account.keyId)
         countErrors.remove(account.keyId)

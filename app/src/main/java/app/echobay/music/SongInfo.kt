@@ -38,6 +38,7 @@ class SongInfo(val item: JSONObject = JSONObject(), val artist: JSONObject? = nu
         val rows = linkedMapOf("专辑" to song.album,"年份" to item.field("ProductionYear"),
             "曲序" to item.optInt("IndexNumber",song.number).takeIf { it > 0 }?.toString().orEmpty(),
             "时长" to song.duration.takeIf { it > 0 }?.let { durationString(it) }.orEmpty(),
+            "文件大小" to fileSize(item.audioBytes().takeIf { it > 0 } ?: song.signal.bytes),
             "流派" to item.names("Genres").ifEmpty { song.genres }.joinToString(" / "),
             "原曲音频" to quality.filter(String::isNotBlank).joinToString(" · "),
             "听过" to (item.optJSONObject("UserData")?.optInt("PlayCount") ?: song.plays).takeIf { it > 0 }?.let { "$it 次" }.orEmpty())

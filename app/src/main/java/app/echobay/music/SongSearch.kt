@@ -171,6 +171,9 @@ internal fun searchIndex(songs: List<Entry>, localTag: String?, alphabetic: Bool
                 SheetAction("添加到歌单",Icons.AutoMirrored.Rounded.PlaylistAdd) {
                     adding = variants[song.id] ?: listOf(song); selected = null
                 }
+                sources.firstOrNull { it.tag == song.id.substringBefore(':') }?.let { provider ->
+                    provider.forPlayback(song)?.let { DownloadAction(model,provider,it) }
+                }
                 if (actual != null) {
                     val liked = model.favorite(actual)
                     SheetAction(if (liked) "取消收藏" else "收藏",Icons.Rounded.Favorite) { model.toggleFavorite(actual); selected = null }
