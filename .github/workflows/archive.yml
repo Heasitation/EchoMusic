@@ -1,0 +1,20 @@
+name: Publish verified EchoMusic archives
+on:
+  push:
+    branches: [archive/release-deliveries]
+permissions:
+  contents: write
+concurrency: echomusic-archive-publishing
+jobs:
+  publish:
+    if: github.repository == 'Heasitation/EchoMusic' && github.actor == 'Heasitation'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Verify historical APKs and publish missing releases
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 publish.py
