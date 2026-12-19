@@ -67,8 +67,8 @@ internal data class LineReport(val serverId: String, val results: Map<String,Lin
     }
 }
 
-internal class LineTester(private val http: OkHttpClient = Network.base.newBuilder()
-    .callTimeout(5,TimeUnit.SECONDS).followRedirects(false).build()) {
+internal class LineTester(private val http: OkHttpClient = Network.api.newBuilder()
+    .callTimeout(5,TimeUnit.SECONDS).build()) {
     private val permits = Semaphore(3)
 
     private fun identity(url: String): LineCheck {

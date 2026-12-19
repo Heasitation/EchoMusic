@@ -35,7 +35,7 @@ internal data class DownloadSong(val source: Emby, val row: Entry) {
             row.id.matches(Regex("[A-Za-z0-9_-]+"))) { "此歌曲不能下载" }
         val account = source.account
         val url = account.endpoint + "/emby/Items/${row.id}/Download"
-        return Network.base.newCall(Request.Builder().url(url)
+        return Network.download.newCall(Request.Builder().url(url)
             .header("X-Emby-Token",account.token).header("Accept-Encoding","identity").build())
     }
 }

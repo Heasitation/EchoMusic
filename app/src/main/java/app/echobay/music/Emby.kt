@@ -69,37 +69,40 @@ object Network {
         .readTimeout(24, TimeUnit.SECONDS).pingInterval(24, TimeUnit.SECONDS)
         .followRedirects(false).build()
 
+    internal val api = base.newBuilder().addInterceptor(Redirects.API).build()
+    internal val download = base.newBuilder().addInterceptor(Redirects.DOWNLOAD).build()
+
     fun streamClient(account: () -> Account?): OkHttpClient = routedClient { account() }
 
     fun routedClient(account: (HttpUrl) -> Account?): OkHttpClient = base.newBuilder()
-        .followRedirects(true).followSslRedirects(false)
         // Stored covers and queue entries keep their original provider URL. Resolve
         // only that account's Emby path before opening a connection, never redirects.
         .addInterceptor { chain ->
             val request = chain.request()
             val owner = account(request.url)
             val url = request.url.toString()
-            if (owner != null && owner.endpoint != owner.base && url.startsWith(owner.base + "/emby/")) {
-                chain.proceed(request.newBuilder().url(owner.endpoint + url.removePrefix(owner.base)).build())
-            } else chain.proceed(request)
+            val routed = if (owner != null && owner.endpoint != owner.base && url.startsWith(owner.base + "/emby/")) {
+                request.newBuilder().url(owner.endpoint + url.removePrefix(owner.base)).build()
+            } else request
+            val clean = routed.url.newBuilder().removeAllQueryParameters(ROUTE).build()
+            val next = routed.newBuilder().url(clean).removeHeader("X-Emby-Token")
+            if (owner != null && clean.toString().startsWith(owner.endpoint.trimEnd('/') + "/emby/"))
+                next.header("X-Emby-Token",owner.token)
+            chain.proceed(next.build())
         }
+        .addInterceptor(Redirects.MEDIA)
         .addNetworkInterceptor { chain ->
             val request = chain.request()
-            val auth = account(chain.call().request().url)
-            val clean = request.url.newBuilder().removeAllQueryParameters(ROUTE).build()
-            val target = request.url.toString()
-            val next = if (auth != null && target.startsWith(auth.endpoint.trimEnd('/') + "/emby/")) {
-                request.newBuilder().url(clean).header("X-Emby-Token", auth.token).apply {
-                    if ("/Audio/" in request.url.encodedPath && request.url.queryParameter("api_key") == null) {
-                        url(clean.newBuilder().addQueryParameter("api_key", auth.token).build())
-                    }
-                }.build()
-            } else request.newBuilder().url(clean).removeHeader("X-Emby-Token").build()
+            val token = request.header("X-Emby-Token")
+            val url = request.url
+            val next = if (token != null && "/Audio/" in url.encodedPath && url.queryParameter("api_key") == null) {
+                request.newBuilder().url(url.newBuilder().addQueryParameter("api_key",token).build()).build()
+            } else request
             chain.proceed(next)
         }.build()
 }
 
-class Emby(account: Account, private val http: OkHttpClient = Network.base,
+class Emby(account: Account, private val http: OkHttpClient = Network.api,
            internal val local: PhoneLibrary? = null, internal val sources: List<Emby> = emptyList()) {
     @Volatile var account: Account = account
         private set
