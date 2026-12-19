@@ -34,6 +34,22 @@ class ServerLinesTest {
         }
     }
 
+    @Test fun offlineEditKeepsAccountAndNeverSelectsAnUncheckedAddress() {
+        val renamed = original.copy(lines = original.editLine(original.defaultLine,original.base,"主站",false))
+        val saved = renamed.copy(lines = renamed.editLine(null,extra.url,"备用",true))
+        val restored = Profiles.decode(Profiles(listOf(saved)).encode(),original.device).current!!
+        assertEquals(original.keyId,restored.keyId)
+        assertEquals("主站",restored.currentLine.label)
+        val edited = restored.editLine(restored.lines.extra.single(),"other.example","家里",false)
+        assertEquals(listOf(ServerLine("https://other.example","家里")),edited.extra)
+        assertNull(edited.selected)
+        assertTrue(runCatching { restored.editLine(null,extra.url,"重复",false) }.isFailure)
+        val active = original.copy(lines = lines)
+        assertEquals(extra.url,active.editLine(extra,extra.url,"新名称",false).selected)
+        assertNull(active.editLine(extra,"new.example","新地址",true).selected)
+        assertEquals("默认线路",original.defaultLine.label)
+    }
+
     @Test fun automaticChoiceOnlyComparesEquivalentMeasurements() {
         val a = LineCheck("same",80,6.0)
         val b = LineCheck("same",50,2.0)

@@ -29,7 +29,44 @@ private fun LineCheck.describe(full: Boolean): String {
     return "响应 $latency$speed"
 }
 
-@Composable internal fun LineSettings(model: MusicModel, account: Account, close: () -> Unit) {
+@Composable internal fun LineMenu(model: MusicModel, account: Account, manage: (ServerLine?) -> Unit) {
+    var expanded by remember(account.keyId) { mutableStateOf(false) }
+    var checking by remember(account.keyId) { mutableStateOf(false) }
+    val scope = rememberCoroutineScope()
+    val current = account.currentLine
+    Box {
+        PulseTextButton({ expanded = true },enabled = !checking) {
+            Line(if (checking) "核验中…" else (if (account.lines.automatic) "自动 · " else "") + current.label,
+                13,Accent,true,Modifier.weight(1f,fill = false))
+            Icon(Icons.Rounded.KeyboardArrowDown,"选择线路",Modifier.size(17.dp),tint = Accent)
+        }
+        DropdownMenu(expanded,{ expanded = false },containerColor = Panel,modifier = Modifier.width(226.dp)) {
+            account.allLines.forEach { line ->
+                DropdownMenuItem(text = {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Line(line.label,14,if (line == current) Accent else White,modifier = Modifier.weight(1f))
+                        if (line == current) Icon(Icons.Rounded.Check,"当前线路",Modifier.size(17.dp),tint = Accent)
+                    }
+                },trailingIcon = {
+                    Glyph(Icons.Rounded.Edit,"编辑${line.label}",Soft,17) { expanded = false; manage(line) }
+                },onClick = {
+                    expanded = false
+                    checking = true
+                    scope.launch {
+                        try { model.selectLine(account,line)?.let(model::toast) }
+                        finally { checking = false }
+                    }
+                })
+            }
+            HorizontalDivider(color = White.copy(.08f))
+            DropdownMenuItem(text = { Text("线路管理") },leadingIcon = {
+                Icon(Icons.Rounded.Tune,null,Modifier.size(18.dp))
+            },onClick = { expanded = false; manage(null) })
+        }
+    }
+}
+
+@Composable internal fun LineSettings(model: MusicModel, account: Account, initial: ServerLine?, close: () -> Unit) {
     val scope = rememberCoroutineScope()
     val config = account.lines
     var report by remember { mutableStateOf<LineReport?>(null) }
@@ -37,7 +74,8 @@ private fun LineCheck.describe(full: Boolean): String {
     var full by remember { mutableStateOf(false) }
     var busy by remember { mutableStateOf(false) }
     var message by remember { mutableStateOf<String?>(null) }
-    var adding by remember { mutableStateOf(false) }
+    var editing by remember { mutableStateOf(initial) }
+    var adding by remember { mutableStateOf(initial != null) }
     var removing by remember { mutableStateOf<ServerLine?>(null) }
 
     fun save(next: ServerLines): Boolean {
@@ -49,7 +87,7 @@ private fun LineCheck.describe(full: Boolean): String {
         return true
     }
 
-    fun probe(candidate: ServerLines, verify: String? = null, bandwidth: Boolean = false) {
+    fun probe(candidate: ServerLines, bandwidth: Boolean = false) {
         if (busy) return
         busy = true
         message = null
@@ -59,17 +97,13 @@ private fun LineCheck.describe(full: Boolean): String {
                 report = result
                 full = bandwidth
                 measuredAt = SystemClock.elapsedRealtime()
-                if (verify != null && result.results[verify]?.valid != true) {
-                    message = result.results[verify]?.error ?: "L04 · 线路未通过核验"
-                    return@launch
-                }
                 val best = result.best(account.endpoint)
                 if (best == null) {
                     message = "L07 · 没有通过核验的线路，已保留当前选择"
                     return@launch
                 }
                 val selected = if (candidate.automatic) best.takeUnless { it == account.base } else candidate.selected
-                if (save(candidate.copy(serverId = result.serverId,selected = selected))) adding = false
+                save(candidate.copy(serverId = result.serverId,selected = selected))
             } finally { busy = false }
         }
     }
@@ -85,7 +119,7 @@ private fun LineCheck.describe(full: Boolean): String {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Glyph(Icons.Rounded.ChevronLeft,"返回",White) { back() }
             Column(Modifier.weight(1f)) {
-                Line(if (adding) "添加线路" else "线路管理",20,bold = true)
+                Line(if (!adding) "线路管理" else if (editing == null) "添加线路" else "编辑线路",20,bold = true)
                 Line(model.profiles.title(account),12,Soft)
             }
             if (!adding) PulseTextButton({ probe(config,bandwidth = true) },enabled = !busy) {
@@ -96,8 +130,12 @@ private fun LineCheck.describe(full: Boolean): String {
         if (busy) Text(if (adding) "正在核验服务…" else "正在检测线路…",color = Accent,fontSize = 13.sp)
         message?.let { Text(it,color = Accent,fontSize = 14.sp) }
         if (adding) {
-            AddLine(account,busy) { line ->
-                probe(config.copy(extra = config.extra + line),verify = line.url)
+            LineEditor(account,editing) { next ->
+                if (save(next)) {
+                    report = null
+                    adding = false
+                    editing = null
+                }
             }
             return@Column
         }
@@ -127,23 +165,29 @@ private fun LineCheck.describe(full: Boolean): String {
             val check = report?.results?.get(line.url)
             Row(Modifier.fillMaxWidth().glass(Round,if (current) Accent.copy(.12f) else White.copy(.02f))
                 .clickable(enabled = !busy) {
-                    val next = config.copy(automatic = false,selected = line.url.takeUnless { original })
-                    if (original || current) save(next) else probe(next,verify = line.url)
+                    busy = true
+                    scope.launch {
+                        try { message = model.selectLine(account,line) }
+                        finally { busy = false }
+                    }
                 }.padding(start = 14.dp,end = 6.dp,top = 13.dp,bottom = 13.dp),
                 verticalAlignment = Alignment.CenterVertically) {
                 Icon(if (current) Icons.Rounded.CheckCircle else Icons.Rounded.RadioButtonUnchecked,
                     if (current) "当前线路" else null,Modifier.size(21.dp),tint = if (current) Accent else Soft)
                 Column(Modifier.weight(1f).padding(horizontal = 10.dp)) {
                     Line(line.label,16,bold = true)
-                    val kind = if (original) "" else if (line.proxy) "我的反代 · " else "服务商 · "
+                    val kind = if (line.proxy) "反代 · " else ""
                     Line(kind + line.url,12,Soft)
                     if (!busy) Text(check?.describe(full) ?: "未测速",fontSize = 12.sp,
                         color = if (check?.valid == true) Accent else Soft)
                 }
+                if (!busy) Glyph(Icons.Rounded.Edit,"编辑${line.label}",Soft,18) {
+                    editing = line; adding = true; message = null
+                }
                 if (!original && !busy) Glyph(Icons.Rounded.RemoveCircleOutline,"删除线路",Soft,20) { removing = line }
             }
         }
-        OutlinedButton({ adding = true; message = null },Modifier.fillMaxWidth(),enabled = !busy) {
+        OutlinedButton({ editing = null; adding = true; message = null },Modifier.fillMaxWidth(),enabled = !busy) {
             Text("添加线路")
         }
         Text("全部测速会为每条通过核验的线路请求 256 KiB 数据。全部可用线路都测得下载速度时，自动选择优先用更快的线路，否则比较响应时间。",
@@ -152,7 +196,7 @@ private fun LineCheck.describe(full: Boolean): String {
     removing?.let { line ->
         val selected = line.url == account.endpoint
         AlertDialog({ removing = null },title = { Text("删除「${line.label}」？") },
-            text = { Text(if (selected) "删除当前线路后将切回服务商原线。" else "仅删除此线路，保留账号和音乐库。") },
+            text = { Text(if (selected) "删除后将切回「${account.defaultLine.label}」。" else "仅删除此线路，保留账号和音乐库。") },
             dismissButton = { PulseTextButton({ removing = null }) { Text("取消") } },
             confirmButton = { PulseTextButton({
                 val kept = config.extra - line
@@ -163,28 +207,41 @@ private fun LineCheck.describe(full: Boolean): String {
     }
 }
 
-@Composable private fun AddLine(account: Account, busy: Boolean, submit: (ServerLine) -> Unit) {
-    var proxy by remember { mutableStateOf(false) }
-    var name by remember { mutableStateOf("") }
-    var input by remember { mutableStateOf("") }
+@Composable private fun LineEditor(account: Account, previous: ServerLine?, submit: (ServerLines) -> Unit) {
+    val original = previous?.url == account.base
+    var proxy by remember { mutableStateOf(previous?.proxy ?: false) }
+    var expanded by remember { mutableStateOf(false) }
+    var name by remember { mutableStateOf(if (original) account.lines.defaultName else
+        previous?.label?.takeUnless { it == previous.url.substringAfter("://") }.orEmpty()) }
+    var input by remember { mutableStateOf(previous?.url.orEmpty()) }
     var error by remember { mutableStateOf<String?>(null) }
-    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-        FilterChip(!proxy,{ proxy = false },{ Text("服务商") },enabled = !busy)
-        FilterChip(proxy,{ proxy = true },{ Text("我的反代") },enabled = !busy)
+    if (!original) Box {
+        PulseTextButton({ expanded = true }) {
+            Text(if (proxy) "反向代理" else "服务商线路")
+            Icon(Icons.Rounded.KeyboardArrowDown,"线路类型",Modifier.size(18.dp))
+        }
+        DropdownMenu(expanded,{ expanded = false },containerColor = Panel) {
+            listOf(false to "服务商线路",true to "反向代理").forEach { (value,title) ->
+                DropdownMenuItem(text = { Text(title) },onClick = { proxy = value; expanded = false })
+            }
+        }
     }
-    TextField(name,{ name = it },Modifier.fillMaxWidth(),enabled = !busy,singleLine = true,shape = Round,
-        label = { Text("线路名称（可选）") })
-    TextField(input,{ input = it; error = null },Modifier.fillMaxWidth(),enabled = !busy,singleLine = true,shape = Round,
-        label = { Text("线路地址") },placeholder = { Text("https://") },isError = error != null,
+    TextField(name,{ name = it },Modifier.fillMaxWidth(),singleLine = true,shape = Round,
+        label = { Text("线路名称（可选）") },
+        placeholder = { Text(if (original) "默认线路" else "留空显示域名") })
+    TextField(input,{ input = it; error = null },Modifier.fillMaxWidth(),readOnly = original,singleLine = true,shape = Round,
+        label = { Text(if (original) "登录地址" else "线路地址") },placeholder = { Text("https://") },isError = error != null,
         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri))
     error?.let { Text(it,color = Accent,fontSize = 13.sp) }
-    Text("仅添加你信任的同一台 Emby 服务器的线路。测速不携带账号凭据，使用线路时会向该地址发送登录会话。",
-        fontSize = 13.sp,color = Soft)
+    val replacing = !original && previous != null && previous.url == account.endpoint &&
+        runCatching { address(input) }.getOrNull() != previous.url
+    Text(when {
+        original -> "此地址用于登录。要使用其他地址，请添加线路。"
+        replacing -> "修改当前地址后会切回「${account.defaultLine.label}」，新地址启用前会核验。"
+        else -> "可离线保存。启用前会核验服务，使用时会发送登录凭据，请只添加可信地址。"
+    },fontSize = 13.sp,color = Soft)
     Button({
-        try {
-            val url = lineAddress(input,account.base)
-            requireInput(account.lines.extra.none { it.url == url }) { "该线路已存在" }
-            submit(ServerLine(url,name.trim().ifBlank { url.substringAfter("://") },proxy))
-        } catch (e: IllegalArgumentException) { error = "L08 · " + e.inputHint("请检查线路地址") }
-    },Modifier.fillMaxWidth(),enabled = !busy && input.isNotBlank()) { Text("核验并添加") }
+        try { submit(account.editLine(previous,input,name,proxy)) }
+        catch (e: IllegalArgumentException) { error = "L08 · " + e.inputHint("请检查线路地址") }
+    },Modifier.fillMaxWidth(),enabled = input.isNotBlank()) { Text("保存线路") }
 }

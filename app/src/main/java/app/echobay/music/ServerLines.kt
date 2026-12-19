@@ -15,9 +15,11 @@ data class ServerLines(
     val serverId: String = "",
     val extra: List<ServerLine> = emptyList(),
     val selected: String? = null,
-    val automatic: Boolean = false
+    val automatic: Boolean = false,
+    val defaultName: String = ""
 ) {
     fun json() = JSONObject().put("server",serverId).put("selected",selected).put("auto",automatic)
+        .put("defaultName",defaultName)
         .put("items",JSONArray().apply {
             extra.forEach { put(JSONObject().put("url",it.url).put("label",it.label).put("proxy",it.proxy)) }
         })
@@ -33,18 +35,35 @@ data class ServerLines(
                 ServerLine(url,row.optString("label"),row.optBoolean("proxy"))
             }.distinctBy { it.url }
             val selected = data.optString("selected").takeIf { id.isNotBlank() && extra.any { line -> line.url == it } }
-            return ServerLines(id,extra,selected,data.optBoolean("auto") && extra.isNotEmpty())
+            return ServerLines(id,extra,selected,data.optBoolean("auto") && extra.isNotEmpty(),
+                data.optString("defaultName").trim())
         }
     }
 }
 
 internal val Account.endpoint get() = lines.selected ?: base
-internal val Account.allLines get() = listOf(ServerLine(base,"服务商原线")) + lines.extra
+internal val Account.defaultLine get() = ServerLine(base,lines.defaultName.ifBlank { "默认线路" })
+internal val Account.allLines get() = listOf(defaultLine) + lines.extra
+internal val Account.currentLine get() = lines.extra.firstOrNull { it.url == lines.selected } ?: defaultLine
+
+// Store drafts without contacting the server. Only a verified address may become selected.
+internal fun Account.editLine(previous: ServerLine?, input: String, name: String, proxy: Boolean): ServerLines {
+    val label = name.trim().replace(Regex("[\r\n]+")," ")
+    if (previous?.url == base) return lines.copy(defaultName = label)
+    val url = lineAddress(input,base)
+    val index = lines.extra.indexOfFirst { it == previous }
+    requireInput(previous == null || index >= 0) { "线路已变更，请重新打开" }
+    requireInput(lines.extra.none { it.url == url && it != previous }) { "该线路已存在" }
+    val line = ServerLine(url,label.ifBlank { url.substringAfter("://") },proxy)
+    val updated = lines.extra.toMutableList()
+    if (index < 0) updated.add(line) else updated[index] = line
+    return lines.copy(extra = updated,selected = lines.selected?.takeIf { id -> updated.any { it.url == id } })
+}
 
 internal fun lineAddress(input: String, base: String): String {
     requireInput(input.isNotBlank() && input.none { it == '?' || it == '#' }) { "请填写不带查询参数的线路地址" }
     val url = address(input)
-    requireInput(url != base) { "已包含服务商原线" }
+    requireInput(url != base) { "该地址已是默认线路" }
     requireInput(!base.startsWith("https://") || url.startsWith("https://")) { "请使用 HTTPS 线路" }
     return url
 }
@@ -116,7 +135,7 @@ internal class LineTester(private val http: OkHttpClient = Network.api.newBuilde
         val results = checks.mapValues { (url, result) ->
             when {
                 !result.valid -> result
-                expected.isBlank() -> result.copy(error = "L02 · 请先连通原线以核对服务")
+                expected.isBlank() -> result.copy(error = "L02 · 请先连通默认线路以核对服务")
                 result.id != expected -> result.copy(error = "L03 · 服务 ID 不一致")
                 !throughput -> result
                 else -> withContext(Dispatchers.IO) {

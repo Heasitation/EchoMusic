@@ -40,7 +40,7 @@ class IssueTest {
     @Test fun validationShowsOnlyAppAuthoredHints() {
         assertEquals("请检查线路地址",IllegalArgumentException(privateText).inputHint("请检查线路地址"))
         val failure = runCatching { lineAddress("music.example","https://music.example") }.exceptionOrNull()
-        assertEquals("已包含服务商原线",(failure as IllegalArgumentException).inputHint("请检查线路地址"))
+        assertEquals("该地址已是默认线路",(failure as IllegalArgumentException).inputHint("请检查线路地址"))
     }
 
     @Test fun playbackReportsRealHttpResponseWithoutServiceTextOrUrl() {

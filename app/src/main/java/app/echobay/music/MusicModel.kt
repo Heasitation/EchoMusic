@@ -428,6 +428,20 @@ class MusicModel(application: Application) : AndroidViewModel(application), Play
 
     internal val lineTester = LineTester()
     private val testingLines = mutableSetOf<String>()
+    internal suspend fun selectLine(account: Account, line: ServerLine): String? {
+        if (line !in account.allLines) return "线路已变更，请重新选择"
+        val selected = line.url.takeUnless { it == account.base }
+        var next = account.lines.copy(automatic = false, selected = selected)
+        if (selected != null && selected != account.endpoint) {
+            val probe = account.lines.copy(extra = listOf(line),selected = null,automatic = false)
+            val report = lineTester.check(account.copy(lines = probe))
+            val result = report.results[selected]
+            if (result?.valid != true) return result?.error ?: "L04 · 线路未通过核验"
+            next = next.copy(serverId = report.serverId)
+        }
+        return if (saveLines(account,next)) null else "F04 · 线路已变更或无法保存"
+    }
+
     internal fun saveLines(account: Account, lines: ServerLines): Boolean {
         if (account !in profiles.saved) return false
         val next = profiles.replaceLines(account,lines)
