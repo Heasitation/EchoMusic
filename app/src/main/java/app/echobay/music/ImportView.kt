@@ -25,12 +25,16 @@ internal fun readPlaylist(input: InputStream): String {
         }
         out.toByteArray()
     }
+    if (data.size >= 4 && data[0] == 80.toByte() && data[1] == 75.toByte() && data[2] == 3.toByte() && data[3] == 4.toByte())
+        return readWorkbook(data)
     val text = when {
         data.size >= 2 && (data.take(2) == listOf<Byte>(-1,-2) || data.take(2) == listOf<Byte>(-2,-1)) ->
             String(data,Charsets.UTF_16)
-        else -> String(data,Charsets.UTF_8)
+        else -> String(data,Charsets.UTF_8).let {
+            if ('\uFFFD' in it) String(data,charset("GB18030")) else it
+        }
     }
-    requireInput('\u0000' !in text && '\uFFFD' !in text) { "无法识别文件，请用 UTF-8 或 UTF-16 导出" }
+    requireInput('\u0000' !in text && '\uFFFD' !in text) { "无法识别文件，请改用 CSV 或 XLSX 导出" }
     return text
 }
 
@@ -90,7 +94,7 @@ internal fun readPlaylist(input: InputStream): String {
                 }
                 if (file != null) PulseTextButton({ file = null },enabled = !busy) { Text("改用粘贴") }
             }
-            Text("支持网易云音乐、QQ 音乐公开歌单长链接，以及 Spotify CSV、Apple Music 制表符文本、M3U / M3U8 和 TXT。无表头时按下方顺序读取。",
+            Text("支持网易云音乐、QQ 音乐公开歌单长链接，以及 CSV、TSV、XLSX、JSON、M3U / M3U8、PLS 和 TXT。无表头时按下方顺序读取。",
                 color = Soft,fontSize = 13.sp)
             Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                 FilterChip(!reversed,{ reversed = false },{ Text("歌名 - 歌手") },enabled = !busy)
@@ -104,10 +108,11 @@ internal fun readPlaylist(input: InputStream): String {
         }
         Button({
             if (busy) task?.cancel() else run {
-                val publicList = if (file == null) PublicPlaylist.parse(pasted) else null
+                val raw = file ?: pasted
+                val structured = raw.trimStart().let { it.startsWith("[") || it.startsWith("{") }
+                val publicList = if (file == null && !structured) PublicPlaylist.parse(pasted) else null
                 val rows = if (publicList != null) publicList.read() else withContext(Dispatchers.Default) {
-                    val raw = file ?: pasted
-                    requireInput(raw.trim().contains('\n') || !raw.contains("://")) {
+                    requireInput(structured || raw.trim().contains('\n') || !raw.contains("://")) {
                         "未识别公开歌单长链接，请使用导出文件或粘贴曲目列表"
                     }
                     parsePlaylist(raw,reversed)

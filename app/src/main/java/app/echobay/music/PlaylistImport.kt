@@ -2,6 +2,8 @@ package app.echobay.music
 
 import java.text.Normalizer
 import kotlin.math.abs
+import org.json.JSONArray
+import org.json.JSONObject
 
 internal data class ImportRow(val title: String, val artist: String, val album: String = "",
                               val duration: Long = 0, val isrc: String = "", val error: String? = null)
@@ -19,7 +21,11 @@ private fun cells(text: String, separator: Char): List<List<String>> {
     val value = StringBuilder()
     var quoted = false
     var i = 0
-    fun finish() { fields.add(value.toString().trim()); value.clear() }
+    fun finish() {
+        requireInput(fields.size < 256 && rows.size <= 10001) { "歌单过大，请分批导入" }
+        fields.add(value.toString().trim())
+        value.clear()
+    }
     while (i < text.length) {
         val c = text[i++]
         when {
@@ -63,30 +69,89 @@ internal fun parsePlaylist(input: String, artistFirst: Boolean = false): List<Im
         }
         return rows
     }
-    val header = text.substringBefore('\n')
-    val separator = when {
-        '\t' in header -> '\t'
-        ';' in header && ',' !in header -> ';'
-        else -> ','
+    if (text.startsWith("[playlist]",true)) {
+        return text.lineSequence().filter { it.substringBefore('=').matches(Regex("(?i)title\\d+")) }
+            .map { pair(it.substringAfter('=').trim(),true) }.toList()
     }
-    val columns = cells(header,separator).first().map(::key)
-    fun column(vararg names: String) = columns.indexOfFirst { it in names }
-    val title = column("name","trackname","title","song","songname","track","歌曲名称","歌名","歌曲名","歌曲","名称","曲名")
-    val artist = column("artist","artistname","artistnames","artists","trackartist","歌手","歌手名","艺人","表演者")
-    val album = column("album","albumname","专辑","专辑名称")
-    val millis = column("durationms","时长毫秒")
-    val seconds = column("time","duration","时间","时长")
-    val code = column("isrc")
-    val hasColumns = title >= 0 && artist >= 0
-    if (!hasColumns && separator == ',' && (split.containsMatchIn(header) || ',' !in header))
-        return text.lineSequence().filter(String::isNotBlank).map { pair(it.trim(),artistFirst) }.toList()
-    return cells(text,separator).drop(if (hasColumns) 1 else 0).map { row ->
+    if (text.startsWith("{") || text.startsWith("[")) return jsonPlaylist(text)
+    val separators = listOf('\t',',',';','|','，','；')
+    val declared = text.substringBefore('\n').takeIf { it.startsWith("sep=",true) && it.length == 5 }
+        ?.last()?.takeIf { it in separators }
+    val body = if (declared != null) text.substringAfter('\n',"") else text
+    val first = body.substringBefore('\n')
+    // Some exports put a playlist title and export date above the actual header.
+    for (line in body.lineSequence().take(12)) {
+        for (sep in declared?.let { listOf(it) } ?: separators) {
+            if (sep !in line || line.length > 8192 || line.count { it == '"' } % 2 != 0) continue
+            val columns = cells(line,sep).firstOrNull()?.map(::key) ?: continue
+            fun column(vararg names: String) = columns.indexOfFirst { it in names }
+            val title = column("name","trackname","title","song","songname","track","tracktitle","songtitle",
+                "歌曲名称","歌名","歌曲名","歌曲","名称","曲名","歌曲标题","单曲名","单曲名称","音乐名称","音乐名","标题")
+            val artist = column("artist","artistname","artistnames","artists","trackartist","singer","singername",
+                "歌手","歌手名","歌手名称","艺人","艺人名","艺人名称","艺术家","表演者","演唱者","歌手艺人","作者")
+            if (title < 0 || artist < 0) continue
+            val album = column("album","albumname","专辑","专辑名称","专辑名","所属专辑")
+            val millis = column("durationms","时长毫秒","时长ms","歌曲时长ms")
+            val seconds = column("time","duration","durationsec","时间","时长","歌曲时长","时长秒","时长mmss","长度")
+            val code = column("isrc")
+            return cells(body.substring(body.indexOf(line)),sep).drop(1).map { row ->
+                fun field(index: Int) = row.getOrNull(index).orEmpty()
+                ImportRow(field(title),field(artist),field(album),
+                    field(millis).toLongOrNull() ?: durationMillis(field(seconds)),field(code).uppercase().replace("-",""))
+            }
+        }
+    }
+    val separator = declared ?: separators.firstOrNull { it in first }
+    if (separator == null || (declared == null && split.containsMatchIn(first) && separator != '\t'))
+        return body.lineSequence().filter(String::isNotBlank).map { pair(it.trim(),artistFirst) }.toList()
+    return cells(body,separator).map { row ->
         fun field(index: Int) = row.getOrNull(index).orEmpty()
-        if (hasColumns) {
-            val duration = field(millis).toLongOrNull() ?: field(seconds).toLongOrNull()?.times(1000) ?: 0
-            ImportRow(field(title),field(artist),field(album),duration,field(code).uppercase().replace("-",""))
-        } else if (artistFirst) ImportRow(field(1),field(0),field(2))
+        if (artistFirst) ImportRow(field(1),field(0),field(2))
         else ImportRow(field(0),field(1),field(2))
+    }
+}
+
+private fun durationMillis(value: String): Long {
+    val parts = value.split(':',limit = 4)
+    if (parts.size > 3) return 0
+    var seconds = 0.0
+    for (part in parts) seconds = seconds * 60 + (part.toDoubleOrNull() ?: return 0)
+    if (!seconds.isFinite() || seconds <= 0) return 0
+    // Excel time cells store a fraction of one day.
+    if (parts.size == 1 && seconds < 1) return (seconds * 86_400_000).toLong()
+    return if (parts.size == 1 && seconds >= 10000) seconds.toLong() else (seconds * 1000).toLong()
+}
+
+private fun jsonPlaylist(text: String): List<ImportRow> {
+    fun JSONObject.array(vararg keys: String) = keys.firstNotNullOfOrNull { optJSONArray(it) }
+    fun JSONObject.field(vararg keys: String): String = keys.firstNotNullOfOrNull { key ->
+        when (val value = opt(key)) {
+            is JSONObject -> value.optString("name")
+            is String, is Number -> value.toString()
+            else -> null
+        }?.trim()?.takeIf(String::isNotEmpty)
+    }.orEmpty()
+    val rows = try {
+        if (text.startsWith("[")) JSONArray(text) else {
+            val root = JSONObject(text)
+            val list = root.optJSONObject("playlist") ?: root.optJSONObject("result") ?: root.optJSONObject("data")
+                ?: root.optJSONArray("cdlist")?.optJSONObject(0) ?: root
+            list.array("tracks","songs","list","songlist","songList","items","data")
+        }
+    } catch (_: org.json.JSONException) { null } ?: throw InputError("未识别 JSON 歌单，请选择包含歌曲列表的文件")
+    requireInput(rows.length() <= 10000) { "单次最多匹配 10000 首，请分批导入" }
+    return List(rows.length()) { i ->
+        val row = rows.optJSONObject(i) ?: return@List ImportRow("第 ${i+1} 首","",error = "缺少歌曲信息")
+        val song = row.optJSONObject("track") ?: row
+        val artists = song.array("artists","ar","singer","artist")
+        val names = (0 until (artists?.length() ?: 0)).mapNotNull { index ->
+            val value = artists?.opt(index)
+            if (value is JSONObject) value.field("name","title") else value as? String
+        }.joinToString(" / ").ifBlank { song.field("artist","singer","artistName","singerName","歌手","歌手名称") }
+        ImportRow(song.field("songname","songName","name","title","歌曲名称","歌名"),names,
+            song.field("al","album","albumname","albumName","专辑"),
+            song.field("duration_ms","durationMs","dt").toLongOrNull() ?: durationMillis(song.field("interval","duration")),
+            song.field("isrc","ISRC").uppercase().replace("-",""))
     }
 }
 
