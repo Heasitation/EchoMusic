@@ -12,7 +12,8 @@ import org.json.JSONObject
 import java.io.IOException
 import java.util.concurrent.TimeUnit
 
-data class Account(val base: String, val name: String, val user: String, val token: String, val device: String)
+data class Account(val base: String, val name: String, val user: String, val token: String, val device: String,
+                   val lines: ServerLines = ServerLines())
 data class Entry(
     val id: String, val title: String, val artist: String, val album: String,
     val artwork: String?, val duration: Long, val favorite: Boolean, val format: String,
@@ -72,12 +73,22 @@ object Network {
 
     fun routedClient(account: (HttpUrl) -> Account?): OkHttpClient = base.newBuilder()
         .followRedirects(true).followSslRedirects(false)
+        // Stored covers and queue entries keep their original provider URL. Resolve
+        // only that account's Emby path before opening a connection, never redirects.
+        .addInterceptor { chain ->
+            val request = chain.request()
+            val owner = account(request.url)
+            val url = request.url.toString()
+            if (owner != null && owner.endpoint != owner.base && url.startsWith(owner.base + "/emby/")) {
+                chain.proceed(request.newBuilder().url(owner.endpoint + url.removePrefix(owner.base)).build())
+            } else chain.proceed(request)
+        }
         .addNetworkInterceptor { chain ->
             val request = chain.request()
             val auth = account(chain.call().request().url)
             val clean = request.url.newBuilder().removeAllQueryParameters(ROUTE).build()
             val target = request.url.toString()
-            val next = if (auth != null && target.startsWith(auth.base.trimEnd('/') + "/emby/")) {
+            val next = if (auth != null && target.startsWith(auth.endpoint.trimEnd('/') + "/emby/")) {
                 request.newBuilder().url(clean).header("X-Emby-Token", auth.token).apply {
                     if ("/Audio/" in request.url.encodedPath && request.url.queryParameter("api_key") == null) {
                         url(clean.newBuilder().addQueryParameter("api_key", auth.token).build())
@@ -88,8 +99,13 @@ object Network {
         }.build()
 }
 
-class Emby(val account: Account, private val http: OkHttpClient = Network.base,
+class Emby(account: Account, private val http: OkHttpClient = Network.base,
            internal val local: PhoneLibrary? = null, internal val sources: List<Emby> = emptyList()) {
+    @Volatile var account: Account = account
+        private set
+    internal fun applyLines(lines: ServerLines) {
+        account = account.copy(lines = lines)
+    }
     internal val tag = java.util.UUID.nameUUIDFromBytes(account.keyId.toByteArray()).toString()
     internal val routes = sources.associateBy { it.tag }
     internal var sourceLabels by mutableStateOf(emptyMap<String,String>())
@@ -109,14 +125,18 @@ class Emby(val account: Account, private val http: OkHttpClient = Network.base,
                 body = JSONObject().put("Username", draft.name).put("Pw", password))
             val user = response.getJSONObject("User")
             return draft.copy(name = user.optString("Name", draft.name), user = user.getString("Id"),
-                token = response.getString("AccessToken")).also {
+                token = response.getString("AccessToken"),
+                lines = ServerLines(serverId = response.str("ServerId").ifBlank { user.str("ServerId") })).also {
                 if (it.user.isBlank() || it.token.isBlank()) throw ApiFailure(401, "服务器未返回有效的会话")
             }
         }
     }
 
-    fun url(path: String, args: Map<String, String> = emptyMap()): HttpUrl {
-        val builder = (account.base.trimEnd('/') + "/emby/").toHttpUrlOrNull()!!.newBuilder().addPathSegments(path)
+    fun url(path: String, args: Map<String, String> = emptyMap()): HttpUrl =
+        buildUrl(account.endpoint,path,args)
+
+    private fun buildUrl(base: String, path: String, args: Map<String,String>): HttpUrl {
+        val builder = (base.trimEnd('/') + "/emby/").toHttpUrlOrNull()!!.newBuilder().addPathSegments(path)
         args.forEach { (key, value) -> builder.addQueryParameter(key, value) }
         return builder.build()
     }
@@ -224,7 +244,7 @@ class Emby(val account: Account, private val http: OkHttpClient = Network.base,
         val album = item.str("AlbumId")
         val imageId = if (primary.isEmpty() && album.isNotEmpty()) album else id
         val tag = primary.ifEmpty { item.str("AlbumPrimaryImageTag") }
-        val image = url("Items/$imageId/Images/Primary", mapOf("MaxWidth" to "900", "Quality" to "90"))
+        val image = buildUrl(account.base,"Items/$imageId/Images/Primary", mapOf("MaxWidth" to "900", "Quality" to "90"))
             .newBuilder().apply { if (tag.isNotEmpty()) addQueryParameter("Tag", tag) }.build().toString()
         return Entry(id, item.str("Name").ifEmpty { "未命名" }, names.ifEmpty { item.str("AlbumArtist") },
             item.str("Album"), image, item.optLong("RunTimeTicks") / 10_000,
@@ -243,12 +263,12 @@ class Emby(val account: Account, private val http: OkHttpClient = Network.base,
             args["Container"] = "mp3,aac,m4a,flac,wav,ogg,oga,opus,mp4,webm"
             args["TranscodingContainer"] = "mp3"
             args["AudioCodec"] = "mp3"
-            return url("Audio/$id/universal", args)
+            return buildUrl(account.base,"Audio/$id/universal", args)
         }
         args.putAll(mapOf("MediaSourceId" to id, "AudioCodec" to "aac", "AudioBitRate" to "$bitrate",
             "Container" to "ts", "SegmentContainer" to "ts", "EnableAutoStreamCopy" to "false",
             "MaxAudioChannels" to "2", "AllowAudioStreamCopy" to "false"))
-        return url("Audio/$id/master.m3u8", args)
+        return buildUrl(account.base,"Audio/$id/master.m3u8", args)
     }
 
     suspend fun favorite(id: String, set: Boolean) {
@@ -271,7 +291,7 @@ class Emby(val account: Account, private val http: OkHttpClient = Network.base,
     }
 
     fun watch(changed: () -> Unit, disconnected: () -> Unit): WebSocket {
-        val endpoint = (account.base.trimEnd('/') + "/embywebsocket").toHttpUrlOrNull()!!.newBuilder()
+        val endpoint = (account.endpoint.trimEnd('/') + "/embywebsocket").toHttpUrlOrNull()!!.newBuilder()
             .addQueryParameter("api_key", account.token).addQueryParameter("deviceId", account.device).build()
         return http.newWebSocket(Request.Builder().url(endpoint).build(), object : WebSocketListener() {
             override fun onMessage(webSocket: WebSocket, text: String) {

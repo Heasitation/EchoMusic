@@ -50,10 +50,11 @@ internal fun Emby.authFor(url: HttpUrl): Account? {
     if (tag != null) return routes[tag]?.takeIf { it.local == null }?.account
     // HLS relative segments may omit the master's query parameters.
     url.queryParameter("PlaySessionId")?.let { session ->
-        hlsOwners[session]?.let { return it }
+        hlsOwners[session]?.let { owner -> return sources.firstOrNull { it.account.keyId == owner.keyId }?.account }
     }
     val user = url.queryParameter("UserId")
-    return sources.singleOrNull { it.local == null && url.toString().startsWith(it.account.base.trimEnd('/') + "/emby/") &&
+    return sources.singleOrNull { it.local == null &&
+        (url.toString().startsWith(it.account.base + "/emby/") || url.toString().startsWith(it.account.endpoint + "/emby/")) &&
         (user == null || user == it.account.user) }?.account
 }
 
