@@ -10,6 +10,17 @@ class FeaturesTest {
     private fun song(id: String, artist: String, genre: String = "Rock", count: Int = 0) =
         Entry(id,"Song $id",artist,"Album",null,185000,false,"FLAC","Audio",1,genres=listOf(genre),plays=count)
 
+    @Test fun sourceFileSizeSurvivesPlaybackMetadataAndLists() {
+        val json = org.json.JSONObject("""{"MediaSources":[{"Size":3200000000}],"Size":123}""")
+        val row = song("a","Test").copy(signal = TrackSignal.from(json))
+        val restored = unpackEntries(packEntries(listOf(row))).single()
+        assertEquals(3200000000L,restored.signal.bytes)
+        assertEquals("3.20 GB",SongInfo().rows(restored,null)["文件大小"])
+        assertEquals("12.50 MB",SongInfo(org.json.JSONObject("""{"Size":12500000}""")).rows(row,null)["文件大小"])
+        assertFalse(SongInfo().rows(song("b","Test"),null).containsKey("文件大小"))
+        assertEquals(0L,TrackSignal.unpack(org.json.JSONArray("""["FLAC",123]""")).bytes)
+    }
+
     @Test fun oldSessionAndServiceIsolation() {
         val old = """{"base":"https://alpha.example.org","name":"Luna","id":"1","token":"LocalToken"}"""
         val profiles = Profiles.decode(old,"device")

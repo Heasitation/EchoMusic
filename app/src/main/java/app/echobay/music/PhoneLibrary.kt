@@ -43,7 +43,7 @@ class PhoneLibrary(private val app: TideApp) {
                         }, rows.getLong(5), false, file.substringAfterLast('.', "").uppercase(),
                         "Audio", rows.getInt(6) % 1000, albumId, signal = TrackSignal(
                             bitrate = if (rows.getLong(5) > 0) (rows.getLong(9) * 8000L / rows.getLong(5)).toInt() else 0,
-                            estimated = true)))
+                            estimated = true,bytes = rows.getLong(9).coerceAtLeast(0))))
                 }
             }
         }
