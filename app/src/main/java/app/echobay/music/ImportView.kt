@@ -20,7 +20,7 @@ internal fun readPlaylist(input: InputStream): String {
         while (true) {
             val count = stream.read(buffer)
             if (count < 0) break
-            require(out.size() + count <= 4 * 1024 * 1024) { "文件过大，请分成 4 MB 以内的歌单" }
+            requireInput(out.size() + count <= 4 * 1024 * 1024) { "文件过大，请分成 4 MB 以内的歌单" }
             out.write(buffer,0,count)
         }
         out.toByteArray()
@@ -30,7 +30,7 @@ internal fun readPlaylist(input: InputStream): String {
             String(data,Charsets.UTF_16)
         else -> String(data,Charsets.UTF_8)
     }
-    require('\u0000' !in text && '\uFFFD' !in text) { "无法识别文件，请用 UTF-8 或 UTF-16 导出" }
+    requireInput('\u0000' !in text && '\uFFFD' !in text) { "无法识别文件，请用 UTF-8 或 UTF-16 导出" }
     return text
 }
 
@@ -57,15 +57,15 @@ internal fun readPlaylist(input: InputStream): String {
         task = scope.launch {
             try { action() }
             catch (e: CancellationException) { throw e }
-            catch (e: IllegalArgumentException) { message = e.message ?: "歌单格式无法识别" }
-            catch (_: Exception) { message = "读取失败，请检查文件或网络后重试" }
+            catch (e: IllegalArgumentException) { message = "I01 · " + e.inputHint("歌单格式无法识别") }
+            catch (e: Exception) { message = e.issue(Issue("I02","读取失败，请检查文件或网络后重试")).text }
             finally { busy = false }
         }
     }
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) run {
             file = withContext(Dispatchers.IO) {
-                resolver.openInputStream(uri)?.let(::readPlaylist) ?: throw IllegalArgumentException("无法读取文件")
+                resolver.openInputStream(uri)?.let(::readPlaylist) ?: throw InputError("无法读取文件")
             }
         }
     }
@@ -107,19 +107,19 @@ internal fun readPlaylist(input: InputStream): String {
                 val publicList = if (file == null) PublicPlaylist.parse(pasted) else null
                 val rows = if (publicList != null) publicList.read() else withContext(Dispatchers.Default) {
                     val raw = file ?: pasted
-                    require(raw.trim().contains('\n') || !raw.contains("://")) {
+                    requireInput(raw.trim().contains('\n') || !raw.contains("://")) {
                         "未识别公开歌单长链接，请使用导出文件或粘贴曲目列表"
                     }
                     parsePlaylist(raw,reversed)
                 }
-                require(rows.isNotEmpty()) { "没有可读取的歌曲" }
-                require(rows.size <= 10000) { "单次最多匹配 10000 首，请分批导入" }
-                require(list != null || model.userLists.lists.none { it.name.equals(title.trim(),true) }) {
+                requireInput(rows.isNotEmpty()) { "没有可读取的歌曲" }
+                requireInput(rows.size <= 10000) { "单次最多匹配 10000 首，请分批导入" }
+                requireInput(list != null || model.userLists.lists.none { it.name.equals(title.trim(),true) }) {
                     "已有同名歌单，请改名或在原歌单中追加"
                 }
                 snapshotFlow { library.busy }.first { !it }
                 library.load(model,indexed = true,manual = library.error != null)
-                require(library.error == null) { library.error ?: "读取曲库失败" }
+                library.error?.let { message = it; return@run }
                 val entries = library.items
                 val variants = library.variants
                 report = withContext(Dispatchers.Default) {

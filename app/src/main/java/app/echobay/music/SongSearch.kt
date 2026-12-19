@@ -85,7 +85,7 @@ internal fun searchIndex(songs: List<Entry>, localTag: String?, alphabetic: Bool
                 try {
                     found[src.tag] = withContext(Dispatchers.IO) { searchRows(src,term) }
                 } catch (e: CancellationException) { throw e }
-                catch (_: Exception) { errors.add(profiles.label(src.account)) }
+                catch (e: Exception) { errors.add(profiles.label(src.account) + "（" + e.issue().code + "）") }
             }
             coroutineScope {
                 if (phone != null && filter in setOf(MIX,"current+phone",phone.tag)) launch { load(phone) }

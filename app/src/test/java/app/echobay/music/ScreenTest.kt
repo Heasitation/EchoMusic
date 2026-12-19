@@ -470,7 +470,7 @@ class ScreenTest {
             compose.onNodeWithText("我的反代").performClick()
             compose.onNodeWithText("线路地址").performTextInput(two.base)
             compose.onNodeWithText("核验并添加").performClick()
-            compose.onNodeWithText("已包含服务商原线").assertIsDisplayed()
+            compose.onNodeWithText("L08 · 已包含服务商原线").assertIsDisplayed()
             repeat(2) { compose.onNodeWithContentDescription("返回").performClick() }
             compose.onAllNodesWithContentDescription("编辑服务备注").onFirst().performClick()
             compose.onNodeWithContentDescription("清空备注").performClick()

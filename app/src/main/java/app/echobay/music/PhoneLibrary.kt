@@ -28,7 +28,7 @@ class PhoneLibrary(private val app: TideApp) {
         val where = "${Audio.IS_MUSIC} != 0 AND ${Audio.IS_RINGTONE} = 0 AND ${Audio.IS_ALARM} = 0 AND ${Audio.IS_NOTIFICATION} = 0" +
             if (Build.VERSION.SDK_INT >= 29) " AND ${Audio.IS_PENDING} = 0" else ""
         val rows = app.contentResolver.query(Audio.EXTERNAL_CONTENT_URI, columns, where, null,
-            "${Audio.DATE_ADDED} DESC, ${Audio._ID} DESC") ?: throw ApiFailure(500,"无法读取手机音乐库")
+            "${Audio.DATE_ADDED} DESC, ${Audio._ID} DESC") ?: throw ApiFailure(Issue("F03","无法读取手机音乐库"))
         return rows.use {
             buildList {
                 fun text(n: Int) = rows.getString(n).orEmpty().takeUnless { it == "<unknown>" }.orEmpty()
@@ -59,7 +59,7 @@ class PhoneLibrary(private val app: TideApp) {
     }
 
     suspend fun load(query: Query, offset: Int, limit: Int): Page = withContext(Dispatchers.IO) {
-        if (!app.canReadSongs()) throw ApiFailure(403,"请在我的唱片中授权读取本地音乐")
+        if (!app.canReadSongs()) throw ApiFailure(Issue("F01","请在我的唱片中授权读取本地音乐"))
         val songs = gate.withLock { snapshot ?: scan().also { snapshot = it } }
         val stars = likes()
         val list = when (query.kind) {

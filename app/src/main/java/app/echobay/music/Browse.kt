@@ -168,7 +168,8 @@ internal val tabs = listOf("首页" to Icons.Rounded.Home, "音乐库" to Icons.
         val pending = model.api?.let(model.favorites::pending) ?: 0
         if (pending > 0) PulseTextButton(model::syncFavorites) {
             Icon(Icons.Rounded.CloudUpload,null,Modifier.size(17.dp))
-            Text("  $pending 项待同步 · 立即重试")
+            val error = model.api?.let(model.favorites::lastError)
+            Text("  $pending 项待同步" + (error?.let { " · $it" } ?: "") + " · 立即重试")
         }
         Row(Modifier.fillMaxWidth().padding(top = 10.dp),
             verticalAlignment = Alignment.CenterVertically) {

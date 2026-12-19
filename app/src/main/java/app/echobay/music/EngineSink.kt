@@ -110,9 +110,9 @@ internal class EngineSink(base: AudioSink, private val choice: () -> OutputProfi
         if (!eligible) return fallback("当前解码格式或无缝裁剪需要系统输出")
         if (playbackParameters != PlaybackParameters.DEFAULT || skipSilenceEnabled)
             return fallback("变速或跳过静音需要系统输出")
-        if (!NativeAudio.loaded) return fallback("原生音频库不可用")
+        if (!NativeAudio.loaded) return fallback("O02 · 原生音频库不可用")
         ptr = NativeAudio.open(f.sampleRate,f.channelCount,selected == Engine.OPENSL,selected == Engine.PCM)
-        if (ptr == 0L) return fallback(if (selected == Engine.PCM) "设备未授予独占输出" else "设备无法打开此原生音频流")
+        if (ptr == 0L) return fallback(if (selected == Engine.PCM) "O03 · 设备未授予独占输出" else "O04 · 设备无法打开此原生音频流")
         val size = NativeAudio.bufferSize(ptr).coerceAtLeast(0)
         latencyMs = (size * 1000L / f.sampleRate).coerceIn(10,300)
         queueFrames = profile.nativeFrames(f.sampleRate)
@@ -125,7 +125,7 @@ internal class EngineSink(base: AudioSink, private val choice: () -> OutputProfi
         val read = NativeAudio.consumed(ptr)
         val now = SystemClock.elapsedRealtime()
         if (read < 0 || (playing && frames > read && lastRead == read && progressAt != 0L && now - progressAt > 1800)) {
-            fallback("原生输出已断开或停止响应")
+            fallback("O05 · 原生输出已断开或停止响应")
             return -1
         }
         if (!playing || frames == read || read != lastRead || progressAt == 0L) progressAt = now
@@ -153,7 +153,7 @@ internal class EngineSink(base: AudioSink, private val choice: () -> OutputProfi
                     drainedAt = 0L
                     return !buffer.hasRemaining()
                 }
-                fallback("原生音频写入失败")
+                fallback("O06 · 原生音频写入失败")
             }
         }
         return super.handleBuffer(buffer,presentationTimeUs,encodedAccessUnitCount)

@@ -34,7 +34,7 @@ private fun cells(text: String, separator: Char): List<List<String>> {
             else -> value.append(c)
         }
     }
-    require(!quoted) { "表格引号未闭合，请检查文件" }
+    requireInput(!quoted) { "表格引号未闭合，请检查文件" }
     finish()
     if (fields.any { it.isNotEmpty() }) rows.add(fields)
     return rows
@@ -42,7 +42,7 @@ private fun cells(text: String, separator: Char): List<List<String>> {
 
 internal fun parsePlaylist(input: String, artistFirst: Boolean = false): List<ImportRow> {
     val text = input.removePrefix("\uFEFF").replace("\r\n","\n").replace('\r','\n').trim()
-    require(text.isNotEmpty()) { "歌单为空" }
+    requireInput(text.isNotEmpty()) { "歌单为空" }
     val split = Regex("""\s+[-–—]\s+""")
     fun pair(line: String, reversed: Boolean): ImportRow {
         val parts = line.split(split,limit = 2)

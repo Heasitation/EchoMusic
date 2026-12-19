@@ -55,10 +55,10 @@ internal suspend fun Emby.diagnoseCatalog(): String = withContext(Dispatchers.IO
             request(endpoint,args).getJSONArray("Items")
         } catch (e: CancellationException) { throw e }
         catch (e: ApiFailure) {
-            report.add("$label · HTTP ${e.status}")
+            report.add("$label · ${e.issue.text}")
             if (e.status in setOf(401,403,429)) throw e
             null
-        } catch (_: org.json.JSONException) { report.add("$label · 返回格式不兼容"); null }
+        } catch (_: org.json.JSONException) { report.add("$label · D01 · 返回格式不兼容"); null }
     }
 
     val common = mapOf("Recursive" to "true","StartIndex" to "0","Limit" to "30",
@@ -81,7 +81,7 @@ internal suspend fun Emby.diagnoseCatalog(): String = withContext(Dispatchers.IO
         }
     } catch (e: CancellationException) { throw e }
     catch (_: ApiFailure) { report.add("服务拒绝请求，已停止检查") }
-    catch (_: Exception) { report.add("连接中断，检查未完成") }
+    catch (e: Exception) { report.add("检查未完成 · " + e.userMessage()) }
     report.joinToString("\n\n")
 }
 

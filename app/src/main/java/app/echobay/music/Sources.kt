@@ -29,7 +29,7 @@ internal fun combine(sources: List<Emby>): Emby {
 
 // Only the aggregate uses namespaced IDs. Never send them to a provider.
 internal fun Emby.origin(id: String): Emby = if (sources.isEmpty()) this
-    else routes[id.substringBefore(':')] ?: throw ApiFailure(404, "来源已移除，请刷新音乐库")
+    else routes[id.substringBefore(':')] ?: throw ApiFailure(Issue("S01","来源已移除，请刷新音乐库"))
 internal fun Emby.raw(id: String) = if (sources.isEmpty()) id else id.substringAfter(':')
 internal fun Emby.mark(url: HttpUrl) = url.newBuilder().setQueryParameter(ROUTE, tag).build().toString()
 internal fun Emby.scoped(row: Entry) = row.copy(
@@ -80,13 +80,13 @@ internal suspend fun Emby.merged(query: Query, offset: Int, limit: Int,
                 Triple(src.tag, SourceOffset(end, count), page.items.map(src::scoped))
             } catch (e: CancellationException) { throw e }
             catch (e: Exception) {
-                Triple(src.tag, SourceOffset(start, start, label(src.tag)), emptyList())
+                Triple(src.tag, SourceOffset(start, start, label(src.tag) + "（" + e.issue().code + "）"), emptyList())
             }
         }
     }.awaitAll()
     batches.forEach { (tag, state, _) -> next[tag] = state }
     val errors = next.values.mapNotNull { it.error }
-    if (errors.size == sources.size) throw ApiFailure(503, "全部来源暂时不可用，请检查连接或权限")
+    if (errors.size == sources.size) throw ApiFailure(Issue("S02","全部来源暂不可用 · " + errors.joinToString("、")))
     val rows = buildList {
         for (i in 0 until (batches.maxOfOrNull { it.third.size } ?: 0))
             batches.forEach { (_, _, items) -> items.getOrNull(i)?.let { add(it) } }

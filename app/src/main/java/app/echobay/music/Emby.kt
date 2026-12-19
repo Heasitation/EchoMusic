@@ -9,7 +9,6 @@ import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONObject
-import java.io.IOException
 import java.util.concurrent.TimeUnit
 
 data class Account(val base: String, val name: String, val user: String, val token: String, val device: String,
@@ -29,7 +28,6 @@ enum class Kind(val label: String) {
 data class Query(val kind: Kind, val key: String = "")
 data class Page(val items: List<Entry>, val total: Int, val notice: String? = null, val exactTotal: Boolean = true,
     val cursor: Map<String,SourceOffset>? = null)
-class ApiFailure(val status: Int, message: String) : IOException(message)
 
 private fun JSONObject.str(key: String) = if (isNull(key)) "" else optString(key)
 private val audioFiles = setOf("mp3","flac","wav","m4a","aac","ogg","opus","alac","ape","dsf","dff","wma")
@@ -57,8 +55,8 @@ private val jsonType = "application/json; charset=utf-8".toMediaType()
 fun address(input: String): String {
     val text = input.trim().trimEnd('/')
     val parsed = (if ("://" in text) text else "https://$text").toHttpUrlOrNull()
-        ?: throw IllegalArgumentException("请输入有效的服务器地址和端口")
-    require(parsed.username.isEmpty() && parsed.password.isEmpty()) { "请在下方填写账号和密码" }
+        ?: throw InputError("请输入有效的服务器地址和端口")
+    requireInput(parsed.username.isEmpty() && parsed.password.isEmpty()) { "请在下方填写账号和密码" }
     val clean = parsed.newBuilder().query(null).fragment(null).build().toString().trimEnd('/')
     return clean.replace(Regex("(?i)/(web(/index\\.html)?|emby)$"), "")
         .replace(Regex("(?i)/emby$"), "")
@@ -130,7 +128,7 @@ class Emby(account: Account, private val http: OkHttpClient = Network.api,
             return draft.copy(name = user.optString("Name", draft.name), user = user.getString("Id"),
                 token = response.getString("AccessToken"),
                 lines = ServerLines(serverId = response.str("ServerId").ifBlank { user.str("ServerId") })).also {
-                if (it.user.isBlank() || it.token.isBlank()) throw ApiFailure(401, "服务器未返回有效的会话")
+                if (it.user.isBlank() || it.token.isBlank()) throw ApiFailure(Issue("D02","服务器未返回有效的会话"))
             }
         }
     }
@@ -162,7 +160,7 @@ class Emby(account: Account, private val http: OkHttpClient = Network.api,
                 in 300..399 -> "服务地址发生跳转，请使用服务商提供的最终地址"
                 404 -> "未找到 Emby 接口，请检查地址和端口"
                 429 -> "请求过于频繁，请稍后再试"
-                else -> "服务暂不可用（HTTP ${response.code}）"
+                else -> httpIssue(response.code).hint
             })
             if (method != "GET" && body?.has("Username") != true) return@withContext JSONObject()
             val payload = response.body?.string().orEmpty()
@@ -175,7 +173,7 @@ class Emby(account: Account, private val http: OkHttpClient = Network.api,
 
     suspend fun load(query: Query, offset: Int = 0, limit: Int = 50, cursor: Map<String,SourceOffset>? = null): Page {
         if (query.kind == Kind.LOCAL) {
-            val phone = leaves.firstOrNull { it.local != null } ?: throw ApiFailure(403,"请先授权本地音乐")
+            val phone = leaves.firstOrNull { it.local != null } ?: throw ApiFailure(Issue("F01","请先授权本地音乐"))
             val page = phone.local!!.load(query,offset,limit)
             return if (sources.isEmpty()) page else page.copy(items = page.items.map(phone::scoped))
         }

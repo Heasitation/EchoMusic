@@ -40,6 +40,9 @@ internal data class DownloadSong(val source: Emby, val row: Entry) {
     }
 }
 
+private inline fun <T> writeDownload(block: () -> T): T = try { block() }
+catch (_: IOException) { throw ApiFailure(Issue("F07","无法保存歌曲，请检查存储空间和位置")) }
+
 // Use the server's download permission check. Never fall back to an Audio stream or cache.
 internal fun copyOriginal(call: Call, expected: Long, open: (String?) -> OutputStream,
                           progress: (Long,Long) -> Unit): Long = call.execute().use { response ->
@@ -48,37 +51,39 @@ internal fun copyOriginal(call: Call, expected: Long, open: (String?) -> OutputS
         403 -> throw ApiFailure(403,"服务商未允许下载这首歌")
         404,405 -> throw ApiFailure(response.code,"歌曲不存在或服务商未开放下载")
         200 -> Unit
-        else -> throw ApiFailure(response.code,"下载失败 · HTTP ${response.code}")
+        else -> throw ApiFailure(httpIssue(response.code,"未收到完整的下载响应"),response.code)
     }
-    val body = response.body ?: throw IOException()
+    val body = response.body ?: throw ApiFailure(Issue("DL01","服务商没有返回音频文件"))
     val type = body.contentType()
     if (type != null && type.type != "audio" && type.subtype !in
         setOf("octet-stream","ogg","x-flac","x-download","force-download"))
-        throw ApiFailure(415,"服务商没有返回音频文件")
+        throw ApiFailure(Issue("DL01","服务商没有返回音频文件"))
     val length = body.contentLength()
     if (length == 0L || (length > 0 && expected > 0 && expected != length))
-        throw ApiFailure(422,"下载大小与原文件不符")
+        throw ApiFailure(Issue("DL02","下载大小与原文件不符"))
     val total = if (length > 0) length else expected
     val input = body.byteStream()
     val buffer = ByteArray(65536)
     var count = 0L
     var last = 0L
-    val prefix = response.peekBody(256).string().trimStart()
+    val prefix = try { response.peekBody(256).string().trimStart() }
+    catch (_: java.net.ProtocolException) { throw ApiFailure(Issue("DL03","文件不完整，请重试")) }
     if (prefix.isEmpty() || prefix.startsWith("<") || prefix.startsWith("{"))
-        throw ApiFailure(415,"服务商没有返回音频文件")
-    open(type?.takeIf { it.type == "audio" }?.toString()?.substringBefore(';')).use { out ->
+        throw ApiFailure(Issue("DL01","服务商没有返回音频文件"))
+    writeDownload { open(type?.takeIf { it.type == "audio" }?.toString()?.substringBefore(';')) }.use { out ->
         while (true) {
             if (call.isCanceled()) throw CancellationException()
-            val n = input.read(buffer)
+            val n = try { input.read(buffer) }
+            catch (_: java.net.ProtocolException) { throw ApiFailure(Issue("DL03","文件不完整，请重试")) }
             if (n < 0) break
-            out.write(buffer,0,n)
+            writeDownload { out.write(buffer,0,n) }
             count += n
             if (System.nanoTime() - last >= 200_000_000) {
                 progress(count,total)
                 last = System.nanoTime()
             }
         }
-        if (count == 0L || total > 0 && total != count) throw ApiFailure(422,"文件不完整，请重试")
+        if (count == 0L || total > 0 && total != count) throw ApiFailure(Issue("DL03","文件不完整，请重试"))
     }
     count
 }
@@ -98,7 +103,7 @@ internal class SongDownloads(private val model: MusicModel) {
         val key = song.key
         if (key in jobs) return
         val call = try { song.call() } catch (e: IllegalArgumentException) {
-            model.toast(e.userMessage()); return
+            model.toast("DL04 · 此歌曲不能下载"); return
         }
         val resolver = app.contentResolver
         status[key] = "等待下载"
@@ -121,7 +126,7 @@ internal class SongDownloads(private val model: MusicModel) {
                         ensureActive()
                         if (Build.VERSION.SDK_INT >= 29 && chosen == null) {
                             val values = ContentValues().apply { put(MediaStore.Audio.Media.IS_PENDING,0) }
-                            if (resolver.update(target!!,values,null,null) != 1) throw IOException()
+                            writeDownload { if (resolver.update(target!!,values,null,null) != 1) throw IOException() }
                         }
                         published = true
                         size
@@ -133,7 +138,7 @@ internal class SongDownloads(private val model: MusicModel) {
                 }
             } catch (e: CancellationException) { throw e }
             catch (e: Exception) {
-                if (isActive) model.toast(if (e is ApiFailure) e.userMessage() else "下载失败，请检查网络和存储空间")
+                if (isActive) model.toast(e.issue(Issue("DL05","下载失败，请检查网络和存储空间")).text)
             } finally {
                 if (!published) target?.let { uri -> withContext(NonCancellable + Dispatchers.IO) {
                     runCatching { resolver.delete(uri,null,null) }

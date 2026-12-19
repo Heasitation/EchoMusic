@@ -72,6 +72,7 @@ class ServerLinesTest {
             val result = runBlocking { LineTester().check(account,true) }.results.getValue(base)
             assertTrue(result.valid)
             assertNull(result.mbps)
+            assertTrue(result.speedError!!.startsWith("L05"))
         }
     }
 
@@ -83,7 +84,7 @@ class ServerLinesTest {
             val tester = LineTester()
             val mismatch = runBlocking { tester.check(account.copy(lines = ServerLines("same")),true) }
             assertNull(mismatch.best(base))
-            assertEquals("服务 ID 不一致",mismatch.results.getValue(base).error)
+            assertEquals("L03 · 服务 ID 不一致",mismatch.results.getValue(base).error)
             MockWebServer().use { proxy ->
                 val line = extra.copy(url = address(proxy.url("/").toString()))
                 val configured = account.copy(lines = ServerLines(extra = listOf(line)))

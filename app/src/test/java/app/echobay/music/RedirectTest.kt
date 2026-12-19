@@ -3,6 +3,7 @@ package app.echobay.music
 import java.io.ByteArrayOutputStream
 import kotlinx.coroutines.runBlocking
 import okhttp3.Request
+import okhttp3.ResponseBody.Companion.toResponseBody
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
 import org.junit.Assert.*
@@ -92,15 +93,40 @@ class RedirectTest {
 
     @Test fun brokenOrUnsafeRedirectNeverOpensAFile() {
         MockWebServer().use { server ->
-            for (response in listOf(MockResponse().setResponseCode(307),redirect("#loop"),
-                redirect("file:///untrusted"),redirect("/files?api_key=sample-session"),redirect("/login"))) {
+            for ((index,response) in listOf(MockResponse().setResponseCode(307),redirect("#loop"),
+                redirect("file:///untrusted"),redirect("/files?api_key=sample-session"),redirect("/login")).withIndex()) {
                 server.enqueue(response)
                 val failure = runCatching { copyOriginal(download(server),0,{ error("unexpected file") }) { _,_ -> } }
                     .exceptionOrNull()
                 assertEquals(307,(failure as ApiFailure).status)
+                assertEquals(listOf("R01","R03","R01","R07","R06")[index] + " · HTTP 307",failure.issue.code)
+                assertFalse(failure.userMessage().contains("sample-session"))
             }
             assertEquals(5,server.requestCount)
         }
+    }
+
+    @Test fun sixthRedirectStopsBeforeAnotherFileRequest() {
+        MockWebServer().use { server ->
+            repeat(6) { server.enqueue(redirect("/files/$it")) }
+            val error = runCatching { download(server).execute().close() }.exceptionOrNull()
+            assertEquals("R03 · HTTP 307",(error as ApiFailure).issue.code)
+            assertEquals(6,server.requestCount)
+        }
+    }
+
+    @Test fun rejectHttpsDowngradeBeforeConnecting() {
+        var attempts = 0
+        val client = Network.download.newBuilder().addInterceptor { chain ->
+            check(++attempts == 1)
+            okhttp3.Response.Builder().request(chain.request()).protocol(okhttp3.Protocol.HTTP_1_1)
+                .code(307).message("Temporary Redirect").header("Location","http://music.example/file")
+                .body("".toResponseBody()).build()
+        }.build()
+        val request = Request.Builder().url("https://music.example/emby/Items/id/Download").build()
+        val error = runCatching { client.newCall(request).execute().close() }.exceptionOrNull()
+        assertEquals("R02 · HTTP 307",(error as ApiFailure).issue.code)
+        assertEquals(1,attempts)
     }
 
     @Test fun redirectedDenialAndHtmlAreNeverSavedAsAudio() {

@@ -14,17 +14,6 @@ import kotlinx.coroutines.*
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.sync.withPermit
-import org.json.JSONException
-import java.net.UnknownHostException
-import javax.net.ssl.SSLException
-
-fun Throwable.userMessage(): String = when (this) {
-    is ApiFailure, is IllegalArgumentException -> message ?: "请检查输入"
-    is JSONException -> "服务器没有返回标准 Emby 数据，请确认地址"
-    is UnknownHostException -> "找不到服务器，请检查域名和网络"
-    is SSLException -> "服务器证书验证失败，请核对服务地址"
-    else -> "无法连接服务器，请检查网络和端口后重试"
-}
 
 class MusicModel(application: Application) : AndroidViewModel(application), Player.Listener {
     private val app = application as TideApp
@@ -43,7 +32,7 @@ class MusicModel(application: Application) : AndroidViewModel(application), Play
     val phone by lazy { localSource(app) }
     fun selectMode(mode: SourceMode) {
         if (mode == SourceMode.PHONE && !app.canReadSongs()) {
-            toast("请在系统设置中允许潮音读取音乐和音频")
+            toast("F01 · 请在系统设置中允许潮音读取音乐和音频")
             return
         }
         if (updateProfiles(profiles,mode)) phoneAllowed = app.canReadSongs() && app.prefs.getBoolean("phone.enabled",false)
@@ -241,7 +230,7 @@ class MusicModel(application: Application) : AndroidViewModel(application), Play
             } catch (e: CancellationException) { throw e }
             catch (e: Exception) {
                 if (api === previous) {
-                    matchError = "暂时无法查询此来源，请换源重试"
+                    matchError = e.issue(Issue("S03","暂时无法查询此来源，请换源重试")).text
                     missed = track
                 }
             } finally { if (isActive) matching = null }
@@ -425,7 +414,9 @@ class MusicModel(application: Application) : AndroidViewModel(application), Play
                     adding = false
                     toast("已连接 ${profiles.label(account)}")
                 }
-            } catch (e: Exception) { loginError = e.userMessage() }
+            } catch (e: CancellationException) { throw e }
+            catch (e: IllegalArgumentException) { loginError = "A01 · " + e.inputHint("请检查服务地址和端口") }
+            catch (e: Exception) { loginError = e.userMessage() }
             finally { signingIn = false }
         }
     }
@@ -447,7 +438,7 @@ class MusicModel(application: Application) : AndroidViewModel(application), Play
         try {
             app.store(next,server)
         } catch (_: Exception) {
-            toast("线路保存失败，请解锁后重试")
+            toast("F04 · 线路保存失败，请解锁后重试")
             return false
         }
         provider?.applyLines(lines)
@@ -497,7 +488,7 @@ class MusicModel(application: Application) : AndroidViewModel(application), Play
             // Keep the active controller, queue and any aggregate routes intact.
             app.store(next, api)
         } catch (_: Exception) {
-            toast("保存备注失败，请解锁手机后重试")
+            toast("F05 · 保存备注失败，请解锁手机后重试")
             return false
         }
         profiles = next
@@ -518,8 +509,8 @@ class MusicModel(application: Application) : AndroidViewModel(application), Play
         if (!expired && old != null) app.submit { old.logout() }
         if (expired) {
             val selected = api?.account
-            if (selected == null) loginError = "$oldLabel 会话已过期，请重新登录"
-            else toast("$oldLabel 登录已过期，已切换到 ${profiles.label(selected)}")
+            if (selected == null) loginError = "HTTP 401 · $oldLabel 会话已过期，请重新登录"
+            else toast("HTTP 401 · $oldLabel 登录已过期，已切换到 ${profiles.label(selected)}")
         }
     }
 
@@ -556,7 +547,7 @@ class MusicModel(application: Application) : AndroidViewModel(application), Play
         }
         try { app.store(next, if (switch) selected else api) }
         catch (e: Exception) {
-            loginError = "保存服务失败，请解锁手机后重试"
+            loginError = "F06 · 保存服务失败，请解锁手机后重试"
             toast(loginError!!)
             return false
         }
@@ -582,7 +573,7 @@ class MusicModel(application: Application) : AndroidViewModel(application), Play
                     player = it
                     it.addListener(this)
                     sync(it, true)
-                }.onFailure { connection = null; toast("播放器初始化失败，请重试") }
+                }.onFailure { connection = null; toast("P01 · 播放器初始化失败，请重试") }
             }
         }, app.mainExecutor)
     }
@@ -781,7 +772,8 @@ class MusicModel(application: Application) : AndroidViewModel(application), Play
                 }
             }
         } else {
-            failure = if (supportsQuality()) "播放失败 · 可重试或切换音质" else "本地文件无法播放 · 点击重试"
+            val original = app.output.playbackError(key)?.takeIf { it.errorCode == error.errorCode }
+            failure = (original ?: error).playbackMessage(supportsQuality())
             expanded = true
         }
     }

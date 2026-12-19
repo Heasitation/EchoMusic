@@ -23,7 +23,7 @@ private fun LineCheck.describe(full: Boolean): String {
     val speed = when {
         mbps != null && mbps < .01 -> " · <0.01 Mbps"
         mbps != null -> " · %.2f Mbps".format(Locale.ROOT,mbps)
-        full -> " · 未测得下载速度"
+        full -> " · " + (speedError ?: "未测得下载速度")
         else -> ""
     }
     return "响应 $latency$speed"
@@ -42,7 +42,7 @@ private fun LineCheck.describe(full: Boolean): String {
 
     fun save(next: ServerLines): Boolean {
         if (!model.saveLines(account,next)) {
-            message = "未能保存线路，请重试"
+            message = "F04 · 未能保存线路，请重试"
             return false
         }
         message = null
@@ -60,12 +60,12 @@ private fun LineCheck.describe(full: Boolean): String {
                 full = bandwidth
                 measuredAt = SystemClock.elapsedRealtime()
                 if (verify != null && result.results[verify]?.valid != true) {
-                    message = result.results[verify]?.error ?: "线路未通过核验"
+                    message = result.results[verify]?.error ?: "L04 · 线路未通过核验"
                     return@launch
                 }
                 val best = result.best(account.endpoint)
                 if (best == null) {
-                    message = "没有通过核验的线路，已保留当前选择"
+                    message = "L07 · 没有通过核验的线路，已保留当前选择"
                     return@launch
                 }
                 val selected = if (candidate.automatic) best.takeUnless { it == account.base } else candidate.selected
@@ -183,8 +183,8 @@ private fun LineCheck.describe(full: Boolean): String {
     Button({
         try {
             val url = lineAddress(input,account.base)
-            require(account.lines.extra.none { it.url == url }) { "该线路已存在" }
+            requireInput(account.lines.extra.none { it.url == url }) { "该线路已存在" }
             submit(ServerLine(url,name.trim().ifBlank { url.substringAfter("://") },proxy))
-        } catch (e: IllegalArgumentException) { error = e.message }
+        } catch (e: IllegalArgumentException) { error = "L08 · " + e.inputHint("请检查线路地址") }
     },Modifier.fillMaxWidth(),enabled = !busy && input.isNotBlank()) { Text("核验并添加") }
 }

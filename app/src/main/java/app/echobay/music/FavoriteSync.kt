@@ -11,6 +11,7 @@ import org.json.JSONArray
 internal class FavoriteSync(private val prefs: SharedPreferences) {
     internal class Edit(val owner: String, val entry: Entry)
     private val changes = mutableStateMapOf<String,Edit>()
+    private val errors = mutableStateMapOf<String,String>()
     private val sent = mutableStateMapOf<String,Edit>()
 
     init {
@@ -41,16 +42,21 @@ internal class FavoriteSync(private val prefs: SharedPreferences) {
             sent[id] = change
             return
         }
+        errors.remove(id)
         sent.remove(id)
         changes[id] = change
         prefs.edit().putString(id,packEntries(listOf(row)).toString()).apply()
     }
 
+    fun lastError(api: Emby): String? = errors.entries.firstOrNull { (id,_) ->
+        api.leaves.any { id.startsWith(it.tag + ":") }
+    }?.value
+
     fun pending(api: Emby): Int = changes.values.count { change -> api.leaves.any { it.tag == change.owner } }
 
     fun drop(source: Emby) {
         val edit = prefs.edit()
-        changes.keys.filter { it.startsWith(source.tag+":") }.forEach { key -> changes.remove(key); edit.remove(key) }
+        changes.keys.filter { it.startsWith(source.tag+":") }.forEach { key -> changes.remove(key); errors.remove(key); edit.remove(key) }
         sent.keys.filter { it.startsWith(source.tag+":") }.forEach { sent.remove(it) }
         edit.apply()
     }
@@ -66,13 +72,16 @@ internal class FavoriteSync(private val prefs: SharedPreferences) {
                 api.favorite(change.entry.id,change.entry.favorite)
                 currentCoroutineContext().ensureActive()
                 if (changes[key] === change) {
+                    errors.remove(key)
                     changes.remove(key)
                     sent[key] = change
                     prefs.edit().remove(key).apply()
                     completed++
                 }
             } catch (e: CancellationException) { throw e }
-            catch (_: Exception) { /* Keep this edit for the next pass. */ }
+            catch (e: Exception) {
+                if (changes[key] === change) errors[key] = e.issue(Issue("S04","收藏同步失败")).code
+            }
         }
         return completed
     }
