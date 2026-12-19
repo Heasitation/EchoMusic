@@ -1,4 +1,4 @@
-"""One-time historical release import. Only previously verified, signed public assets."""
+"""Publish a pre-verified signed APK to the latest manifest entry’s existing draft."""
 import base64
 import hashlib
 import json
@@ -18,10 +18,12 @@ def api(path):
     return json.loads(gh("api", "repos/" + repo + "/" + path))
 
 
-def publish(record, releases):
+def publish(record):
     tag = record["tag"]
-    release = next((r for r in releases if r["tag_name"] == tag), None)
-    if release is not None and not release["draft"]:
+    release = api("releases/" + str(record["draft_id"]))
+    if release["tag_name"] != tag or release["prerelease"]:
+        raise ValueError("Unexpected release " + tag)
+    if not release["draft"]:
         print("Already published", tag)
         return
     ref = api("git/ref/tags/" + tag)["object"]
@@ -37,10 +39,6 @@ def publish(record, releases):
         checksums = folder / "SHA256SUMS.txt"
         apk.write_bytes(data)
         checksums.write_text(f"{digest}  {apk.name}\n")
-        if release is None:
-            release = json.loads(gh("api", "repos/" + repo + "/releases",
-                                    "-f", "tag_name=" + tag, "-F", "draft=true",
-                                    "-f", "name=" + record["title"], "-f", "body=" + record["notes"]))
         if (not release["draft"] or release["name"] != record["title"] or
                 release["body"].strip() != record["notes"].strip()):
             raise ValueError("Unrecognized draft " + tag)
@@ -72,9 +70,8 @@ def publish(record, releases):
             if asset["state"] != "uploaded" or asset["digest"] != expected:
                 raise ValueError("Upload verification failed for " + tag)
         print(gh("release", "edit", tag, "--repo", repo, "--draft=false",
-                 "--latest=" + ("true" if tag == "v0.7.2" else "false")), flush=True)
+                 "--latest=true"), flush=True)
 
 
-releases = api("releases?per_page=100")
-for entry in json.loads(Path("manifest.json").read_text()):
-    publish(entry, releases)
+if __name__ == "__main__":
+    publish(json.loads(Path("manifest.json").read_text())[-1])
