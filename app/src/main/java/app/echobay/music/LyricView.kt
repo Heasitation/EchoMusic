@@ -2,6 +2,7 @@ package app.echobay.music
 
 import androidx.compose.animation.core.*
 import androidx.compose.foundation.*
+import androidx.compose.foundation.gestures.animateScrollBy
 import androidx.compose.foundation.interaction.collectIsDraggedAsState
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.*
@@ -20,6 +21,7 @@ import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.layout.layout
 import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.filterNotNull
 import androidx.compose.ui.text.drawText
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -36,6 +38,15 @@ class LyricState(model: MusicModel) {
     val clock = derivedStateOf { position.longValue + shift }
 }
 
+private val lineEasing = CubicBezierEasing(.22f, .05f, .22f, 1f)
+
+// Keep the transition shorter than the interval to the next timestamp.
+private fun Lyrics.transitionMs(index: Int): Int {
+    val start = rows.getOrNull(index)?.start ?: return 290
+    val next = rows.getOrNull(index + 1)?.start ?: return 290
+    return ((next - start) * 3 / 4).coerceIn(60L, 290L).toInt()
+}
+
 @Composable fun LyricPreview(lyrics: Lyrics?, state: LyricState, duration: Long, height: Dp, loading: Boolean, open: () -> Unit) {
     val active by remember(lyrics, state) { derivedStateOf { lyrics?.active(state.clock.value) ?: -1 } }
     val start = if (lyrics?.timed == true) active - 1 else 0
@@ -44,8 +55,9 @@ class LyricState(model: MusicModel) {
     // including the outgoing line, without replacing the five text layouts.
     val top = remember(lyrics) { Animatable(start.toFloat()) }
     LaunchedEffect(start,lyrics) {
+        if (top.value == start.toFloat()) return@LaunchedEffect
         if (abs(top.value-start) > 1.6f) top.snapTo(start.toFloat())
-        else top.animateTo(start.toFloat(), tween(345, easing = FastOutSlowInEasing))
+        else top.animateTo(start.toFloat(), tween(lyrics?.transitionMs(active) ?: 290, easing = lineEasing))
     }
     Box(Modifier.fillMaxWidth().height(height).clipToBounds()
         .graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }
@@ -60,7 +72,8 @@ class LyricState(model: MusicModel) {
         if (lyrics == null || lyrics.instrumental || lyrics.rows.isEmpty()) {
             if (!loading) Line(if (lyrics?.instrumental == true) "纯音乐" else "暂未找到歌词", 15, White.copy(.62f))
         } else {
-            for (slot in -1..4) {
+            // Keep the next incoming line measured but clipped and hidden from accessibility.
+            for (slot in -1..5) {
                 val index = start + slot
                 val line = lyrics.rows.getOrNull(index) ?: continue
                 key(index) {
@@ -68,15 +81,11 @@ class LyricState(model: MusicModel) {
                     val end = lyrics.rows.getOrNull(index+1)?.start ?: max(duration,line.start+3500)
                     Box(Modifier.align(Alignment.TopCenter).fillMaxWidth().height(rowHeight)
                         .graphicsLayer { translationY = (index - top.value) * rowHeight.toPx() }
-                        .then(if (slot < 0) Modifier.clearAndSetSemantics {} else Modifier),
+                        .then(if (slot !in 0..4) Modifier.clearAndSetSemantics {} else Modifier),
                         contentAlignment = Alignment.Center) {
-                        val opacity = when {
-                            !lyrics.timed -> .57f
-                            current -> 1f
-                            slot <= 0 -> .29f
-                            else -> .64f - .085f * slot
-                        }
-                        SungLine(line,state.clock,end,17.sp,current,opacity,TextAlign.Center,single = true, past = lyrics.timed && index < active)
+                        SungLine(line,state.clock,end,17.sp,current,.57f,TextAlign.Center,
+                            single = true, past = lyrics.timed && index < active,
+                            previewSlot = if (lyrics.timed) ({ index - top.value }) else null)
                     }
                 }
             }
@@ -150,20 +159,30 @@ class LyricState(model: MusicModel) {
     }
     LaunchedEffect(locate) { if (locate > 0) manual = false }
     var measured by remember(lyrics,active) { mutableStateOf<TextLayoutResult?>(null) }
-    LaunchedEffect(active, manual, lyrics, locate) {
-        if (!manual && lyrics.timed) {
-            state.animateScrollToItem(active.coerceAtLeast(0))
-            val line = lyrics.rows.getOrNull(active) ?: return@LaunchedEffect
-            val end = lyrics.rows.getOrNull(active+1)?.start ?: max(duration,line.start+3500)
+    LaunchedEffect(active, manual, lyrics, locate, dragged) {
+        if (!manual && !dragged && lyrics.timed) {
+            val target = active.coerceAtLeast(0)
+            val line = lyrics.rows.getOrNull(target) ?: return@LaunchedEffect
+            val end = lyrics.rows.getOrNull(target+1)?.start ?: max(duration,line.start+3500)
+            if (state.layoutInfo.visibleItemsInfo.none { it.index == target }) state.scrollToItem(target)
             snapshotFlow {
-                val result = measured ?: return@snapshotFlow 0
+                if (active < 0) return@snapshotFlow 0
+                val result = measured ?: return@snapshotFlow null
                 val limit = state.layoutInfo.viewportSize.height * .45f
                 if (result.size.height <= limit) return@snapshotFlow 0
                 val index = line.fill(clock.value,end).toInt().coerceIn(0,line.text.lastIndex.coerceAtLeast(0))
                 val row = result.getLineForOffset(index)
                 (result.getLineBottom(row)-limit).roundToInt().coerceAtLeast(0)
-            }.collectLatest { offset ->
-                if (offset > 0 || state.firstVisibleItemScrollOffset > 0) state.animateScrollToItem(active,offset)
+            }.filterNotNull().collectLatest { offset ->
+                val visible = state.layoutInfo.visibleItemsInfo.firstOrNull { it.index == target }
+                // Avoid traversing all intervening rows on a seek. For adjacent lines use
+                // the actual measured distance, including wrapped lines and padding.
+                if (visible == null) state.scrollToItem(target, offset)
+                else {
+                    val distance = visible.offset + offset
+                    if (distance != 0) state.animateScrollBy(distance.toFloat(),
+                        tween(lyrics.transitionMs(target), easing = lineEasing))
+                }
             }
         }
     }
@@ -171,10 +190,12 @@ class LyricState(model: MusicModel) {
         val top = if (lyrics.timed) maxHeight*.26f else 0.dp
         LazyColumn(state = state, modifier = Modifier.fillMaxSize()
             .graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }
-            .drawWithContent {
-                drawContent()
-                drawRect(Brush.verticalGradient(0f to Color.Transparent, .12f to White, .85f to White, 1f to Color.Transparent),
-                    blendMode = BlendMode.DstIn)
+            .drawWithCache {
+                val fade = Brush.verticalGradient(0f to Color.Transparent, .12f to White, .85f to White, 1f to Color.Transparent)
+                onDrawWithContent {
+                    drawContent()
+                    drawRect(fade, blendMode = BlendMode.DstIn)
+                }
             }, contentPadding = PaddingValues(top = top.coerceAtLeast(24.dp), bottom = maxHeight*.58f)) {
             itemsIndexed(lyrics.rows) { index, line ->
                 val selected = lyrics.timed && index == active
@@ -202,10 +223,15 @@ class LyricState(model: MusicModel) {
 // Ordinary LRC highlights one whole line. Only enhanced LRC has a word mask.
 @Composable private fun SungLine(line: LyricLine, clock: State<Long>, end: Long, font: TextUnit,
                                  active: Boolean, opacity: Float, align: TextAlign, single: Boolean = false,
-                                 past: Boolean = false, measured: (TextLayoutResult) -> Unit = {}) {
-    val scale = animateFloatAsState(if (active) 1f else if (single) .845f else .94f,
+                                 past: Boolean = false, previewSlot: (() -> Float)? = null,
+                                 measured: (TextLayoutResult) -> Unit = {}) {
+    val scale = if (single) null else animateFloatAsState(if (active) 1f else .94f,
         tween(240),label = "歌词缩放")
-    val alpha = animateFloatAsState(opacity,tween(255),label = "歌词渐变")
+    val alpha = if (single) null else animateFloatAsState(opacity,tween(255),label = "歌词渐变")
+    // The active preview row sits at slot 1. Read the shared animated position only
+    // in the drawing layers so changing emphasis never requests another text layout.
+    fun emphasis(slot: Float) = (1f - abs(slot - 1f)).coerceIn(0f,1f)
+    fun lineScale(slot: Float?) = scale?.value ?: (.845f + .155f * (slot?.let { emphasis(it) } ?: 0f))
     val origin = when (align) {
         TextAlign.Center -> .5f
         TextAlign.Right -> 1f
@@ -213,7 +239,7 @@ class LyricState(model: MusicModel) {
     }
     val text = remember(line,single) { if (single) line.text.replace('\n',' ') else line.text }
     var layout by remember(line) { mutableStateOf<TextLayoutResult?>(null) }
-    LaunchedEffect(active,layout) { if (active) layout?.let(measured) }
+    if (!single && active) LaunchedEffect(layout) { layout?.let(measured) }
     // Lay out the entire line once. Move the viewport with the actual glyph
     // bounds, so proportional fonts and timed syllables stay in sync.
     var previewWidth by remember { mutableIntStateOf(Int.MAX_VALUE) }
@@ -245,7 +271,7 @@ class LyricState(model: MusicModel) {
             drawContent()
             val width = layout?.size?.width ?: 0
             if (width > previewWidth) {
-                val remaining = width * scale.value - size.width
+                val remaining = width * lineScale(previewSlot?.invoke()) - size.width
                 if (scroll.value > 0f && remaining > .5f) drawRect(left,blendMode = BlendMode.DstIn)
                 if (!past && remaining > scroll.value+.5f) drawRect(right,blendMode = BlendMode.DstIn)
             }
@@ -266,9 +292,13 @@ class LyricState(model: MusicModel) {
         onTextLayout = { layout = it },
         modifier = Modifier.fillMaxWidth().then(viewport).graphicsLayer {
             transformOrigin = TransformOrigin(if (single && !active && (layout?.size?.width ?: 0) > previewWidth) { if (past) 1f else 0f } else origin,.5f)
-            scaleX = scale.value
-            scaleY = scale.value
-            this.alpha = alpha.value
+            val slot = previewSlot?.invoke()
+            scaleX = lineScale(slot)
+            scaleY = scaleX
+            this.alpha = if (slot == null) alpha?.value ?: opacity else {
+                val dim = if (slot < 1f) .29f else .64f - .085f * slot
+                dim + (1f - dim) * emphasis(slot)
+            }
         }.drawWithContent {
             drawContent()
             val result = layout ?: return@drawWithContent

@@ -37,7 +37,7 @@ internal fun upcoming(player: Player, count: Int): List<PendingAudio> {
         val item = player.getMediaItemAt(index)
         val uri = item.localConfiguration?.uri ?: return@repeat
         val session = item.mediaMetadata.extras?.getString("session") ?: return@repeat
-        if (uri.scheme != "content") result.add(PendingAudio(session,uri))
+        if (uri.isNetworkAudio) result.add(PendingAudio(session,uri))
     }
     return result
 }
@@ -216,6 +216,7 @@ internal class QueueCache(private val app: TideApp, private val client: OkHttpCl
     internal suspend fun buffer(owner: String, uri: Uri, session: String = uri.toString(),
                                 capacity: Long = state.value.limitMb * MB,
                                 epoch: Long = generation): Long = withContext(Dispatchers.IO) {
+        if (!uri.isNetworkAudio) return@withContext 0L
         lock.withLock {
             var loaded = 0L
             val config = options.value

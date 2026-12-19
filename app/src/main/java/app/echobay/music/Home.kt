@@ -7,6 +7,7 @@ import androidx.compose.foundation.lazy.*
 import androidx.compose.foundation.pager.*
 import androidx.compose.foundation.shape.*
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.AltRoute
 import androidx.compose.material.icons.rounded.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -122,6 +123,11 @@ import kotlin.math.abs
 @Composable fun Services(model: MusicModel, close: () -> Unit, preferences: () -> Unit = {}) {
     var removing by remember { mutableStateOf<Account?>(null) }
     var editing by remember { mutableStateOf<Account?>(null) }
+    var lineKey by remember { mutableStateOf<String?>(null) }
+    model.profiles.saved.firstOrNull { it.keyId == lineKey }?.let { account ->
+        LineSettings(model,account) { lineKey = null }
+        return
+    }
     LaunchedEffect(model.profiles.saved) { model.refreshCounts() }
     Row(Modifier.fillMaxWidth().padding(start = 22.dp, end = 12.dp), verticalAlignment = Alignment.CenterVertically) {
         Line("我的唱片", 22, bold = true, modifier = Modifier.weight(1f))
@@ -158,6 +164,16 @@ import kotlin.math.abs
                 }
                 Glyph(Icons.Rounded.Edit, "编辑服务备注", Soft, 19) { editing = account }
                 Glyph(Icons.Rounded.RemoveCircleOutline, "移除服务", Soft, 20) { removing = account }
+            }
+            Row(Modifier.fillMaxWidth().padding(end = 10.dp, top = 5.dp)
+                .glass(Round,White.copy(.035f),.06f).clickable { lineKey = account.keyId }
+                .padding(horizontal = 12.dp,vertical = 11.dp), verticalAlignment = Alignment.CenterVertically) {
+                Icon(Icons.AutoMirrored.Rounded.AltRoute,"管理线路",Modifier.size(18.dp),tint = Accent)
+                Spacer(Modifier.width(8.dp))
+                Line(if (account.lines.automatic) "线路 · 自动选择" else "线路",13,White,true,Modifier.weight(1f))
+                Line(account.allLines.first { it.url == account.endpoint }.label,13,Soft,
+                    modifier = Modifier.widthIn(max = 140.dp))
+                Icon(Icons.Rounded.ChevronRight,null,Modifier.size(18.dp),tint = Soft)
             }
             val stats = model.resources[account.keyId]
             val error = model.countErrors[account.keyId]

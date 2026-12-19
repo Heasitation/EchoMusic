@@ -12,6 +12,10 @@ data class Profiles(val saved: List<Account> = emptyList(), private val aliases:
     fun activate(account: Account) = copy(saved = listOf(account) + saved.filterNot { it.keyId == account.keyId })
     fun without(account: Account) = Profiles(saved.filterNot { it.keyId == account.keyId }, aliases - account.keyId)
 
+    fun replaceLines(account: Account, lines: ServerLines) = copy(
+        saved = saved.map { if (it.keyId == account.keyId) it.copy(lines = lines) else it }
+    )
+
     fun alias(account: Account) = aliases[account.keyId].orEmpty()
     fun rename(account: Account, value: String): Profiles {
         if (saved.none { it.keyId == account.keyId }) return this
@@ -36,7 +40,7 @@ data class Profiles(val saved: List<Account> = emptyList(), private val aliases:
         val rows = JSONArray()
         saved.forEach { a ->
             rows.put(JSONObject().put("base", a.base).put("name", a.name).put("id", a.user).put("token", a.token)
-                .put("alias", aliases[a.keyId]))
+                .put("alias", aliases[a.keyId]).put("lines", a.lines.json()))
         }
         return JSONObject().put("profiles", rows).toString()
     }
@@ -48,7 +52,8 @@ data class Profiles(val saved: List<Account> = emptyList(), private val aliases:
             val aliases = mutableMapOf<String,String>()
             val saved = List(rows.length()) { i ->
                 val row = rows.getJSONObject(i)
-                val account = Account(row.getString("base"), row.getString("name"), row.getString("id"), row.getString("token"), device)
+                val account = Account(row.getString("base"), row.getString("name"), row.getString("id"), row.getString("token"), device,
+                    ServerLines.decode(row.optJSONObject("lines"), row.getString("base")))
                 val alias = row.optString("alias").trim()
                 if (alias.isNotEmpty()) aliases[account.keyId] = alias
                 account

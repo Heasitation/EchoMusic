@@ -10,6 +10,11 @@ import androidx.compose.foundation.*
 import androidx.compose.foundation.gestures.*
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.*
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
+import androidx.compose.ui.input.nestedscroll.*
+import androidx.compose.ui.input.pointer.PointerEventPass
+import kotlinx.coroutines.launch
 import androidx.compose.foundation.shape.*
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.*
@@ -80,10 +85,17 @@ import kotlin.math.*
     val state = remember(song.id) { LyricState(model) }
     val embedded by model.embedded.collectAsState()
     LaunchedEffect(song.id, embedded, model.onlineLyrics) { model.prepareSong(song) }
-    LaunchedEffect(song.id) {
+    LaunchedEffect(song.id, model.player, model.audible) {
+        val player = model.player ?: return@LaunchedEffect
         while (true) {
-            state.position.longValue = model.player?.currentPosition ?: 0L
-            if (model.player?.isPlaying == true) { delay(8L); withFrameNanos { } } else delay(180L)
+            val position = player.currentPosition
+            val advanced = position != state.position.longValue
+            state.position.longValue = position
+            when {
+                !player.isPlaying -> delay(180L)
+                !advanced -> delay(16L)
+                else -> withFrameNanos { }
+            }
         }
     }
     var words by remember { mutableStateOf(false) }
@@ -175,6 +187,7 @@ import kotlin.math.*
         }
     }
     if (sheet.isNotEmpty()) {
+        val queueState = rememberLazyListState(initialFirstVisibleItemIndex = model.trackIndex.coerceAtLeast(0))
         val close = { sheet = "" }
         if (sheet == "userLists") {
             UserListSheet(model,listOf(song),close)
@@ -182,7 +195,7 @@ import kotlin.math.*
         }
         ModalBottomSheet(close, containerColor = Panel, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)) {
             when (sheet) {
-                "queue" -> Queue(model, canChooseQuality, { sheet = "path" }) { sheet = "quality" }
+                "queue" -> Queue(model, queueState, canChooseQuality, { sheet = "path" }) { sheet = "quality" }
                 "path" -> {
                     val info = outputSnapshot(model)
                     val original = model.current?.let { model.info.rows(it,null)["原曲音频"] }
@@ -229,23 +242,33 @@ import kotlin.math.*
     }
 }
 
-private data class Timeline(val position: Long, val duration: Long, val buffered: Long) {
+private data class Timeline(val position: Long, val duration: Long, val buffered: Long = 0, val waiting: Boolean = false) {
     fun fraction(ms: Long) = if (duration > 0) (ms.toFloat() / duration).coerceIn(0f, 1f) else 0f
+}
+
+private fun Player?.readTimeline(song: Entry): Timeline {
+    val fallback = song.duration.coerceAtLeast(0)
+    val item = this?.currentMediaItem?.takeIf { it.mediaId == song.id } ?: return Timeline(0, fallback)
+    val position = currentPosition.coerceAtLeast(0)
+    val length = duration.takeIf { it > 0 }
+    // Local decoder read-ahead is unrelated to network progress.
+    val waiting = playbackState == Player.STATE_BUFFERING
+    if (!item.isNetworkAudio || (!waiting && playbackState != Player.STATE_READY))
+        return Timeline(position, length ?: fallback)
+    val end = if (length != null) bufferedPosition.takeIf { it > position && it <= length } else null
+    return Timeline(position, length ?: fallback, end ?: 0, waiting && playWhenReady)
 }
 
 @Composable private fun rememberTimeline(model: MusicModel, song: Entry): MutableState<Timeline> {
     val player = model.player
-    val waiting = model.loading
-    // Media3 reports the buffered endpoint in the current item, not bytes cached for the queue.
-    fun read() = Timeline(player?.currentPosition?.coerceAtLeast(0) ?: 0,
-        player?.duration?.takeIf { it > 0 } ?: song.duration.coerceAtLeast(0),
-        player?.bufferedPosition ?: 0)
-    val timeline = remember(player, song.id, song.duration, model.trackIndex, model.quality) { mutableStateOf(read()) }
-    LaunchedEffect(timeline, waiting, model.playing) {
+    val timeline = remember(player, song.id, song.duration, model.trackIndex, model.quality, model.api) {
+        mutableStateOf(player.readTimeline(song))
+    }
+    LaunchedEffect(timeline, model.audible, model.playing) {
         if (player == null) return@LaunchedEffect
         while (true) {
-            timeline.value = read()
-            delay(if (waiting) 150L else 350L)
+            timeline.value = player.readTimeline(song)
+            delay(if (timeline.value.waiting) 150L else 350L)
         }
     }
     return timeline
@@ -253,10 +276,9 @@ private data class Timeline(val position: Long, val duration: Long, val buffered
 
 @Composable private fun MiniProgress(model: MusicModel, song: Entry, modifier: Modifier) {
     val time by rememberTimeline(model, song)
-    val waiting = model.loading
-    val sweep = bufferSweep(waiting)
+    val waiting = time.waiting
     Canvas(modifier.semantics { if (waiting) stateDescription = "缓冲中" }) {
-        drawTrack(size.height, time.fraction(time.position), time.fraction(time.buffered), sweep?.value)
+        drawTrack(size.height, time.fraction(time.position), time.fraction(time.buffered))
     }
 }
 
@@ -270,11 +292,12 @@ private data class Timeline(val position: Long, val duration: Long, val buffered
         Track("播放进度", value, Modifier.fillMaxWidth(), { if (duration > 0) pending = it }, {
             if (duration > 0) {
                 val position = (it * duration).toLong()
-                model.player?.seekTo(position)
-                time = time.copy(position = position, buffered = model.player?.bufferedPosition ?: 0)
+                val player = model.player
+                if (player?.currentMediaItem?.mediaId == song.id) player.seekTo(position)
+                time = player.readTimeline(song)
             }
             pending = null
-        }, buffered = time.fraction(time.buffered), waiting = model.loading)
+        }, buffered = time.fraction(time.buffered), waiting = time.waiting)
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
             Line(durationString(shown), 12, White.copy(.65f))
             Line(if (duration > 0) "−" + durationString(duration - shown) else "−:−−", 12, White.copy(.65f))
@@ -299,28 +322,12 @@ private data class Timeline(val position: Long, val duration: Long, val buffered
     }
 }
 
-// Only animate while stalled. The sweep has no hard edge that could be mistaken for loaded data.
-@Composable private fun bufferSweep(waiting: Boolean): State<Float>? {
-    if (!waiting) return null
-    return rememberInfiniteTransition(label = "缓冲").animateFloat(-.18f, 1.18f,
-        infiniteRepeatable(tween(1450, easing = LinearEasing)), label = "缓冲提示")
-}
-
-private fun DrawScope.drawTrack(h: Float, played: Float, buffered: Float, sweep: Float?, held: Boolean = false) {
+private fun DrawScope.drawTrack(h: Float, played: Float, buffered: Float, held: Boolean = false) {
     val origin = Offset(0f, center.y - h / 2)
     val radius = CornerRadius(h / 2)
     drawRoundRect(White.copy(.22f), origin, Size(size.width, h), radius)
     if (buffered > played) drawRoundRect(White.copy(.30f), origin, Size(size.width * buffered, h), radius)
     if (played > 0f) drawRoundRect(White.copy(if (held) 1f else .78f), origin, Size(size.width * played, h), radius)
-    if (sweep != null && played < 1f) {
-        val left = size.width * played
-        val remaining = size.width - left
-        val x = left + remaining * sweep
-        val width = (remaining * .18f).coerceAtLeast(1f)
-        val light = Brush.horizontalGradient(listOf(White.copy(0f), White.copy(.55f), White.copy(0f)),
-            startX = x - width, endX = x + width)
-        drawRoundRect(light, Offset(left, origin.y), Size(remaining, h), radius)
-    }
 }
 
 @Composable private fun Track(label: String, value: Float, modifier: Modifier,
@@ -330,7 +337,6 @@ private fun DrawScope.drawTrack(h: Float, played: Float, buffered: Float, sweep:
     val height by animateDpAsState(if (held) 10.dp else 6.dp, label = "拖动")
     val latestMove by rememberUpdatedState(move)
     val latestCommit by rememberUpdatedState(commit)
-    val sweep = bufferSweep(waiting && !held)
     Canvas(modifier.height(38.dp).semantics {
         contentDescription = label
         progressBarRangeInfo = ProgressBarRangeInfo(value, 0f..1f)
@@ -350,7 +356,7 @@ private fun DrawScope.drawTrack(h: Float, played: Float, buffered: Float, sweep:
             latestMove(pos)
         }
     }) {
-        drawTrack(height.toPx(), value, buffered, sweep?.value, held)
+        drawTrack(height.toPx(), value, buffered, held)
     }
 }
 
@@ -373,65 +379,84 @@ private fun DrawScope.drawTrack(h: Float, played: Float, buffered: Float, sweep:
     }
 }
 
-@Composable private fun Queue(model: MusicModel, canChooseQuality: Boolean, path: () -> Unit, quality: () -> Unit) {
-    val list = rememberLazyListState(initialFirstVisibleItemIndex = model.trackIndex.coerceAtLeast(0))
-    Row(Modifier.fillMaxWidth().padding(horizontal = 18.dp), verticalAlignment = Alignment.CenterVertically) {
-        Line("播放队列 · ${model.queue.size}", 20, bold = true, modifier = Modifier.weight(1f))
-        if (canChooseQuality) Glyph(Icons.Rounded.GraphicEq, "播放音质", White) { quality() }
-    }
-    Row(Modifier.fillMaxWidth().padding(start = 18.dp,end = 18.dp,bottom = 8.dp),horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-        ModeControl(model.shuffled, if (model.shuffled) "随机播放" else "顺序播放",
-            if (model.shuffled) Icons.Rounded.Shuffle else Icons.AutoMirrored.Rounded.PlaylistPlay) {
-            model.player?.shuffleModeEnabled = !model.shuffled
-        }
-        val mode = when (model.repeat) {
-            Player.REPEAT_MODE_ONE -> "单曲循环" to Icons.Rounded.RepeatOne
-            Player.REPEAT_MODE_ALL -> "列表循环" to Icons.Rounded.Repeat
-            else -> "关闭循环" to Icons.AutoMirrored.Rounded.ArrowForward
-        }
-        ModeControl(model.repeat != Player.REPEAT_MODE_OFF, mode.first, mode.second) {
-            model.player?.repeatMode = when (model.repeat) {
-                Player.REPEAT_MODE_OFF -> Player.REPEAT_MODE_ALL
-                Player.REPEAT_MODE_ALL -> Player.REPEAT_MODE_ONE
-                else -> Player.REPEAT_MODE_OFF
-            }
-        }
-    }
-    QueueOutput(outputSnapshot(model), path)
+// Once a drag starts partway down the queue, even an overshooting fling belongs
+// to the list. A new downward drag at the top can dismiss the sheet normally.
+private class QueueGesture : NestedScrollConnection {
+    var startedInside = false
+    override fun onPostScroll(consumed: Offset, available: Offset, source: NestedScrollSource) =
+        if (startedInside && available.y > 0f) Offset(0f, available.y) else Offset.Zero
+    override suspend fun onPostFling(consumed: Velocity, available: Velocity) =
+        if (startedInside && available.y > 0f) Velocity(0f, available.y) else Velocity.Zero
+}
+
+@Composable private fun Queue(model: MusicModel, list: LazyListState, canChooseQuality: Boolean,
+                              path: () -> Unit, quality: () -> Unit) {
+    val gesture = remember(list) { QueueGesture() }
+    val scope = rememberCoroutineScope()
     val cache by model.buffer.state.collectAsState()
-    LazyColumn(Modifier.fillMaxWidth().fillMaxHeight(.68f), state = list) {
-        itemsIndexed(model.queue) { index, song ->
-            SongRow(song, index == model.trackIndex, { model.choose(index) },
-                model.api?.takeIf { it.sources.isNotEmpty() }?.label(song.id),moving = model.audible) {
-                val session = model.player?.let { if (index < it.mediaItemCount)
-                    it.getMediaItemAt(index).mediaMetadata.extras?.getString("session") else null }
-                if (session != null && index != model.trackIndex) {
-                    if (session == cache.loading) LinearProgressIndicator(Modifier.padding(start = 6.dp)
-                        .size(28.dp, 3.dp).semantics { contentDescription = "正在预缓存" },
-                        color = Accent, trackColor = White.copy(.18f))
-                    else if (session in cache.ready) Icon(Icons.Rounded.OfflineBolt, "已预缓存",
-                        Modifier.padding(start = 6.dp).size(17.dp), tint = Accent)
+    Column(Modifier.fillMaxWidth().fillMaxHeight(.9f)) {
+        Row(Modifier.fillMaxWidth().padding(horizontal = 18.dp), verticalAlignment = Alignment.CenterVertically) {
+            Line("播放队列 · ${model.queue.size}", 20, bold = true, modifier = Modifier.weight(1f))
+            if (model.trackIndex in model.queue.indices) Glyph(Icons.Rounded.MyLocation,"定位当前歌曲",Accent,21) {
+                scope.launch { list.animateScrollToItem(model.trackIndex) }
+            }
+            if (canChooseQuality) Glyph(Icons.Rounded.GraphicEq, "播放音质", White) { quality() }
+        }
+        val active = QueueMode.current(model.shuffled, model.repeat)
+        Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 5.dp)
+            .glass(RoundedCornerShape(18.dp), White.copy(.045f)).padding(3.dp).selectableGroup()) {
+            for (mode in QueueMode.entries) {
+                val selected = mode == active
+                val tint by animateColorAsState(if (selected) Accent else Soft,tween(180),label = "模式颜色")
+                val icon = when (mode) {
+                    QueueMode.ORDER -> Icons.AutoMirrored.Rounded.PlaylistPlay
+                    QueueMode.LOOP -> Icons.Rounded.Repeat
+                    QueueMode.ONE -> Icons.Rounded.RepeatOne
+                    QueueMode.RANDOM -> Icons.Rounded.Shuffle
                 }
-                if (index != model.trackIndex) Glyph(Icons.Rounded.RemoveCircleOutline, "移出队列", Soft, 20) {
-                    model.player?.removeMediaItem(index)
-                } else Spacer(Modifier.width(48.dp))
+                Column(Modifier.weight(1f).clip(RoundedCornerShape(15.dp))
+                    .background(if (selected) Accent.copy(.15f) else Color.Transparent)
+                    .selectable(selected,role = Role.RadioButton) { model.player?.useMode(mode) }
+                    .padding(vertical = 7.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                    Icon(icon,null,Modifier.size(22.dp),tint = tint)
+                    Line(mode.title,12,tint,selected)
+                }
+            }
+        }
+        BoxWithConstraints(Modifier.weight(1f).fillMaxWidth()) {
+            Column(Modifier.fillMaxSize()) {
+                if (this@BoxWithConstraints.maxHeight > 290.dp) QueueOutput(outputSnapshot(model),path)
+                else SheetAction("输出参数", Icons.Rounded.GraphicEq, path)
+                LazyColumn(Modifier.fillMaxWidth().weight(1f).nestedScroll(gesture)
+                    .pointerInput(list) {
+                        awaitEachGesture {
+                            awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+                            gesture.startedInside = list.canScrollBackward
+                        }
+                    }, state = list) {
+                    itemsIndexed(model.queue) { index, song ->
+                        SongRow(song, index == model.trackIndex, { model.choose(index) },
+                            model.api?.takeIf { it.sources.isNotEmpty() }?.label(song.id),moving = model.audible) {
+                            val session = model.player?.let { if (index < it.mediaItemCount)
+                                it.getMediaItemAt(index).takeIf { item -> item.mediaId == song.id && item.isNetworkAudio }
+                                    ?.mediaMetadata?.extras?.getString("session") else null }
+                            if (session != null && index != model.trackIndex) {
+                                if (session == cache.loading) LinearProgressIndicator(Modifier.padding(start = 6.dp)
+                                    .size(28.dp, 3.dp).semantics { contentDescription = "正在预缓存" },
+                                    color = Accent, trackColor = White.copy(.18f))
+                                else if (session in cache.ready) Icon(Icons.Rounded.OfflineBolt, "已预缓存",
+                                    Modifier.padding(start = 6.dp).size(17.dp), tint = Accent)
+                            }
+                            if (index != model.trackIndex) Glyph(Icons.Rounded.RemoveCircleOutline, "移出队列", Soft, 20) {
+                                model.player?.removeMediaItem(index)
+                            } else Spacer(Modifier.width(48.dp))
+                        }
+                    }
+                }
             }
         }
     }
 }
-
-@Composable private fun RowScope.ModeControl(active: Boolean, title: String, icon: androidx.compose.ui.graphics.vector.ImageVector,
-                                            click: () -> Unit) {
-    val surface by animateColorAsState(if (active) Accent.copy(.23f) else White.copy(.045f),tween(200),label = "模式背景")
-    val tint by animateColorAsState(if (active) Accent else Soft,tween(200),label = "模式图标")
-    Row(Modifier.weight(1f).height(44.dp).glass(RoundedCornerShape(15.dp),surface)
-        .semantics { selected = active }.clickable(onClick = click),verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.Center) {
-        Crossfade(icon,animationSpec = tween(170),label = "模式切换") { Icon(it,null,Modifier.size(21.dp),tint = tint) }
-        Line(title,14,tint,true,Modifier.padding(start = 7.dp))
-    }
-}
-
 
 @Composable private fun outputSnapshot(model: MusicModel): OutputInfo {
     val monitor = (LocalContext.current.applicationContext as TideApp).output

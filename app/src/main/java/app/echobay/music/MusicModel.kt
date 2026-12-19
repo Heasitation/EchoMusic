@@ -12,6 +12,7 @@ import androidx.media3.session.SessionToken
 import coil.imageLoader
 import kotlinx.coroutines.*
 import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.sync.withPermit
 import org.json.JSONException
 import java.net.UnknownHostException
@@ -68,7 +69,10 @@ class MusicModel(application: Application) : AndroidViewModel(application), Play
                 } catch (e: CancellationException) { throw e }
                 catch (e: Exception) {
                     if (account in profiles.saved || server.local != null) { resources.remove(key); countErrors[key] = e.userMessage() }
-                } finally { counting.remove(key) }
+                } finally {
+                    counting.remove(key)
+                    if (profiles.saved.any { it.keyId == key && it != account }) refreshCounts()
+                }
             }
         }
     }
@@ -391,7 +395,6 @@ class MusicModel(application: Application) : AndroidViewModel(application), Play
         return source.local == null
     }
 
-    var loading by mutableStateOf(false)
     var shuffled by mutableStateOf(false)
     var repeat by mutableIntStateOf(0)
     var trackIndex by mutableIntStateOf(0)
@@ -429,6 +432,61 @@ class MusicModel(application: Application) : AndroidViewModel(application), Play
     fun select(account: Account) {
         if (signingIn || account == api?.account) return
         if (updateProfiles(profiles.activate(account))) toast("已切换到 ${profiles.label(account)}")
+    }
+
+    internal val lineTester = LineTester()
+    private val testingLines = mutableSetOf<String>()
+    internal fun saveLines(account: Account, lines: ServerLines): Boolean {
+        if (account !in profiles.saved) return false
+        val next = profiles.replaceLines(account,lines)
+        if (next == profiles) return true
+        val server = api
+        val provider = server?.leaves?.firstOrNull { it.account.keyId == account.keyId }
+        val changed = account.endpoint != (lines.selected ?: account.base)
+        try {
+            app.store(next,server)
+        } catch (_: Exception) {
+            toast("线路保存失败，请解锁后重试")
+            return false
+        }
+        provider?.applyLines(lines)
+        profiles = next
+        if (changed) {
+            countedAt.remove(account.keyId)
+            countErrors.remove(account.keyId)
+            refreshCounts()
+            if (provider != null) {
+                app.buffer.clear(null)
+                revision++
+                val p = player
+                val song = current
+                if (p != null && song != null && server.origin(song.id) === provider &&
+                    p.playbackState != Player.STATE_ENDED) {
+                    // Keep the same queue, position, shuffle order and playWhenReady.
+                    p.stop()
+                    p.prepare()
+                }
+            }
+        }
+        return true
+    }
+
+    private suspend fun chooseAutomaticLine(provider: Emby, failedSession: String? = null): Boolean {
+        val account = provider.account
+        if (!account.lines.automatic || account.lines.extra.isEmpty() || !testingLines.add(account.keyId)) return false
+        try {
+            val result = lineTester.check(account)
+            // A healthy information endpoint does not guarantee that the audio stream works.
+            if (failedSession != null) {
+                val p = player ?: return false
+                if (p.playerError == null || p.currentMediaItem?.mediaMetadata?.extras?.getString("session") != failedSession)
+                    return false
+            } else if (player?.isPlaying == true) return false
+            val best = result.best(account.endpoint, excludeCurrent = failedSession != null) ?: return false
+            if (best == account.endpoint || account !in profiles.saved || api?.leaves?.contains(provider) != true) return false
+            val next = account.lines.copy(serverId = result.serverId,selected = best.takeUnless { it == account.base })
+            return saveLines(account, next)
+        } finally { testingLines.remove(account.keyId) }
     }
 
     fun renameService(account: Account, alias: String): Boolean {
@@ -565,7 +623,11 @@ class MusicModel(application: Application) : AndroidViewModel(application), Play
                     awaitCancellation()
                 } catch (_: SecurityException) { changes.trySend(Unit) }
                 finally { app.contentResolver.unregisterContentObserver(observer) }
-            } else watch(provider,changes)
+            } else {
+                if (player?.isPlaying != true) chooseAutomaticLine(provider)
+                snapshotFlow { profiles.saved.firstOrNull { it.keyId == provider.account.keyId }?.endpoint }
+                    .collectLatest { watch(provider, changes) }
+            }
         }
     }
 
@@ -612,7 +674,8 @@ class MusicModel(application: Application) : AndroidViewModel(application), Play
                     items.map { ensureActive(); server.media(it,bitrate) }
                 }
             if (server !== api || player !== p) return@launch
-            p.shuffleModeEnabled = shuffle
+            if (shuffle) p.useMode(QueueMode.RANDOM)
+            else if (p.shuffleModeEnabled) p.useMode(QueueMode.ORDER)
             p.setMediaItems(media, index, 0)
             p.prepare()
             p.play()
@@ -623,7 +686,7 @@ class MusicModel(application: Application) : AndroidViewModel(application), Play
         if (song.type != "Audio") return
         val p = player ?: return
         if (current == null) { play(listOf(song), 0); return }
-        if (p.shuffleModeEnabled) p.shuffleModeEnabled = false
+        if (p.shuffleModeEnabled || p.repeatMode == Player.REPEAT_MODE_ONE) p.useMode(QueueMode.ORDER)
         p.addMediaItem(p.currentMediaItemIndex + 1, api?.media(song, quality) ?: return)
         toast("已设为下一首")
     }
@@ -695,7 +758,6 @@ class MusicModel(application: Application) : AndroidViewModel(application), Play
         trackIndex = p.currentMediaItemIndex
         audible = p.isPlaying
         playing = p.playWhenReady && p.playbackState != Player.STATE_ENDED && p.playerError == null
-        loading = p.playbackState == Player.STATE_BUFFERING
         shuffled = p.shuffleModeEnabled
         repeat = p.repeatMode
         if (p.playerError == null && p.playbackState == Player.STATE_READY) failure = null
@@ -710,8 +772,11 @@ class MusicModel(application: Application) : AndroidViewModel(application), Play
             previousRetry = key
             viewModelScope.launch {
                 delay(2000)
-                if (p.playerError != null && p.currentMediaItem?.mediaMetadata?.extras?.getString("session") == key)
-                    p.prepare()
+                if (p.playerError != null && p.currentMediaItem?.mediaMetadata?.extras?.getString("session") == key) {
+                    val provider = current?.let { api?.origin(it.id) }
+                    if (provider != null && chooseAutomaticLine(provider,key)) return@launch
+                    if (p.playerError != null && p.currentMediaItem?.mediaMetadata?.extras?.getString("session") == key) p.prepare()
+                }
             }
         } else {
             failure = if (supportsQuality()) "播放失败 · 可重试或切换音质" else "本地文件无法播放 · 点击重试"

@@ -183,6 +183,26 @@ class QueueCacheTest {
         }
     }
 
+    @Test fun onlyNetworkItemsCanBePrefetched() {
+        val server = Emby(Account("https://example.org","u","u","sample","d"))
+        val phone = localSource(app)
+        val item = Entry("42","name","artist","",null,200000,false,"","Audio",1)
+        val remote = server.media(item,0)
+        val local = phone.media(item,0)
+        val file = remote.buildUpon().setUri("file:///music/demo.flac").build()
+        val player = ExoPlayer.Builder(app).build()
+        try {
+            player.setMediaItems(listOf(local, local, file, remote))
+            assertEquals(listOf(remote.localConfiguration!!.uri), upcoming(player,3).map { it.uri })
+            assertFalse(file.isNetworkAudio)
+            fun withoutUri(media: androidx.media3.common.MediaItem) =
+                androidx.media3.common.MediaItem.Builder().setMediaMetadata(media.mediaMetadata).build()
+            assertFalse(withoutUri(local).isNetworkAudio)
+            assertTrue(withoutUri(remote).isNetworkAudio)
+            assertFalse(androidx.media3.common.MediaItem.EMPTY.isNetworkAudio)
+        } finally { player.release() }
+    }
+
     @Test fun followsPlayOrder() {
         val player = ExoPlayer.Builder(app).build()
         val api = Emby(Account("https://example.org","u","u","sample","d"))

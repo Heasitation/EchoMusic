@@ -122,7 +122,7 @@ class Artwork(private val app: TideApp) {
         return
     }
     val art = (LocalContext.current.applicationContext as TideApp).art
-    val base = account.base
+    val base = account.endpoint
     var icon by remember(base) { mutableStateOf(art.icon(base)) }
     LaunchedEffect(base) { icon = art.loadIcon(base) }
     val modifier = Modifier.size(32.dp).clip(CircleShape)
