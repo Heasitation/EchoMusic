@@ -17,7 +17,10 @@ class FeaturesTest {
         assertEquals(3200000000L,restored.signal.bytes)
         assertEquals("3.20 GB",SongInfo().rows(restored,null)["文件大小"])
         assertEquals("12.50 MB",SongInfo(org.json.JSONObject("""{"Size":12500000}""")).rows(row,null)["文件大小"])
-        assertFalse(SongInfo().rows(song("b","Test"),null).containsKey("文件大小"))
+        assertEquals("未知",SongInfo().rows(song("b","Test"),null)["文件大小"])
+        assertEquals("未知",SongInfo(org.json.JSONObject("""{"Path":"a.STRM","Size":84}""")).sizeLabel(row))
+        val versions = org.json.JSONObject("""{"Id":"b","MediaSources":[{"Size":100},{"Id":"b","Size":1234}]}""")
+        assertEquals("1.23 KB",SongInfo(versions).sizeLabel(row))
         assertEquals(0L,TrackSignal.unpack(org.json.JSONArray("""["FLAC",123]""")).bytes)
     }
 

@@ -278,6 +278,11 @@ class MusicModel(application: Application) : AndroidViewModel(application), Play
         fetchingLyrics = false
     }
 
+    fun infoFor(song: Entry): SongInfo {
+        val key = "${api?.account?.keyId}|${song.id}"
+        return if (readyKey == key) info else details.get(key) ?: SongInfo()
+    }
+
     fun lyricsFor(song: Entry): Lyrics? {
         val key = "${api?.account?.keyId}|${song.id}"
         return if (readyKey == key) lyric else lyricsCache.get(key)

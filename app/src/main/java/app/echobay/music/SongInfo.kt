@@ -25,8 +25,13 @@ class SongInfo(val item: JSONObject = JSONObject(), val artist: JSONObject? = nu
         ?.field("Id")?.takeIf { it.matches(Regex("[a-zA-Z0-9_-]+")) }
     fun photo(api: Emby) = artist?.takeIf { it.field("Id").isNotBlank() }?.let { api.parse(it) }
 
+    fun sizeLabel(song: Entry): String {
+        if (song.format.equals("strm",true) || item.strm() || item.audioSource()?.strm() == true) return "未知"
+        return fileSize(item.audioBytes().takeIf { it > 0 } ?: song.signal.bytes).ifBlank { "未知" }
+    }
+
     fun rows(song: Entry, lyrics: Lyrics?): Map<String,String> {
-        val source = item.optJSONArray("MediaSources")?.optJSONObject(0)
+        val source = item.audioSource()
         val streams = source?.optJSONArray("MediaStreams") ?: item.optJSONArray("MediaStreams")
         val audio = (0 until (streams?.length() ?: 0)).mapNotNull { streams?.optJSONObject(it) }
             .firstOrNull { it.field("Type") == "Audio" }
@@ -38,7 +43,7 @@ class SongInfo(val item: JSONObject = JSONObject(), val artist: JSONObject? = nu
         val rows = linkedMapOf("专辑" to song.album,"年份" to item.field("ProductionYear"),
             "曲序" to item.optInt("IndexNumber",song.number).takeIf { it > 0 }?.toString().orEmpty(),
             "时长" to song.duration.takeIf { it > 0 }?.let { durationString(it) }.orEmpty(),
-            "文件大小" to fileSize(item.audioBytes().takeIf { it > 0 } ?: song.signal.bytes),
+            "文件大小" to sizeLabel(song),
             "流派" to item.names("Genres").ifEmpty { song.genres }.joinToString(" / "),
             "原曲音频" to quality.filter(String::isNotBlank).joinToString(" · "),
             "听过" to (item.optJSONObject("UserData")?.optInt("PlayCount") ?: song.plays).takeIf { it > 0 }?.let { "$it 次" }.orEmpty())
@@ -66,8 +71,23 @@ class SongInfo(val item: JSONObject = JSONObject(), val artist: JSONObject? = nu
     }
 }
 
+@Composable internal fun SongSize(model: MusicModel, song: Entry) {
+    val server = model.api
+    val known = model.infoFor(song).sizeLabel(song)
+    val playing = model.current?.id == song.id
+    var fetched by remember(server,song.id) { mutableStateOf<String?>(null) }
+    LaunchedEffect(server,song.id,playing,known) {
+        if (server != null && !playing && known == "未知" && model.supportsQuality(song)) {
+            val item = server.origin(song.id).metadata(server.raw(song.id)) ?: return@LaunchedEffect
+            fetched = SongInfo(item).sizeLabel(song)
+        }
+    }
+    val label = if (known == "未知") fetched ?: known else known
+    Line("文件大小　$label",14,Soft,modifier = Modifier.padding(horizontal = 24.dp,vertical = 4.dp))
+}
+
 @Composable fun SongDetails(model: MusicModel, song: Entry) {
-    val info = model.info
+    val info = model.infoFor(song)
     val lyrics = model.lyricsFor(song)
     Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal = 24.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp)) {

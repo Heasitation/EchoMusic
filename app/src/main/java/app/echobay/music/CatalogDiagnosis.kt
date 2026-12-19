@@ -13,7 +13,7 @@ import org.json.JSONObject
 
 // Reduce each response to counts on-device. No server text, IDs, paths or URLs in the report.
 private fun JSONArray?.objects() = (0 until (this?.length() ?: 0)).mapNotNull { this?.optJSONObject(it) }
-private fun JSONObject.strm() = optString("Container").equals("strm",true) ||
+internal fun JSONObject.strm() = optString("Container").equals("strm",true) ||
     optString("Path").substringBefore('?').substringBefore('#').endsWith(".strm",true)
 
 internal fun catalogSample(items: JSONArray): String {

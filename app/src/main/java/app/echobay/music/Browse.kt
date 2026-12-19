@@ -424,6 +424,7 @@ private enum class SettingsPage { SERVICES, PREFERENCES }
     selected?.let { song ->
         ModalBottomSheet({ selected = null }, containerColor = Panel) {
             SongRow(song, false, { selected = null }) {}
+            SongSize(model,song)
             val liked = model.favorite(song)
             SheetAction(if (liked) "取消收藏" else "收藏", if (liked) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder) {
                 model.toggleFavorite(song); selected = null

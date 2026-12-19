@@ -688,9 +688,10 @@ class ScreenTest {
         var clicked = false
         compose.setContent { MaterialTheme(colorScheme = theme) {
             Surface(modifier = Modifier.fillMaxSize(),color = Panel) {
-                Column(Modifier.padding(top = 50.dp)) { QueueOutput(info) { clicked = true } }
+                Column(Modifier.padding(top = 50.dp)) { QueueOutput(info,"32.50 MB") { clicked = true } }
             }
         } }
+        compose.onNodeWithText("原文件大小　32.50 MB").assertIsDisplayed()
         compose.onNodeWithText("输出　　PCM 16 bit · 48 kHz · 立体声").assertIsDisplayed()
         compose.onNodeWithText("蓝牙").assertIsDisplayed()
         compose.onNodeWithText("重采样　有 · 96 kHz → 48 kHz").assertIsDisplayed()
@@ -995,10 +996,11 @@ class ScreenTest {
             engine = "AudioTrack", fallback = "Direct PCM · 设备未授予独占输出")
         compose.setContent { MaterialTheme(colorScheme = paletteFor(1).scheme) {
             Surface(Modifier.fillMaxSize(),color = Panel) {
-                Column(Modifier.padding(top = 42.dp)) { AudioPath(info,"FLAC · 24 bit · 96 kHz · 2180 kbps") {} }
+                Column(Modifier.padding(top = 42.dp)) { AudioPath(info,"FLAC · 24 bit · 96 kHz · 2180 kbps","56.25 MB") {} }
             }
         } }
         compose.onNodeWithText("重采样　有 · 96 kHz → 48 kHz").assertIsDisplayed()
+        compose.onNodeWithText("原文件大小　56.25 MB").assertIsDisplayed()
         compose.onNodeWithText("PCM 数据率　1536 kbps").assertIsDisplayed()
         compose.onNodeWithText("生效引擎　AudioTrack").assertIsDisplayed()
         compose.onNodeWithText("已回退　Direct PCM · 设备未授予独占输出").assertIsDisplayed()
