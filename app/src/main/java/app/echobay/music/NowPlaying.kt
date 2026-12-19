@@ -214,9 +214,10 @@ import kotlin.math.*
                         }
                     }
                 }
-                else -> {
+                else -> Column(Modifier.verticalScroll(rememberScrollState())) {
                     SongRow(song, false, close) {}
                     if (song.album.isNotEmpty()) Line(song.album, 14, Soft, modifier = Modifier.padding(horizontal = 24.dp))
+                    model.api?.let { DownloadAction(model,it,song) }
                     SheetAction("歌曲与歌手信息", Icons.Rounded.Info) { sheet = "details" }
                     SheetAction("添加到歌单", Icons.AutoMirrored.Rounded.PlaylistAdd) { sheet = "userLists" }
                     if (model.onlineLyrics && !model.fetchingLyrics && model.lyricsFor(song)?.timed != true) {

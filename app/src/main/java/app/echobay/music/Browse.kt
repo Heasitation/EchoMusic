@@ -424,6 +424,7 @@ internal val tabs = listOf("首页" to Icons.Rounded.Home, "音乐库" to Icons.
                 lists = page.variants[song.id] ?: listOf(song)
                 selected = null
             }
+            model.api?.let { DownloadAction(model,it,song) }
             if (song.albumId.isNotBlank() && query.kind != Kind.ALBUM) {
                 SheetAction("查看专辑", Icons.Rounded.Album) {
                     selected = null
