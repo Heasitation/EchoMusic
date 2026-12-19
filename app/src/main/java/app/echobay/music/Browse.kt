@@ -379,6 +379,9 @@ internal val tabs = listOf("首页" to Icons.Rounded.Home, "音乐库" to Icons.
                         if (page.notice != null) PulseTextButton({ scope.launch { page.load(model, manual = true, indexed = indexed) } }) {
                             Text("重新检查")
                         }
+                        if (query.kind == Kind.ALL) model.api?.takeIf {
+                            it.sources.isEmpty() && it.local == null
+                        }?.let { CatalogDiagnosis(it) }
                     }
                 }
             }
