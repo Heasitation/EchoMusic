@@ -611,7 +611,8 @@ class MusicModel(application: Application) : AndroidViewModel(application), Play
                     items.map { ensureActive(); server.media(it,bitrate) }
                 }
             if (server !== api || player !== p) return@launch
-            p.shuffleModeEnabled = shuffle
+            if (shuffle) p.useMode(QueueMode.RANDOM)
+            else if (p.shuffleModeEnabled) p.useMode(QueueMode.ORDER)
             p.setMediaItems(media, index, 0)
             p.prepare()
             p.play()
@@ -622,7 +623,7 @@ class MusicModel(application: Application) : AndroidViewModel(application), Play
         if (song.type != "Audio") return
         val p = player ?: return
         if (current == null) { play(listOf(song), 0); return }
-        if (p.shuffleModeEnabled) p.shuffleModeEnabled = false
+        if (p.shuffleModeEnabled || p.repeatMode == Player.REPEAT_MODE_ONE) p.useMode(QueueMode.ORDER)
         p.addMediaItem(p.currentMediaItemIndex + 1, api?.media(song, quality) ?: return)
         toast("已设为下一首")
     }

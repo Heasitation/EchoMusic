@@ -113,16 +113,55 @@ class ScreenTest {
         capture("player")
         compose.onRoot().performTouchInput { swipeUp() }
         compose.onNodeWithText("播放队列 · 1").assertIsDisplayed()
-        compose.onNodeWithText("顺序播放").assertIsDisplayed()
-        compose.onNodeWithText("关闭循环").assertIsDisplayed()
-        compose.runOnIdle { model.shuffled = true; model.repeat = androidx.media3.common.Player.REPEAT_MODE_ALL }
-        compose.onNodeWithText("随机播放").assertIsDisplayed()
-        compose.onNodeWithText("列表循环").assertIsDisplayed()
-        compose.runOnIdle { model.repeat = androidx.media3.common.Player.REPEAT_MODE_ONE }
-        compose.onNodeWithText("单曲循环").assertIsDisplayed()
+        val player = compose.runOnIdle {
+            androidx.media3.exoplayer.ExoPlayer.Builder(compose.activity).build().also {
+                model.player = it
+                it.addListener(model)
+            }
+        }
+        try {
+            compose.onNodeWithText("顺序播放").assertIsSelected()
+            for (mode in listOf(QueueMode.RANDOM, QueueMode.ONE, QueueMode.ORDER, QueueMode.LOOP)) {
+                compose.onNodeWithText(mode.title).performClick()
+                compose.waitForIdle()
+                compose.runOnIdle {
+                    Assert.assertEquals(mode.repeat, player.repeatMode)
+                    Assert.assertEquals(mode.shuffle, player.shuffleModeEnabled)
+                }
+                compose.onNodeWithText(mode.title).assertIsSelected()
+                QueueMode.entries.filter { it != mode }.forEach {
+                    compose.onNodeWithText(it.title).assertIsNotSelected()
+                }
+            }
+        } finally {
+            compose.runOnIdle { player.removeListener(model); model.player = null; player.release() }
+        }
         captureSheet("queue-modes")
         compose.onNodeWithContentDescription("播放音质").assertIsDisplayed()
         compose.onNodeWithText("输出参数").assertIsDisplayed()
+    }
+
+    @Test fun queueScrollReturnsToTopBeforeDismissal() {
+        model.api = localSource(ApplicationProvider.getApplicationContext<TideApp>())
+        val song = Entry("1","第一首","歌手","",null,180000,false,"FLAC","Audio",1)
+        model.queue = List(40) { song.copy(id = "$it", title = "队列歌曲 $it") }
+        model.trackIndex = 12
+        compose.setContent { MaterialTheme(colorScheme = theme) { Surface { FullPlayer(model,song) } } }
+        compose.onRoot().performTouchInput { swipeUp() }
+        settle()
+        val list = compose.onNode(hasScrollToIndexAction())
+        compose.onNodeWithText("队列歌曲 12").assertIsDisplayed()
+        list.performScrollToIndex(1)
+        list.performTouchInput { swipeDown() }
+        settle()
+        compose.onNodeWithText("队列歌曲 0").assertIsDisplayed()
+        compose.onNodeWithContentDescription("定位当前歌曲").performClick()
+        settle()
+        compose.onNodeWithText("队列歌曲 12").assertIsDisplayed()
+        list.performScrollToIndex(0)
+        list.performTouchInput { swipeDown() }
+        settle()
+        compose.onNodeWithText("播放队列 · 40").assertDoesNotExist()
     }
 
     private fun checkLetterRail() {

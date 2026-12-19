@@ -10,6 +10,11 @@ import androidx.compose.foundation.*
 import androidx.compose.foundation.gestures.*
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.*
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
+import androidx.compose.ui.input.nestedscroll.*
+import androidx.compose.ui.input.pointer.PointerEventPass
+import kotlinx.coroutines.launch
 import androidx.compose.foundation.shape.*
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.*
@@ -182,6 +187,7 @@ import kotlin.math.*
         }
     }
     if (sheet.isNotEmpty()) {
+        val queueState = rememberLazyListState(initialFirstVisibleItemIndex = model.trackIndex.coerceAtLeast(0))
         val close = { sheet = "" }
         if (sheet == "userLists") {
             UserListSheet(model,listOf(song),close)
@@ -189,7 +195,7 @@ import kotlin.math.*
         }
         ModalBottomSheet(close, containerColor = Panel, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)) {
             when (sheet) {
-                "queue" -> Queue(model, canChooseQuality, { sheet = "path" }) { sheet = "quality" }
+                "queue" -> Queue(model, queueState, canChooseQuality, { sheet = "path" }) { sheet = "quality" }
                 "path" -> {
                     val info = outputSnapshot(model)
                     val original = model.current?.let { model.info.rows(it,null)["原曲音频"] }
@@ -373,66 +379,84 @@ private fun DrawScope.drawTrack(h: Float, played: Float, buffered: Float, held: 
     }
 }
 
-@Composable private fun Queue(model: MusicModel, canChooseQuality: Boolean, path: () -> Unit, quality: () -> Unit) {
-    val list = rememberLazyListState(initialFirstVisibleItemIndex = model.trackIndex.coerceAtLeast(0))
-    Row(Modifier.fillMaxWidth().padding(horizontal = 18.dp), verticalAlignment = Alignment.CenterVertically) {
-        Line("播放队列 · ${model.queue.size}", 20, bold = true, modifier = Modifier.weight(1f))
-        if (canChooseQuality) Glyph(Icons.Rounded.GraphicEq, "播放音质", White) { quality() }
-    }
-    Row(Modifier.fillMaxWidth().padding(start = 18.dp,end = 18.dp,bottom = 8.dp),horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-        ModeControl(model.shuffled, if (model.shuffled) "随机播放" else "顺序播放",
-            if (model.shuffled) Icons.Rounded.Shuffle else Icons.AutoMirrored.Rounded.PlaylistPlay) {
-            model.player?.shuffleModeEnabled = !model.shuffled
-        }
-        val mode = when (model.repeat) {
-            Player.REPEAT_MODE_ONE -> "单曲循环" to Icons.Rounded.RepeatOne
-            Player.REPEAT_MODE_ALL -> "列表循环" to Icons.Rounded.Repeat
-            else -> "关闭循环" to Icons.AutoMirrored.Rounded.ArrowForward
-        }
-        ModeControl(model.repeat != Player.REPEAT_MODE_OFF, mode.first, mode.second) {
-            model.player?.repeatMode = when (model.repeat) {
-                Player.REPEAT_MODE_OFF -> Player.REPEAT_MODE_ALL
-                Player.REPEAT_MODE_ALL -> Player.REPEAT_MODE_ONE
-                else -> Player.REPEAT_MODE_OFF
-            }
-        }
-    }
-    QueueOutput(outputSnapshot(model), path)
+// Once a drag starts partway down the queue, even an overshooting fling belongs
+// to the list. A new downward drag at the top can dismiss the sheet normally.
+private class QueueGesture : NestedScrollConnection {
+    var startedInside = false
+    override fun onPostScroll(consumed: Offset, available: Offset, source: NestedScrollSource) =
+        if (startedInside && available.y > 0f) Offset(0f, available.y) else Offset.Zero
+    override suspend fun onPostFling(consumed: Velocity, available: Velocity) =
+        if (startedInside && available.y > 0f) Velocity(0f, available.y) else Velocity.Zero
+}
+
+@Composable private fun Queue(model: MusicModel, list: LazyListState, canChooseQuality: Boolean,
+                              path: () -> Unit, quality: () -> Unit) {
+    val gesture = remember(list) { QueueGesture() }
+    val scope = rememberCoroutineScope()
     val cache by model.buffer.state.collectAsState()
-    LazyColumn(Modifier.fillMaxWidth().fillMaxHeight(.68f), state = list) {
-        itemsIndexed(model.queue) { index, song ->
-            SongRow(song, index == model.trackIndex, { model.choose(index) },
-                model.api?.takeIf { it.sources.isNotEmpty() }?.label(song.id),moving = model.audible) {
-                val session = model.player?.let { if (index < it.mediaItemCount)
-                    it.getMediaItemAt(index).takeIf { item -> item.mediaId == song.id && item.isNetworkAudio }
-                        ?.mediaMetadata?.extras?.getString("session") else null }
-                if (session != null && index != model.trackIndex) {
-                    if (session == cache.loading) LinearProgressIndicator(Modifier.padding(start = 6.dp)
-                        .size(28.dp, 3.dp).semantics { contentDescription = "正在预缓存" },
-                        color = Accent, trackColor = White.copy(.18f))
-                    else if (session in cache.ready) Icon(Icons.Rounded.OfflineBolt, "已预缓存",
-                        Modifier.padding(start = 6.dp).size(17.dp), tint = Accent)
+    Column(Modifier.fillMaxWidth().fillMaxHeight(.9f)) {
+        Row(Modifier.fillMaxWidth().padding(horizontal = 18.dp), verticalAlignment = Alignment.CenterVertically) {
+            Line("播放队列 · ${model.queue.size}", 20, bold = true, modifier = Modifier.weight(1f))
+            if (model.trackIndex in model.queue.indices) Glyph(Icons.Rounded.MyLocation,"定位当前歌曲",Accent,21) {
+                scope.launch { list.animateScrollToItem(model.trackIndex) }
+            }
+            if (canChooseQuality) Glyph(Icons.Rounded.GraphicEq, "播放音质", White) { quality() }
+        }
+        val active = QueueMode.current(model.shuffled, model.repeat)
+        Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 5.dp)
+            .glass(RoundedCornerShape(18.dp), White.copy(.045f)).padding(3.dp).selectableGroup()) {
+            for (mode in QueueMode.entries) {
+                val selected = mode == active
+                val tint by animateColorAsState(if (selected) Accent else Soft,tween(180),label = "模式颜色")
+                val icon = when (mode) {
+                    QueueMode.ORDER -> Icons.AutoMirrored.Rounded.PlaylistPlay
+                    QueueMode.LOOP -> Icons.Rounded.Repeat
+                    QueueMode.ONE -> Icons.Rounded.RepeatOne
+                    QueueMode.RANDOM -> Icons.Rounded.Shuffle
                 }
-                if (index != model.trackIndex) Glyph(Icons.Rounded.RemoveCircleOutline, "移出队列", Soft, 20) {
-                    model.player?.removeMediaItem(index)
-                } else Spacer(Modifier.width(48.dp))
+                Column(Modifier.weight(1f).clip(RoundedCornerShape(15.dp))
+                    .background(if (selected) Accent.copy(.15f) else Color.Transparent)
+                    .selectable(selected,role = Role.RadioButton) { model.player?.useMode(mode) }
+                    .padding(vertical = 7.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                    Icon(icon,null,Modifier.size(22.dp),tint = tint)
+                    Line(mode.title,12,tint,selected)
+                }
+            }
+        }
+        BoxWithConstraints(Modifier.weight(1f).fillMaxWidth()) {
+            Column(Modifier.fillMaxSize()) {
+                if (this@BoxWithConstraints.maxHeight > 290.dp) QueueOutput(outputSnapshot(model),path)
+                else SheetAction("输出参数", Icons.Rounded.GraphicEq, path)
+                LazyColumn(Modifier.fillMaxWidth().weight(1f).nestedScroll(gesture)
+                    .pointerInput(list) {
+                        awaitEachGesture {
+                            awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+                            gesture.startedInside = list.canScrollBackward
+                        }
+                    }, state = list) {
+                    itemsIndexed(model.queue) { index, song ->
+                        SongRow(song, index == model.trackIndex, { model.choose(index) },
+                            model.api?.takeIf { it.sources.isNotEmpty() }?.label(song.id),moving = model.audible) {
+                            val session = model.player?.let { if (index < it.mediaItemCount)
+                                it.getMediaItemAt(index).takeIf { item -> item.mediaId == song.id && item.isNetworkAudio }
+                                    ?.mediaMetadata?.extras?.getString("session") else null }
+                            if (session != null && index != model.trackIndex) {
+                                if (session == cache.loading) LinearProgressIndicator(Modifier.padding(start = 6.dp)
+                                    .size(28.dp, 3.dp).semantics { contentDescription = "正在预缓存" },
+                                    color = Accent, trackColor = White.copy(.18f))
+                                else if (session in cache.ready) Icon(Icons.Rounded.OfflineBolt, "已预缓存",
+                                    Modifier.padding(start = 6.dp).size(17.dp), tint = Accent)
+                            }
+                            if (index != model.trackIndex) Glyph(Icons.Rounded.RemoveCircleOutline, "移出队列", Soft, 20) {
+                                model.player?.removeMediaItem(index)
+                            } else Spacer(Modifier.width(48.dp))
+                        }
+                    }
+                }
             }
         }
     }
 }
-
-@Composable private fun RowScope.ModeControl(active: Boolean, title: String, icon: androidx.compose.ui.graphics.vector.ImageVector,
-                                            click: () -> Unit) {
-    val surface by animateColorAsState(if (active) Accent.copy(.23f) else White.copy(.045f),tween(200),label = "模式背景")
-    val tint by animateColorAsState(if (active) Accent else Soft,tween(200),label = "模式图标")
-    Row(Modifier.weight(1f).height(44.dp).glass(RoundedCornerShape(15.dp),surface)
-        .semantics { selected = active }.clickable(onClick = click),verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.Center) {
-        Crossfade(icon,animationSpec = tween(170),label = "模式切换") { Icon(it,null,Modifier.size(21.dp),tint = tint) }
-        Line(title,14,tint,true,Modifier.padding(start = 7.dp))
-    }
-}
-
 
 @Composable private fun outputSnapshot(model: MusicModel): OutputInfo {
     val monitor = (LocalContext.current.applicationContext as TideApp).output
