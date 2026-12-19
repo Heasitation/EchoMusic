@@ -93,7 +93,7 @@ internal val tabs = listOf("首页" to Icons.Rounded.Home, "音乐库" to Icons.
                 colors = TextFieldDefaults.colors(focusedIndicatorColor = Color.Transparent,
                     unfocusedIndicatorColor = Color.Transparent, unfocusedContainerColor = Panel, focusedContainerColor = Panel))
         }
-        Box(Modifier.weight(1f).fillMaxWidth()) {
+        Box(Modifier.weight(1f).fillMaxWidth().destinationMotion(tab,stack.size + if (chart != null) 1 else 0)) {
             PreparedPage(query?.kind == Kind.RECENT && chart == null) {
                 Songs(model, Query(Kind.RECENT), null, showChart = { chart = it }) { kind, entry -> stack.add(Query(kind, entry?.id.orEmpty()) to entry) }
             }
