@@ -703,16 +703,43 @@ class ScreenTest {
     @Test fun remotePlaybackQualityUsesRealTargets() {
         val account = Account("https://music.example.org","River","2","other","device")
         model.api = Emby(account)
-        model.current = Entry("42","夏日回声","潮汐乐队","海边",null,240000,false,"FLAC","Audio",1)
-        compose.setContent { MaterialTheme(colorScheme = theme) { Column { QualityOptions(model) {} } } }
-        compose.onNodeWithText("无损直放 · FLAC").performClick()
-        Assert.assertEquals(DIRECT_QUALITY,model.quality)
-        compose.onNodeWithText("高品质 · AAC 256 kbps").performClick()
-        Assert.assertEquals(256000,model.quality)
-        compose.runOnIdle { model.api = Emby(account.copy(canTranscodeAudio = false)) }
-        compose.onNodeWithText("高品质 · AAC 256 kbps").assertDoesNotExist()
-        compose.onNodeWithText("自动 · 原音优先").performClick()
-        Assert.assertEquals(AUTO_QUALITY,model.quality)
+        val song = Entry("42","夏日回声","潮汐乐队","海边",null,240000,false,"FLAC","Audio",1)
+        model.current = song
+        model.trackIndex = 1
+        model.queue = listOf(song.copy(id = "41"),song)
+        val actual = androidx.media3.exoplayer.ExoPlayer.Builder(compose.activity).build()
+        var prepared = 0
+        fun waitForQueue(count: Int) = compose.waitUntil(6000) {
+            Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
+            prepared == count
+        }
+        model.player = object : androidx.media3.common.ForwardingPlayer(actual) {
+            override fun getCurrentPosition() = 81234L
+            override fun prepare() { prepared++ } // inspect the Media3 queue before any network access
+        }
+        try {
+            compose.setContent { MaterialTheme(colorScheme = theme) { Column { QualityOptions(model) {} } } }
+            compose.onNodeWithText("无损直放 · FLAC").performClick()
+            waitForQueue(1)
+            Assert.assertEquals("true",actual.currentMediaItem!!.localConfiguration!!.uri.getQueryParameter("Static"))
+            compose.onNodeWithText("高品质 · AAC 256 kbps").performClick()
+            waitForQueue(2)
+            Assert.assertEquals(1,actual.currentMediaItemIndex)
+            Assert.assertEquals(81234L,actual.currentPosition)
+            Assert.assertFalse(actual.playWhenReady)
+            for (index in 0..1) {
+                val uri = actual.getMediaItemAt(index).localConfiguration!!.uri
+                Assert.assertEquals("256000",uri.getQueryParameter("AudioBitRate"))
+            }
+            compose.runOnIdle { model.api = Emby(account.copy(canTranscodeAudio = false)) }
+            compose.onNodeWithText("高品质 · AAC 256 kbps").assertDoesNotExist()
+            compose.onNodeWithText("自动 · 原音优先").performClick()
+            waitForQueue(3)
+            Assert.assertEquals("universal",actual.currentMediaItem!!.localConfiguration!!.uri.lastPathSegment)
+        } finally {
+            model.player = null
+            actual.release()
+        }
     }
 
     @Test fun localTrackHidesRemoteQualityAcrossSheets() {
