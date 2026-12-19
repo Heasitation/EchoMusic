@@ -75,7 +75,7 @@ class EmbyTest {
 
     @Test fun streamAndRange() {
         val client = Network.streamClient { api.account }
-        for (rate in listOf(0, 128000, 320000)) {
+        for (rate in listOf(0, -1, 64000, 128000, 192000, 256000, 320000)) {
             server.enqueue(MockResponse().setResponseCode(206).setBody("partial"))
             val url = api.stream("31", "session1", rate)
             assertNull(url.queryParameter("api_key"))
@@ -85,8 +85,37 @@ class EmbyTest {
             assertEquals("testtoken", req.requestUrl!!.queryParameter("api_key"))
             assertEquals("session1", req.requestUrl!!.queryParameter("PlaySessionId"))
             assertEquals("bytes=10-16", req.getHeader("Range"))
-            assertEquals("/music/emby/Audio/31/" + if (rate == 0) "universal" else "master.m3u8", req.requestUrl!!.encodedPath)
+            val path = when (rate) {
+                0 -> "universal"
+                -1 -> {
+                    assertEquals("true",url.queryParameter("Static"))
+                    assertNull(url.queryParameter("AudioCodec"))
+                    assertNull(url.queryParameter("MaxStreamingBitrate"))
+                    "stream"
+                }
+                else -> {
+                    assertEquals("aac",url.queryParameter("AudioCodec"))
+                    assertEquals(rate.toString(),url.queryParameter("AudioBitRate"))
+                    assertEquals(rate.toString(),url.queryParameter("MaxStreamingBitrate"))
+                    assertEquals("false",url.queryParameter("AllowAudioStreamCopy"))
+                    "master.m3u8"
+                }
+            }
+            assertEquals("/music/emby/Audio/31/$path", req.requestUrl!!.encodedPath)
         }
+    }
+
+    @Test fun providerPolicyAndDirectQuality() = runBlocking {
+        server.enqueue(MockResponse().setBody("""{"User":{"Id":"u","Policy":{"EnableAudioPlaybackTranscoding":false}},"AccessToken":"sample"}"""))
+        val account = Emby.login(server.url("/").toString(),"name","pw","device")
+        val restored = Profiles.decode(Profiles(listOf(account)).encode(),"device").saved.single()
+        assertFalse(restored.canTranscodeAudio)
+        assertEquals("universal",Emby(restored).stream("1","s",320000).pathSegments.last())
+        assertEquals("stream",Emby(restored).stream("1","s",DIRECT_QUALITY).pathSegments.last())
+        val song = api.parse(JSONObject("""{"Id":"1","Type":"Audio","Container":"flac"}"""))
+        assertEquals("无损直放 · FLAC",directLabel(song,null))
+        assertEquals("原文件直放",directLabel(song.copy(signal = TrackSignal("MP3")),null))
+        assertEquals("原文件直放",directLabel(null,null))
     }
 
     @Test fun rejectExpired() = runBlocking {

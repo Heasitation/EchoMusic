@@ -219,7 +219,10 @@ import kotlin.math.*
                     AudioPath(info,source.rows(song,null)["原曲音频"],source.sizeLabel(song)) { sheet = "queue" }
                 }
                 "details" -> SongDetails(model, song)
-                "quality" -> if (canChooseQuality) QualityOptions(model, close)
+                "quality" -> if (canChooseQuality) Column(Modifier.verticalScroll(rememberScrollState())) {
+                    Line("播放音质",20,bold = true,modifier = Modifier.padding(horizontal = 24.dp))
+                    QualityOptions(model, close)
+                }
                 "timer" -> {
                     if (model.sleepUntil > 0) {
                         val at = android.text.format.DateFormat.format("HH:mm", model.sleepUntil)

@@ -330,7 +330,7 @@ class MusicModel(application: Application) : AndroidViewModel(application), Play
     val lastAddress get() = app.prefs.getString("address", "").orEmpty()
     var signingIn by mutableStateOf(false)
     var loginError by mutableStateOf<String?>(null)
-    var quality by mutableIntStateOf(app.prefs.getInt("quality", 0))
+    var quality by mutableIntStateOf(app.prefs.getInt("quality", 0).takeIf { it == DIRECT_QUALITY || it in aacRates } ?: AUTO_QUALITY)
         private set
     var revision by mutableIntStateOf(0)
     internal val favorites = FavoriteSync(app.getSharedPreferences("favorite-queue",0))
@@ -721,8 +721,15 @@ class MusicModel(application: Application) : AndroidViewModel(application), Play
         }
     }
 
+    fun canTranscode(): Boolean {
+        val source = api ?: return false
+        val song = current ?: return source.leaves.any { it.local == null && it.account.canTranscodeAudio }
+        return supportsQuality(song) && source.origin(song.id).account.canTranscodeAudio
+    }
+
     fun changeQuality(value: Int) {
-        if (!supportsQuality() || qualities.none { it.first == value }) return
+        if (!supportsQuality() || (value != AUTO_QUALITY && value != DIRECT_QUALITY &&
+                (value !in aacRates || !canTranscode()))) return
         if (quality == value && player?.playerError == null) return
         quality = value
         app.prefs.edit().putInt("quality", value).apply()

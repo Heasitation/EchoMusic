@@ -485,16 +485,22 @@ private enum class SettingsPage { SERVICES, PREFERENCES }
     }
 }
 
-val qualities = listOf(0 to "原音优先", 320000 to "高音质 · 320 kbps", 128000 to "省流量 · 128 kbps")
-
 @Composable fun QualityOptions(model: MusicModel, close: () -> Unit) {
     if (!model.supportsQuality()) return
-    qualities.forEach { (rate, label) ->
-        SheetAction(label, if (model.quality == rate) Icons.Rounded.CheckCircle else Icons.Rounded.RadioButtonUnchecked) {
-            model.changeQuality(rate); close()
+    val song = model.current
+    val transcode = model.canTranscode()
+    val selected = if (model.quality > 0 && !transcode) AUTO_QUALITY else model.quality
+    @Composable fun option(value: Int, label: String) {
+        SheetAction(label, if (selected == value) Icons.Rounded.CheckCircle else Icons.Rounded.RadioButtonUnchecked) {
+            model.changeQuality(value)
+            close()
         }
     }
-    Text("切换音质会重新载入当前队列。转码需服务商支持。", Modifier.padding(horizontal = 24.dp), color = Soft, fontSize = 12.sp)
+    option(AUTO_QUALITY,"自动 · 原音优先")
+    option(DIRECT_QUALITY,directLabel(song,song?.let(model::infoFor)))
+    if (transcode) for ((rate,name) in aacRates) option(rate,"$name · AAC ${rate / 1000} kbps")
+    Text(if (transcode) "AAC 为目标码率，需服务端支持转码。实际音频流可在播放队列查看。"
+        else "此账号未开放音频转码。", Modifier.padding(horizontal = 24.dp), color = Soft, fontSize = 12.sp)
 }
 
 @Composable fun Settings(model: MusicModel, direct: Boolean = false, close: () -> Unit) {

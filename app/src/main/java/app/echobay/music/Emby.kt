@@ -12,7 +12,7 @@ import org.json.JSONObject
 import java.util.concurrent.TimeUnit
 
 data class Account(val base: String, val name: String, val user: String, val token: String, val device: String,
-                   val lines: ServerLines = ServerLines())
+                   val lines: ServerLines = ServerLines(), val canTranscodeAudio: Boolean = true)
 data class Entry(
     val id: String, val title: String, val artist: String, val album: String,
     val artwork: String?, val duration: Long, val favorite: Boolean, val format: String,
@@ -127,6 +127,7 @@ class Emby(account: Account, private val http: OkHttpClient = Network.api,
             val user = response.getJSONObject("User")
             return draft.copy(name = user.optString("Name", draft.name), user = user.getString("Id"),
                 token = response.getString("AccessToken"),
+                canTranscodeAudio = user.optJSONObject("Policy")?.optBoolean("EnableAudioPlaybackTranscoding",true) != false,
                 lines = ServerLines(serverId = response.str("ServerId").ifBlank { user.str("ServerId") })).also {
                 if (it.user.isBlank() || it.token.isBlank()) throw ApiFailure(Issue("D02","服务器未返回有效的会话"))
             }
@@ -258,15 +259,21 @@ class Emby(account: Account, private val http: OkHttpClient = Network.api,
 
     fun stream(id: String, playId: String, bitrate: Int): HttpUrl {
         val args = mutableMapOf("UserId" to account.user, "DeviceId" to account.device,
-            "PlaySessionId" to playId, "MaxStreamingBitrate" to "${if (bitrate == 0) 140000000 else bitrate}",
-            "EnableRedirection" to "false", "EnableRemoteMedia" to "false")
-        if (bitrate == 0) {
+            "PlaySessionId" to playId, "EnableRedirection" to "false", "EnableRemoteMedia" to "false")
+        val target = account.playbackQuality(bitrate)
+        if (target == DIRECT_QUALITY) {
+            args["Static"] = "true"
+            args["MediaSourceId"] = id
+            return buildUrl(account.base,"Audio/$id/stream",args)
+        }
+        args["MaxStreamingBitrate"] = if (target == AUTO_QUALITY) "140000000" else target.toString()
+        if (target == AUTO_QUALITY) {
             args["Container"] = "mp3,aac,m4a,flac,wav,ogg,oga,opus,mp4,webm"
             args["TranscodingContainer"] = "mp3"
             args["AudioCodec"] = "mp3"
             return buildUrl(account.base,"Audio/$id/universal", args)
         }
-        args.putAll(mapOf("MediaSourceId" to id, "AudioCodec" to "aac", "AudioBitRate" to "$bitrate",
+        args.putAll(mapOf("MediaSourceId" to id, "AudioCodec" to "aac", "AudioBitRate" to "$target",
             "Container" to "ts", "SegmentContainer" to "ts", "EnableAutoStreamCopy" to "false",
             "MaxAudioChannels" to "2", "AllowAudioStreamCopy" to "false"))
         return buildUrl(account.base,"Audio/$id/master.m3u8", args)

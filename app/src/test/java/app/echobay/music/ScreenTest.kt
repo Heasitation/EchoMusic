@@ -700,6 +700,21 @@ class ScreenTest {
         capture("outputs")
     }
 
+    @Test fun remotePlaybackQualityUsesRealTargets() {
+        val account = Account("https://music.example.org","River","2","other","device")
+        model.api = Emby(account)
+        model.current = Entry("42","夏日回声","潮汐乐队","海边",null,240000,false,"FLAC","Audio",1)
+        compose.setContent { MaterialTheme(colorScheme = theme) { Column { QualityOptions(model) {} } } }
+        compose.onNodeWithText("无损直放 · FLAC").performClick()
+        Assert.assertEquals(DIRECT_QUALITY,model.quality)
+        compose.onNodeWithText("高品质 · AAC 256 kbps").performClick()
+        Assert.assertEquals(256000,model.quality)
+        compose.runOnIdle { model.api = Emby(account.copy(canTranscodeAudio = false)) }
+        compose.onNodeWithText("高品质 · AAC 256 kbps").assertDoesNotExist()
+        compose.onNodeWithText("自动 · 原音优先").performClick()
+        Assert.assertEquals(AUTO_QUALITY,model.quality)
+    }
+
     @Test fun localTrackHidesRemoteQualityAcrossSheets() {
         val app = ApplicationProvider.getApplicationContext<TideApp>()
         val phone = localSource(app)

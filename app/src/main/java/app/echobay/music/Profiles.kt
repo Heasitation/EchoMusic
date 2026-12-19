@@ -40,6 +40,7 @@ data class Profiles(val saved: List<Account> = emptyList(), private val aliases:
         val rows = JSONArray()
         saved.forEach { a ->
             rows.put(JSONObject().put("base", a.base).put("name", a.name).put("id", a.user).put("token", a.token)
+                .put("canTranscodeAudio",a.canTranscodeAudio)
                 .put("alias", aliases[a.keyId]).put("lines", a.lines.json()))
         }
         return JSONObject().put("profiles", rows).toString()
@@ -53,7 +54,7 @@ data class Profiles(val saved: List<Account> = emptyList(), private val aliases:
             val saved = List(rows.length()) { i ->
                 val row = rows.getJSONObject(i)
                 val account = Account(row.getString("base"), row.getString("name"), row.getString("id"), row.getString("token"), device,
-                    ServerLines.decode(row.optJSONObject("lines"), row.getString("base")))
+                    ServerLines.decode(row.optJSONObject("lines"), row.getString("base")),row.optBoolean("canTranscodeAudio",true))
                 val alias = row.optString("alias").trim()
                 if (alias.isNotEmpty()) aliases[account.keyId] = alias
                 account
