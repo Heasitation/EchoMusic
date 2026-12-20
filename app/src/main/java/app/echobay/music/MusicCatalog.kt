@@ -5,13 +5,18 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 
 // Keep the standard Emby query fast. Negotiate a different route only on the
-// first page of an unfiltered song list, never on an empty search or favorite.
+// first page. Only try search-specific routes after browsing returned no tracks.
 internal class MusicCatalog(private val api: Emby) {
     private val gate = Mutex()
     private val userPath = "Users/${api.account.user}/Items"
     private data class Route(val shared: Boolean, val mediaFilter: Boolean, val parents: List<String> = emptyList())
     @Volatile private var selected: Route? = null
     private val primary = Route(false,false)
+    private val alternatives = listOf(Route(true,false), Route(false,true), Route(true,true))
+    @Volatile private var browseEmpty = false
+    @Volatile private var searchRoute: Route? = null
+
+    val hasSearchResults get() = searchRoute != null
 
     private suspend fun query(route: Route, p: Map<String,String>, offset: Int, limit: Int): Page {
         val args = p.toMutableMap()
@@ -57,7 +62,11 @@ internal class MusicCatalog(private val api: Emby) {
 
     suspend fun load(kind: Kind, args: Map<String,String>, offset: Int, limit: Int): Page {
         val root = kind == Kind.RECENT || kind == Kind.ALL
-        if (!root || offset > 0) return query(selected ?: primary, args, offset, limit)
+        // Only explicit searches can discover search-only catalogs. Keep their
+        // route separate so a keyword hit never becomes a browse total.
+        val search = kind == Kind.SEARCH && browseEmpty && args["SearchTerm"].orEmpty().isNotBlank()
+        if (search) searchRoute?.let { return query(it,args,offset,limit) }
+        if ((!root && !search) || offset > 0) return query(selected ?: primary, args, offset, limit)
         return gate.withLock {
             var unavailable: Exception? = null
             var empty: Page? = null
@@ -73,19 +82,24 @@ internal class MusicCatalog(private val api: Emby) {
                     return null
                 }
                 if (result.items.isNotEmpty()) {
-                    selected = route
+                    if (search) searchRoute = route else {
+                        browseEmpty = false
+                        selected = route
+                    }
                     return result
                 }
                 if (empty == null) empty = result
                 return null
             }
-            val previous = selected
-            val routes = listOfNotNull(previous, primary, Route(true,false), Route(false,true)).distinct()
+            val previous = if (search) searchRoute else selected
+            val routes = (listOfNotNull(previous, primary) + alternatives).distinct()
             for (route in routes) attempt(route)?.let { return@withLock it }
+            if (search) return@withLock empty ?: throw unavailable ?: ApiFailure(404, "服务商未提供歌曲搜索接口")
             val views = try { api.request("Users/${api.account.user}/Views").getJSONArray("Items") }
             catch (e: CancellationException) { throw e }
             catch (e: Exception) {
                 if (e is ApiFailure && e.status in listOf(401,403,429)) throw e
+                if (empty != null) browseEmpty = true
                 return@withLock (empty ?: throw (unavailable ?: e)).copy(
                     notice = "全库没有返回单曲，暂时无法读取此账号的媒体库列表。")
             }
@@ -98,34 +112,46 @@ internal class MusicCatalog(private val api: Emby) {
                 view.optString("Id").takeIf { it.isNotBlank() && it != "null" }
             }.distinct()
             if (parents.isNotEmpty()) {
-                for (route in listOf(Route(false,false,parents), Route(true,false,parents), Route(false,true,parents))) {
+                for (route in (listOf(primary) + alternatives).map { it.copy(parents = parents) }) {
                     if (route != previous) attempt(route)?.let { return@withLock it }
                 }
             }
             if (empty == null) throw unavailable ?: ApiFailure(404, "服务商未提供歌曲列表接口")
             selected = null
+            browseEmpty = true
             val notice = when {
                 music > 0 -> "账号可见 ${music} 个音乐库，但服务商没有返回可播放的单曲。"
                 views.length() == 0 -> "此账号没有可见的音乐库，请向服务商确认账号权限。"
                 else -> "此账号未发现独立音乐库或单曲，请向服务商确认是否开放音乐。"
             }
-            empty!!.copy(notice = notice)
+            empty!!.copy(notice = notice + " 也可以直接搜索歌名或歌手。")
         }
     }
 }
 
-internal data class ResourceCounts(val songs: Long?, val albums: Long?) {
-    fun musicTotals() = listOf("歌曲" to songs, "专辑" to albums).map { (label, value) ->
+internal data class ResourceCounts(val songs: Long?, val albums: Long?,
+                                   val directory: Long? = null, val minimum: Int? = null) {
+    fun musicTotals() = listOf("歌曲" to songs,
+        if (directory != null || minimum != null) "音乐目录" to directory else "专辑" to albums).map { (label, value) ->
+        if (label == "歌曲" && minimum != null) return@map label to "≥ $minimum"
         label to (value?.let { "%,d".format(java.util.Locale.US,it) } ?: "—")
     }
 }
 
 internal suspend fun Emby.resources(): ResourceCounts {
+    if (local == null && sources.isEmpty() && account.portalMusic) {
+        // Do not reset a scrolling list or treat server collection totals as songs.
+        val sample = PortalMusic(this)
+        val page = sample.load(Query(Kind.ALL),0,8)
+        return ResourceCounts(if (page.exactTotal) page.total.toLong() else null,null,
+            sample.directoryCount, if (page.exactTotal) null else page.items.size)
+    }
     // Global Counts can describe the entire video library. Only accept totals
     // attached to a nonempty, type-checked first page visible to this account.
     suspend fun count(kind: Kind): Long? = try {
         val page = load(Query(kind), limit = 8)
         when {
+            page.items.isEmpty() && kind == Kind.ALL && hasSearchResults -> null
             page.items.isEmpty() -> 0L
             page.exactTotal -> page.total.toLong()
             else -> null

@@ -47,6 +47,16 @@ internal fun catalogSample(items: JSONArray): String {
 
 internal suspend fun Emby.diagnoseCatalog(): String = withContext(Dispatchers.IO) {
     require(local == null && sources.isEmpty())
+    if (account.portalMusic) {
+        return@withContext try {
+            val page = PortalMusic(this@diagnoseCatalog).load(Query(Kind.ALL),0,8)
+            "CC Play 音乐目录 · 本次读取 ${page.items.size} 首歌曲。" +
+                if (page.exactTotal) "已读完目录。" else "目录仍有后续内容。"
+        } catch (e: CancellationException) { throw e }
+        catch (e: ApiFailure) { "CC Play 音乐目录 · HTTP ${e.status}" }
+        catch (_: org.json.JSONException) { "CC Play 音乐目录 · 返回格式不兼容" }
+        catch (_: Exception) { "CC Play 音乐目录 · 连接失败" }
+    }
     val report = mutableListOf<String>()
     val path = "Users/${account.user}"
     suspend fun sample(label: String, endpoint: String, args: Map<String,String>): JSONArray? {
@@ -99,7 +109,7 @@ internal suspend fun Emby.diagnoseCatalog(): String = withContext(Dispatchers.IO
                     LinearProgressIndicator(Modifier.fillMaxWidth())
                     Text("正在读取当前账号可见的媒体信息…")
                 } else {
-                    Text("每个接口请求前 30 条，最多抽查 3 个音乐库。结果可能重复，不代表歌曲总数。",
+                    Text(if (api.account.portalMusic) "仅检查音乐目录及曲目详情，不请求播放地址。" else "每个接口请求前 30 条，最多抽查 3 个音乐库。结果可能重复，不代表歌曲总数。",
                         fontSize = 13.sp,color = Soft)
                     SelectionContainer { Text(result.orEmpty(),fontSize = 14.sp) }
                     Text("视频也可能含音轨。没有 STRM 标记也可能是服务端未提供路径或容器。",
