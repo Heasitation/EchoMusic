@@ -6,6 +6,15 @@ on:
   push:
     branches: [main]
   workflow_dispatch:
+    inputs:
+      release_version:
+        description: "留空仅出 Actions 包。正式发布才填应用版本号，如 0.7.6"
+        type: string
+        required: false
+      release_notes:
+        description: "正式发布时必填中文更新说明"
+        type: string
+        required: false
 
 permissions:
   contents: read
@@ -16,7 +25,7 @@ concurrency:
 
 jobs:
   android:
-    if: github.event_name != 'workflow_dispatch'
+    if: github.event_name != 'workflow_dispatch' || github.ref == 'refs/heads/main'
     name: Android 编译与测试
     runs-on: ubuntu-24.04
     timeout-minutes: 40
@@ -33,6 +42,11 @@ jobs:
           distribution: temurin
           java-version: '17'
           cache: gradle
+
+      - name: 离线检查签名与发布限制
+        run: |
+          bash -n scripts/setup-signing.sh
+          python3 scripts/test_delivery.py
 
       - name: 安装 Android 35 和 NDK r27d
         run: |
@@ -55,33 +69,56 @@ jobs:
             app/src/test/cpp/QueueTest.cpp -o app/build/echo-queue-test
           timeout 60 app/build/echo-queue-test
 
-      - name: 合并后构建普通版
-        if: github.event_name == 'push'
-        run: ./gradlew --console=plain :app:assembleRelease
-
   apk:
-    name: 核验并上传潮音覆盖安装包
+    name: 签名并核验潮音覆盖安装包
     needs: android
     if: >-
-      always() && !cancelled() &&
-      (github.event_name == 'workflow_dispatch' ||
-       (github.event_name == 'push' && needs.android.result == 'success'))
+      always() && !cancelled() && github.repository == 'Heasitation/EchoMusic' &&
+      ((github.ref == 'refs/heads/main' && needs.android.result == 'success' &&
+        (github.event_name == 'push' || github.event_name == 'workflow_dispatch')) ||
+       (github.event_name == 'workflow_dispatch' && github.ref != 'refs/heads/main' &&
+        inputs.release_version == ''))
+    environment: ${{ github.ref == 'refs/heads/main' && 'android-signing' || 'local-delivery' }}
     runs-on: ubuntu-24.04
-    timeout-minutes: 10
+    timeout-minutes: 40
+    outputs:
+      digest: ${{ steps.verify.outputs.digest }}
+      artifact: ${{ steps.apk.outputs.artifact-id }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
 
-      - name: 核对源码、原签名、版本、包名和校验值
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: 准备签名工具并在主分支构建普通版
+        run: |
+          sdk="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+          if [[ "$GITHUB_REF" == refs/heads/main ]]; then
+            "$sdk" "platforms;android-35" "build-tools;35.0.0" "ndk;27.3.13750724"
+            export ANDROID_NDK_HOME="$ANDROID_HOME/ndk/27.3.13750724"
+            ./gradlew --no-daemon --console=plain :app:assembleRelease
+          elif [[ ! -x "$ANDROID_HOME/build-tools/35.0.0/apksigner" ]]; then
+            "$sdk" "build-tools;35.0.0"
+          fi
+
+      - name: 核对原签名、版本、包名和校验值
         id: verify
         env:
           GH_TOKEN: ${{ github.token }}
+          ANDROID_KEYSTORE_BASE64: ${{ github.ref == 'refs/heads/main' && secrets.ANDROID_KEYSTORE_BASE64 || '' }}
+          ANDROID_STORE_PASSWORD: ${{ github.ref == 'refs/heads/main' && secrets.ANDROID_STORE_PASSWORD || '' }}
+          RELEASE_VERSION: ${{ inputs.release_version }}
         run: |
-          if [[ ! -x "$ANDROID_HOME/build-tools/35.0.0/apksigner" ]]; then
-            "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "build-tools;35.0.0"
+          umask 077
+          if [[ "$GITHUB_REF" == refs/heads/main ]]; then
+            python3 scripts/actions-apk.py sign
+          else
+            python3 scripts/actions-apk.py deliver
           fi
-          python3 scripts/actions-apk.py deliver
 
       - name: 上传唯一的潮音 APK
         if: steps.verify.outputs.apk != ''
@@ -105,3 +142,33 @@ jobs:
             echo
             echo "SHA-256  $DIGEST"
           } >> "$GITHUB_STEP_SUMMARY"
+
+  release:
+    name: 手动发布正式版
+    needs: apk
+    if: >-
+      github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' &&
+      github.repository == 'Heasitation/EchoMusic' && inputs.release_version != ''
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          artifact-ids: ${{ needs.apk.outputs.artifact }}
+          path: dist
+          merge-multiple: true
+          skip-decompress: true
+          digest-mismatch: error
+      - name: 校验版本递增并发布同一份 APK
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_VERSION: ${{ inputs.release_version }}
+          RELEASE_NOTES: ${{ inputs.release_notes }}
+          APK_SHA256: ${{ needs.apk.outputs.digest }}
+        run: python3 scripts/publish-apk.py
