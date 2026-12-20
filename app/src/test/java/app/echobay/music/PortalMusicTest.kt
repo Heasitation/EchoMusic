@@ -166,4 +166,78 @@ class PortalMusicTest {
         assertEquals(listOf("甲","乙"),songs.take(2).map { it.artist })
         assertEquals("精选",songs.last().album)
     }
+
+    private val alternatives = listOf(PortalRoute("ep_11","线路一"),PortalRoute("ep_22","线路二"))
+    private fun stream(session: String, pinned: String = "", range: String = "bytes=0-", network: String = "wifi"): String {
+        val url = api.stream("ep_11",session,0).withRoutes(alternatives,pinned)
+        val client = Network.routedClient({ network }) { api.account }
+        return client.newCall(Request.Builder().url(url).header("Range",range).build()).execute().use {
+            if (!it.isSuccessful) "HTTP ${it.code}" else it.body!!.string()
+        }
+    }
+
+    @Test fun unsafe302FallsBackWithinSourceWithoutForwardingCredentials() {
+        reply("""{"MediaSources":[{"Path":"/one"},{"Path":"/two"}]}""")
+        server.enqueue(MockResponse().setResponseCode(302).setHeader("Location","http://name:pass@localhost/unsafe"))
+        reply("music")
+        assertEquals("music",stream("unsafe"))
+        assertEquals(3,server.requestCount)
+        server.takeRequest()
+        assertEquals("/one",server.takeRequest().path)
+        val retry = server.takeRequest()
+        assertEquals("/two",retry.path)
+        assertNull(retry.getHeader("X-Emby-Token"))
+        assertEquals("bytes=0-",retry.getHeader("Range"))
+    }
+
+    @Test fun sourceFallbackLearnsPerNetworkAndHonorsManualSelection() {
+        repeat(5) { index ->
+            reply("""{"MediaSources":[{"Path":"/audio$index"}]}""")
+            if (index == 0) server.enqueue(MockResponse().setResponseCode(503)) else reply("music")
+        }
+        assertEquals("music",stream("first"))
+        assertEquals("ep_22",PortalRouting.active("first"))
+        assertEquals("music",stream("again"))
+        assertEquals("music",stream("other",network = "cellular"))
+        assertEquals("music",stream("pin","ep_11"))
+        for (id in listOf(11,22,22,11,11)) {
+            assertEquals("/emby/Items/ep_$id/PlaybackInfo?WebPortal=1",server.takeRequest().path)
+            server.takeRequest()
+        }
+    }
+
+    @Test fun noCrossSourceByteSplicingOrPermissionRetries() {
+        reply("""{"MediaSources":[{"Path":"/audio"}]}""")
+        reply("ok")
+        assertEquals("ok",stream("partial"))
+        reply("""{"MediaSources":[{"Path":"/audio"}]}""")
+        server.enqueue(MockResponse().setResponseCode(503))
+        assertTrue(runCatching { stream("partial",range = "bytes=1024-") }.isFailure)
+        assertEquals(4,server.requestCount)
+        server.enqueue(MockResponse().setResponseCode(403))
+        val failure = runCatching { stream("denied") }.exceptionOrNull()
+        assertEquals(403,(failure as ApiFailure).status)
+        assertEquals(5,server.requestCount)
+    }
+
+    @Test fun routeMetadataSurvivesIndexAndSkipsLockedSources() = runBlocking {
+        reply("""{"items":[{"id":1,"title":"歌","category":"MUSIC","sources":[
+            {"id":11,"name":"线路一"},{"id":12,"name":"线路三","locked":true},
+            {"id":22,"name":"线路二"}]}],"hasMore":false}""")
+        val song = api.load(Query(Kind.ALL)).items.single()
+        assertEquals(alternatives,song.portalRoutes)
+        assertEquals(alternatives,unpackEntries(packEntries(listOf(song))).single().portalRoutes)
+    }
+
+    @Test fun emptyChunkedResponseDoesNotWinAndManualModeDoesNotSwitchSource() {
+        reply("""{"MediaSources":[{"Path":"/empty"},{"Path":"/good"}]}""")
+        server.enqueue(MockResponse().setChunkedBody("",1))
+        reply("audio")
+        assertEquals("audio",stream("empty","ep_22"))
+        assertEquals("ep_22",PortalRouting.active("empty"))
+        reply("""{"MediaSources":[{"Path":"/down"}]}""")
+        server.enqueue(MockResponse().setResponseCode(502))
+        assertTrue(runCatching { stream("manual-failed","ep_22") }.isFailure)
+        assertEquals(5,server.requestCount)
+    }
 }

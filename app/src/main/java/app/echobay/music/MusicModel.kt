@@ -757,6 +757,21 @@ class MusicModel(application: Application) : AndroidViewModel(application), Play
         return supportsQuality(song) && source.origin(song.id).account.canTranscodeAudio
     }
 
+    fun selectPortalRoute(id: String) {
+        val p = player ?: return
+        val server = api ?: return
+        val song = p.currentMediaItem?.entry() ?: return
+        if (song.portalRoutes.isEmpty() || (id.isNotEmpty() && song.portalRoutes.none { it.id == id })) return
+        val index = p.currentMediaItemIndex
+        val position = p.currentPosition.coerceAtLeast(0L)
+        val resume = p.playWhenReady || p.playerError != null
+        failure = null
+        p.replaceMediaItem(index,server.media(song,quality,pinned = id))
+        p.seekTo(index,position)
+        p.prepare()
+        p.playWhenReady = resume
+    }
+
     fun changeQuality(value: Int) {
         if (!supportsQuality() || (value != AUTO_QUALITY && value != DIRECT_QUALITY &&
                 (value !in aacRates || !canTranscode()))) return
@@ -815,6 +830,18 @@ class MusicModel(application: Application) : AndroidViewModel(application), Play
     override fun onPlayerError(error: PlaybackException) {
         val p = player ?: return
         val key = p.currentMediaItem?.mediaMetadata?.extras?.getString("session").orEmpty()
+        if (current?.portalRoutes?.isNotEmpty() == true) {
+            // The playback service owns route recovery, including background playback.
+            val original = app.output.playbackError(key) ?: error
+            viewModelScope.launch {
+                delay(500)
+                if (p.playerError != null && p.currentMediaItem?.mediaMetadata?.extras?.getString("session") == key) {
+                    failure = original.playbackMessage(supportsQuality())
+                    expanded = true
+                }
+            }
+            return
+        }
         if (key != previousRetry && error.errorCode in listOf(
                 PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED,
                 PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_TIMEOUT)) {

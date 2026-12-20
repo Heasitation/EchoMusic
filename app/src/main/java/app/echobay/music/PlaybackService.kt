@@ -24,18 +24,23 @@ internal val Uri.isNetworkAudio: Boolean get() = scheme == "http" || scheme == "
 internal val MediaItem.isNetworkAudio: Boolean get() =
     localConfiguration?.uri?.isNetworkAudio ?: (mediaMetadata.extras?.getBoolean("networkAudio") == true)
 
-fun Emby.media(song: Entry, quality: Int): MediaItem {
+fun Emby.media(song: Entry, quality: Int, pinned: String = "", skip: Set<String> = emptySet()): MediaItem {
     val key = UUID.randomUUID().toString().replace("-", "")
     val provider = origin(song.id)
     val id = raw(song.id)
     val target = if (provider.local != null) AUTO_QUALITY else provider.account.playbackQuality(quality)
     val uri = if (provider.local != null) audioUri(id) else {
         if (sources.isNotEmpty() && target > 0) hlsOwners[key] = provider.account
-        val url = provider.stream(id,key,target)
+        val url = provider.stream(id,key,target).withRoutes(song.portalRoutes,pinned,skip)
         Uri.parse(if (sources.isEmpty()) url.toString() else provider.mark(url))
     }
     val extras = Bundle().apply {
         putString("session", key)
+        if (song.portalRoutes.isNotEmpty()) {
+            putString("ccRoutes",song.portalRoutes.packRoutes().toString())
+            putString("ccPinned",pinned)
+            putStringArrayList("ccSkipped",ArrayList(skip))
+        }
         putBoolean("networkAudio", uri.isNetworkAudio)
         putLong("duration", song.duration)
         putBoolean("favorite", song.favorite)
@@ -55,7 +60,8 @@ fun MediaItem.entry(): Entry = with(mediaMetadata) {
     Entry(mediaId, title?.toString().orEmpty(), artist?.toString().orEmpty(), albumTitle?.toString().orEmpty(),
         artworkUri?.toString(), extras?.getLong("duration") ?: 0, extras?.getBoolean("favorite") == true,
         extras?.getString("format").orEmpty(), "Audio", 0, extras?.getString("albumId").orEmpty(),
-        signal = TrackSignal.unpack(extras?.getString("signal")?.let { org.json.JSONArray(it) }))
+        signal = TrackSignal.unpack(extras?.getString("signal")?.let { org.json.JSONArray(it) }),
+        portalRoutes = unpackRoutes(extras?.getString("ccRoutes")?.let { org.json.JSONArray(it) }))
 }
 
 class PlaybackService : MediaSessionService(), Player.Listener {
@@ -243,7 +249,40 @@ class PlaybackService : MediaSessionService(), Player.Listener {
         }
     }
 
+    // Reopen a different encode at a time position, never at the previous
+    // file's byte offset. Exclusions travel with this queue item to bound retries.
+    private fun recoverPortal(error: PlaybackException): Boolean {
+        if (error.errorCode !in setOf(PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED,
+                PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_TIMEOUT,PlaybackException.ERROR_CODE_IO_UNSPECIFIED,
+                PlaybackException.ERROR_CODE_IO_BAD_HTTP_STATUS,PlaybackException.ERROR_CODE_PARSING_CONTAINER_MALFORMED,
+                PlaybackException.ERROR_CODE_PARSING_CONTAINER_UNSUPPORTED)) return false
+        val causes = generateSequence<Throwable>(error) { it.cause }.take(12)
+        if (causes.any { (it as? ApiFailure)?.status in setOf(401,403,429) ||
+                (it as? androidx.media3.datasource.HttpDataSource.InvalidResponseCodeException)?.responseCode in setOf(401,403,429) }) return false
+        val item = player.currentMediaItem ?: return false
+        val extras = item.mediaMetadata.extras ?: return false
+        if (!extras.getString("ccPinned").isNullOrEmpty()) return false
+        val key = extras.getString("session") ?: return false
+        val failed = PortalRouting.active(key) ?: return false
+        val song = item.entry()
+        val skip = extras.getStringArrayList("ccSkipped").orEmpty().toSet() + failed
+        if (song.portalRoutes.none { it.id !in skip }) return false
+        val provider = app.api ?: return false
+        val position = player.currentPosition.coerceAtLeast(0L)
+        val index = player.currentMediaItemIndex
+        scope.launch {
+            yield()
+            if (player.playerError !== error || player.currentMediaItem != item ||
+                index != player.currentMediaItemIndex || app.api !== provider) return@launch
+            player.replaceMediaItem(index,provider.media(song,extras.getInt("quality"),skip = skip))
+            player.seekTo(index,position)
+            player.prepare()
+        }
+        return true
+    }
+
     override fun onPlayerError(error: PlaybackException) {
+        if (recoverPortal(error)) return
         if (error.errorCode != PlaybackException.ERROR_CODE_AUDIO_TRACK_INIT_FAILED &&
             error.errorCode != PlaybackException.ERROR_CODE_AUDIO_TRACK_WRITE_FAILED) return
         val item = player.currentMediaItem ?: return

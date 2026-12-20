@@ -14,7 +14,7 @@ import java.io.IOException
 internal fun knownPortal(base: String) = base.toHttpUrlOrNull()?.host == "ccemby.eu.org"
 internal val Account.portalMusic get() = usePortal || knownPortal(base)
 // Keep old route-per-song snapshots out of both individual and mixed libraries.
-internal const val PORTAL_CACHE_SUFFIX = "|portal-tracks-v2"
+internal const val PORTAL_CACHE_SUFFIX = "|portal-tracks-v3"
 internal val Emby.libraryCacheKey get() = if (leaves.any { it.account.portalMusic })
     account.keyId + PORTAL_CACHE_SUFFIX else account.keyId
 
@@ -56,6 +56,12 @@ internal class PortalMusic(private val api: Emby) {
         if (item.has("sources") && sources.isEmpty()) return
         // A media item can hold alternate routes for one song or a collection
         // of distinct tracks. Never group across parent IDs or by song title.
+        val routes = sources.mapNotNull { source ->
+            val label = source.text("name").ifBlank { source.text("title") }
+            val sourceId = source.text("id")
+            if (source.optBoolean("locked") || !validId.matches(sourceId) || !routeLabel.matches(label)) null
+            else PortalRoute("ep_$sourceId",label)
+        }.distinctBy { it.id }
         var routeAdded = false
         for (source in sources.ifEmpty { listOf(item) }) {
             if (source.optBoolean("locked")) continue
@@ -73,7 +79,8 @@ internal class PortalMusic(private val api: Emby) {
             val seconds = if (collection) 0.0 else item.optDouble("durationSeconds",row.optDouble("durationSeconds",0.0))
             result.tracks.add(Entry(key,name,artist,album,api.url("Items/$id/Images/Primary").toString(),
                 (source.optDouble("durationSeconds",seconds) * 1000).toLong(),
-                false,source.text("container").uppercase(),"Audio",0))
+                false,source.text("container").uppercase(),"Audio",0,
+                portalRoutes = if (route) routes else emptyList()))
         }
     }
 
@@ -184,7 +191,7 @@ internal class PortalMusic(private val api: Emby) {
 }
 
 // Resolve only at playback time. Signed gateway URLs must not enter the queue.
-internal fun portalStream(owner: Account, id: String, client: OkHttpClient): HttpUrl {
+internal fun portalStreams(owner: Account, id: String, client: OkHttpClient): List<HttpUrl> {
     if (!validId.matches(id)) throw IOException("无效曲目标识")
     val root = owner.base.trimEnd('/') + "/"
     val url = root + "emby/Items/$id/PlaybackInfo?WebPortal=1"
@@ -197,16 +204,13 @@ internal fun portalStream(owner: Account, id: String, client: OkHttpClient): Htt
             catch (e: org.json.JSONException) { throw IOException("音乐播放信息格式异常",e) }
         val preferred = body.text("PreferredRouteCode")
         val choices = body.rows("MediaSources").filterNot { it.optBoolean("locked") }
-        val source = choices.firstOrNull { preferred.isNotEmpty() && it.text("XRouteCode") == preferred }
-            ?: choices.firstOrNull() ?: throw IOException("没有可用的播放线路")
-        val target = source.text("DirectStreamUrl").ifEmpty { source.text("Path") }
-        val resolved = when {
-            target.startsWith("/") && !target.startsWith("//") -> request.url.resolve(target)
-            else -> target.toHttpUrlOrNull()
-        }
-        if (resolved == null || resolved.username.isNotEmpty() || resolved.password.isNotEmpty() ||
-            (!resolved.isHttps && (request.url.isHttps || resolved.host != request.url.host || resolved.port != request.url.port)))
-            throw IOException("无效的播放线路")
-        return resolved
+        return choices.sortedByDescending { preferred.isNotEmpty() && it.text("XRouteCode") == preferred }
+            .mapNotNull { source ->
+                val target = source.text("DirectStreamUrl").ifEmpty { source.text("Path") }
+                val resolved = if (target.startsWith("/") && !target.startsWith("//")) request.url.resolve(target)
+                    else target.toHttpUrlOrNull()
+                resolved?.takeIf { it.username.isEmpty() && it.password.isEmpty() &&
+                    (it.isHttps || (!request.url.isHttps && it.host == request.url.host && it.port == request.url.port)) }
+            }.distinct()
     }
 }

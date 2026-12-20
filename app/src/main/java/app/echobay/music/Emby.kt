@@ -18,7 +18,7 @@ data class Entry(
     val artwork: String?, val duration: Long, val favorite: Boolean, val format: String,
     val type: String, val number: Int, val albumId: String = "",
     val genres: List<String> = emptyList(), val plays: Int = 0, val rating: Double = 0.0,
-    val signal: TrackSignal = TrackSignal()
+    val signal: TrackSignal = TrackSignal(), val portalRoutes: List<PortalRoute> = emptyList()
 )
 enum class Kind(val label: String) {
     RECENT("最近添加"), NEW_ALBUMS("新入库专辑"), ALL("全部歌曲"), LOCAL("本地音乐"), ALBUMS("专辑"),
@@ -71,11 +71,14 @@ object Network {
         .followRedirects(false).build()
 
     internal val api = base.newBuilder().addInterceptor(Redirects.API).build()
+    private val portalApi = api.newBuilder().callTimeout(10, TimeUnit.SECONDS).build()
     internal val download = base.newBuilder().addInterceptor(Redirects.DOWNLOAD).build()
 
     fun streamClient(account: () -> Account?): OkHttpClient = routedClient { account() }
 
-    fun routedClient(account: (HttpUrl) -> Account?): OkHttpClient = base.newBuilder()
+    fun routedClient(account: (HttpUrl) -> Account?): OkHttpClient = routedClient({ "default" },account)
+
+    internal fun routedClient(network: () -> String, account: (HttpUrl) -> Account?): OkHttpClient = base.newBuilder()
         // Stored covers and queue entries keep their original provider URL. Resolve
         // only that account's Emby path before opening a connection, never redirects.
         .addInterceptor { chain ->
@@ -84,9 +87,7 @@ object Network {
             val url = request.url.toString()
             if (owner != null && owner.portalMusic && request.method == "GET" &&
                 url.startsWith(owner.base.trimEnd('/') + "/emby/Audio/") && request.url.pathSegments.last() == "portal-stream") {
-                val direct = portalStream(owner,request.url.pathSegments.dropLast(1).last(),api)
-                return@addInterceptor chain.proceed(request.newBuilder().url(direct)
-                    .removeHeader("Authorization").removeHeader("X-Emby-Token").build())
+                return@addInterceptor PortalRouting.open(chain,owner,portalApi,network())
             }
             val routed = if (owner != null && owner.endpoint != owner.base && url.startsWith(owner.base + "/emby/")) {
                 request.newBuilder().url(owner.endpoint + url.removePrefix(owner.base)).build()
