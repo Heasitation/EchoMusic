@@ -58,7 +58,8 @@ internal fun Emby.scanLibrary(deep: Boolean): Flow<ScanBatch> = channelFlow {
                     if (sources.isEmpty()) fresh else fresh.map(source::scoped)))
             }
             val problem = try {
-                if (source.local == null) source.catalog.scan(deep,::publish)
+                if (source.account.portalMusic) source.portal.scan(::publish)
+                else if (source.local == null) source.catalog.scan(deep,::publish)
                 else {
                     if (deep) source.local.invalidate()
                     var offset = 0

@@ -1,5 +1,7 @@
 package app.echobay.music
 
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import okhttp3.*
@@ -65,6 +67,44 @@ internal class PortalMusic(private val api: Emby) {
         val category = text("category").uppercase()
         val kind = text("itemKind").uppercase()
         return category in setOf("","MUSIC") && kind !in setOf("LIVE_STREAM","RADIO_STREAM","VOD_SERIES","VOD_MOVIE")
+    }
+
+    // A scan owns its own cursor. Browsing, resource counts and searches must
+    // never reset the pending collections or count a collection as one song.
+    suspend fun scan(emit: suspend (List<Entry>) -> Unit) {
+        val result = Results()
+        var expected = 0
+        var consumed = 0
+        while (true) {
+            currentCoroutineContext().ensureActive()
+            val response = catalog(result.page++)
+            val data = response.optJSONArray("items") ?: throw ApiFailure(502,"音乐目录返回格式异常")
+            if (data.length() == 0) {
+                if (consumed < expected || response.optBoolean("hasMore"))
+                    throw ApiFailure(Issue("D05","音乐目录提前结束，无法确认后续歌曲"))
+                return
+            }
+            val before = result.seen.size
+            var expanded = 0
+            for (row in response.rows("items")) {
+                currentCoroutineContext().ensureActive()
+                val id = row.text("id")
+                if (!validId.matches(id) || !result.seen.add(id) || !row.music() || row.optBoolean("locked")) continue
+                expand(row,result)
+                if (++expanded % 4 == 0 && result.tracks.isNotEmpty() || result.tracks.size >= 100) {
+                    emit(result.tracks.toList())
+                    result.tracks.clear()
+                }
+            }
+            if (result.seen.size == before) throw ApiFailure(Issue("D04","服务端重复返回音乐目录"))
+            if (result.tracks.isNotEmpty()) {
+                emit(result.tracks.toList())
+                result.tracks.clear()
+            }
+            consumed += data.length()
+            expected = maxOf(expected,response.optInt("totalCount",-1))
+            if (response.has("hasMore") && !response.optBoolean("hasMore",true) && consumed >= expected) return
+        }
     }
 
     suspend fun load(query: Query, offset: Int, limit: Int): Page = mutex.withLock {

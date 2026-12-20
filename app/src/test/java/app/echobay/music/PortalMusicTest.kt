@@ -1,6 +1,7 @@
 package app.echobay.music
 
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.flow.toList
 import okhttp3.Request
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
@@ -75,6 +76,25 @@ class PortalMusicTest {
         val rows = api.load(Query(Kind.RECENT))
         assertEquals("ep_2",rows.items.single().id)
         assertEquals(2,server.requestCount)
+    }
+
+    @Test fun scansAllPortalCollectionsIndependentlyOfScrollingAndFiltersLockedSongs() = runBlocking {
+        reply("""{"items":[{"id":1,"category":"MUSIC","sources":[{"id":11,"name":"One"},{"id":12,"name":"Two"}]}]}""")
+        reply("""{"items":[{"id":2,"category":"MUSIC","locked":true},{"id":3,"category":"MOVIE"}],"hasMore":true}""")
+        reply("""{"items":[{"id":4,"category":"MUSIC"}],"hasMore":false}""")
+        reply("""{"item":{"id":4,"category":"MUSIC","sources":[{"id":12,"name":"Two"},{"id":13,"name":"Three"},{"id":14,"name":"Four","locked":true}]}}""")
+        val events = api.scanLibrary(true).toList()
+        assertNull(events.last().problem)
+        assertEquals(listOf("ep_11","ep_12","ep_13"),events.flatMap { it.rows }.map { it.id })
+        for (page in 1..3) assertEquals(page.toString(),server.takeRequest().requestUrl!!.queryParameter("page"))
+        assertEquals("/api/user/media/4",server.takeRequest().path)
+    }
+
+    @Test fun stuckPortalIsReportedAsPartial() = runBlocking {
+        repeat(2) { reply("""{"items":[{"id":9,"category":"MUSIC","sources":[{"id":10,"name":"A"}]}],"hasMore":true}""") }
+        val events = api.scanLibrary(true).toList()
+        assertEquals(1,events.flatMap { it.rows }.size)
+        assertTrue(events.last().problem!!.startsWith("D04"))
     }
 
     @Test fun countsKeepDirectoriesSeparateFromTracks() = runBlocking {
