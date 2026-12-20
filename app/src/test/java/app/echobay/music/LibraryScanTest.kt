@@ -68,6 +68,25 @@ class LibraryScanTest {
         }
     }
 
+    @Test fun parentOnlyCatalogCanRecoverFromMissingRootRoute() = runBlocking {
+        MockWebServer().use { web ->
+            web.dispatcher = object : Dispatcher() {
+                override fun dispatch(request: RecordedRequest): MockResponse {
+                    val url = request.requestUrl!!
+                    if (url.encodedPath.endsWith("/Views"))
+                        return MockResponse().setBody("""{"Items":[{"Id":"p","CollectionType":"music"}]}""")
+                    if (url.queryParameter("ParentId") == null) return MockResponse().setResponseCode(404)
+                    val items = if (url.queryParameter("StartIndex") == "0") song("track") else ""
+                    return MockResponse().setBody("""{"Items":[$items]}""")
+                }
+            }
+            web.start()
+            val events = provider(web).scanLibrary(false).toList()
+            assertNull(events.last().problem)
+            assertEquals("track",events.flatMap { it.rows }.single().id)
+        }
+    }
+
     @Test fun repeatAndPrematureEmptyDoNotHideOtherProvidersOrCountAsSuccess() = runBlocking {
         MockWebServer().use { web ->
             web.dispatcher = object : Dispatcher() {

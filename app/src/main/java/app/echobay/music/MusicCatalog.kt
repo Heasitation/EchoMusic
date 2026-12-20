@@ -90,7 +90,14 @@ internal class MusicCatalog(private val api: Emby) {
             if (!supported) throw last ?: ApiFailure(Issue("D03","未提供音乐列表"))
             return false
         }
-        val rootFound = walk(null)
+        var rootFailure: ApiFailure? = null
+        val rootFound = try { walk(null) } catch (e: ApiFailure) {
+            // Some accounts expose songs only through ParentId. On a manual
+            // scan also try those libraries after a broken root page.
+            if (e.status !in setOf(400,404,405,422,501) && !(deep && e.issue.code in setOf("D04","D05"))) throw e
+            rootFailure = e
+            false
+        }
         browseEmpty = !rootFound
         if (!deep && rootFound) return
         val views = try { api.request("Users/${api.account.user}/Views").getJSONArray("Items") }
@@ -105,15 +112,18 @@ internal class MusicCatalog(private val api: Emby) {
             view.optString("Id").takeIf { it.isNotBlank() && it != "null" }
         }.distinct()
         var problem: Exception? = null
+        var parentFound = false
         for (parent in parents) {
-            try { if (walk(parent)) browseEmpty = false }
+            try { if (walk(parent)) parentFound = true }
             catch (e: CancellationException) { throw e }
             catch (e: Exception) {
                 if (e is ApiFailure && e.status in setOf(401,429)) throw e
                 problem = e
             }
         }
+        if (parentFound) browseEmpty = false
         problem?.let { throw it }
+        rootFailure?.let { if (!parentFound || it.issue.code in setOf("D04","D05")) throw it }
     }
 
     suspend fun load(kind: Kind, args: Map<String,String>, offset: Int, limit: Int): Page {
