@@ -233,7 +233,9 @@ import kotlinx.coroutines.*
         Button({ confirm(selected.values.flatten()) },enabled = selected.isNotEmpty()) { Text("导入 ${selected.size} 首") }
     }
     if (page.busy) LinearProgressIndicator(Modifier.fillMaxWidth().height(2.dp),color = Accent)
-    page.error?.let { PulseTextButton({ model.ensurePage(page,true) }) { Text("$it · 点击重试") } }
+    page.error?.let { PulseTextButton({
+        if (kind == Kind.ALL) model.rescanLibrary() else model.ensurePage(page,true)
+    }) { Text("$it · 点击重试") } }
     key(kind,text) {
         IndexedSongList(matches, letters, if (page.busy) null else "没有找到音乐") { song ->
             val choices = options(song)

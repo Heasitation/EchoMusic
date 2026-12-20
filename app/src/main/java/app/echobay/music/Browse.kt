@@ -90,6 +90,7 @@ private enum class SettingsPage { SERVICES, PREFERENCES }
                 PulseIconButton({ settings = SettingsPage.SERVICES }) { ProviderIcon(account, "切换服务") }
             }
         }
+        if (query?.kind == Kind.ALL) ScanBar(model,model.page(query))
         if (tab == 1 && top == null) {
             TextField(search, { search = it }, Modifier.fillMaxWidth().padding(horizontal = 18.dp).padding(bottom = 10.dp),
                 singleLine = true, shape = Round, placeholder = { Text("搜索歌曲") },
@@ -191,10 +192,8 @@ private enum class SettingsPage { SERVICES, PREFERENCES }
     val page = remember(model.api, query) { model.page(query) }
     val scope = rememberCoroutineScope()
     val grid = query.kind.grid
-    // A portal page may contain many collections. Fetch their tracks on scroll.
-    val indexed = query.kind.indexable && !(query.kind == Kind.ALL &&
-        model.api?.leaves?.any { it.account.portalMusic } == true)
-    val indexData = page.letters ?: if (indexed && visible) rememberLetters(page.items,grid) else null
+    val indexed = query.kind.indexable
+    val indexData = page.letters ?: if (indexed && visible && !page.scanning) rememberLetters(page.items,grid) else null
     val rows = indexData?.songs ?: page.items
     val groups = indexData?.groups.orEmpty()
     val latestRows by rememberUpdatedState(rows)
@@ -246,7 +245,8 @@ private enum class SettingsPage { SERVICES, PREFERENCES }
     }
     PullToRefreshBox(refreshing, {
         if (home) model.refreshCharts(true)
-        scope.launch { refreshing = true; try { page.load(model, manual = true, indexed = indexed) } finally { refreshing = false } }
+        if (query.kind == Kind.ALL) model.rescanLibrary()
+        else scope.launch { refreshing = true; try { page.load(model, manual = true, indexed = indexed) } finally { refreshing = false } }
     }) {
         LazyColumn(Modifier.fillMaxSize(), state = page.scroll,
             contentPadding = PaddingValues(bottom = 18.dp)) {
@@ -373,7 +373,10 @@ private enum class SettingsPage { SERVICES, PREFERENCES }
                     if (page.busy && !refreshing && rows.isEmpty()) CircularProgressIndicator(Modifier.size(26.dp), strokeWidth = 3.dp)
                     else if (page.error != null) {
                         Text(page.error.orEmpty(), color = Soft)
-                        PulseTextButton({ scope.launch { page.load(model, manual = true, indexed = indexed) } }) { Text("重试") }
+                        PulseTextButton({
+                            if (query.kind == Kind.ALL) model.rescanLibrary()
+                            else scope.launch { page.load(model, manual = true, indexed = indexed) }
+                        }) { Text("重试") }
                     } else if (rows.isEmpty() && !refreshing) {
                         Spacer(Modifier.height(40.dp))
                         Icon(Icons.Rounded.LibraryMusic, null, Modifier.size(48.dp), tint = Soft)
@@ -403,7 +406,7 @@ private enum class SettingsPage { SERVICES, PREFERENCES }
                 layout(constraints.maxWidth,constraints.maxHeight) { body.placeRelative(0,top) }
             })) { LetterRail(groups,page.scroll,leading) }
         }
-        if (page.indexedCount > 0 && page.total > page.indexedCount) {
+        if (!page.scanning && page.indexedCount > 0 && page.total > page.indexedCount) {
             LinearProgressIndicator(progress = { page.indexedCount.toFloat() / page.total.coerceAtLeast(1) },
                 modifier = Modifier.align(Alignment.TopCenter).fillMaxWidth().height(2.dp),color = Accent)
         }

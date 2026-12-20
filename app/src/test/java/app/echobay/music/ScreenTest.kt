@@ -490,6 +490,51 @@ class ScreenTest {
         } finally { server.shutdown() }
     }
 
+    @Test fun manualScanCountsSourcesMergesRecordingsAndProtectsPreviousSnapshot() {
+        MockWebServer().use { web ->
+            val failed = java.util.concurrent.atomic.AtomicBoolean(false)
+            web.dispatcher = object : Dispatcher() {
+                override fun dispatch(request: RecordedRequest): MockResponse {
+                    val url = request.requestUrl!!
+                    if (url.encodedPath.endsWith("/Views"))
+                        return MockResponse().setBody("""{"Items":[{"Id":"music","CollectionType":"music"}]}""")
+                    if (url.queryParameter("StartIndex") != "0") return MockResponse().setBody("""{"Items":[]}""")
+                    val user = url.pathSegments[2]
+                    if (failed.get() && user == "two") return MockResponse().setResponseCode(503)
+                    val name = if (url.queryParameter("ParentId") == null) "shared" else user
+                    return MockResponse().setBody("""{"Items":[{"Id":"$name","Name":"$name","Artists":["artist"],"Type":"Audio","RunTimeTicks":1800000000}]}""")
+                }
+            }
+            web.start()
+            val sources = listOf("one","two").map { Emby(Account(web.url("/").toString(),it,it,it,"device")) }
+            model.api = combine(sources)
+            model.profiles = Profiles(sources.map { it.account })
+            val page = model.page(Query(Kind.ALL))
+            compose.setContent { MaterialTheme(colorScheme = theme) { ScanBar(model,page) } }
+            fun scan() {
+                compose.onNodeWithText("全库扫描").performClick()
+                compose.waitUntil(12000) {
+                    Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
+                    !page.busy && page.scanSources.size == 2
+                }
+            }
+            scan()
+            compose.onNodeWithText("合计 4 首 · 合并后 3 首").assertIsDisplayed()
+            Assert.assertEquals(2,page.variants.values.single().size)
+            val songs = page.items
+            failed.set(true)
+            scan()
+            Assert.assertEquals(songs,page.items)
+            Assert.assertNotNull(page.error)
+            compose.onNodeWithText("扫描未完成，保留上次完整曲库").performClick()
+            compose.onNodeWithText("HTTP 503",substring = true).assertIsDisplayed()
+            compose.onNodeWithText("关闭").performClick()
+            failed.set(false)
+            scan()
+            Assert.assertNull(page.error)
+        }
+    }
+
     @Test fun dragToFInFullLibrary() {
         val server = MockWebServer()
         val covers = List(6) { File(java.net.URI(cover(it))).readBytes() }

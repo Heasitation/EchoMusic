@@ -13,6 +13,7 @@ import coil.imageLoader
 import kotlinx.coroutines.*
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.sync.withPermit
 
 class MusicModel(application: Application) : AndroidViewModel(application), Player.Listener {
@@ -125,6 +126,7 @@ class MusicModel(application: Application) : AndroidViewModel(application), Play
     internal var userLists = app.userLists
     init { viewModelScope.launch { userLists.load() } }
     private val pages = android.util.LruCache<Query,Collection>(36)
+    private var allSongs = Collection(Query(Kind.ALL))
     private var homePage = Collection(Query(Kind.RECENT))
     internal var charts = PublicCharts(folder = java.io.File(app.cacheDir,"charts"))
     internal var boards by mutableStateOf<List<ChartBoard>>(emptyList())
@@ -138,10 +140,20 @@ class MusicModel(application: Application) : AndroidViewModel(application), Play
 
     private var pageJob = SupervisorJob(viewModelScope.coroutineContext[Job])
     private val pageScope get() = CoroutineScope(viewModelScope.coroutineContext + pageJob)
-    fun page(query: Query): Collection = if (query.kind == Kind.RECENT) homePage else pages.get(query) ?: Collection(query).also { pages.put(query,it) }
+    fun page(query: Query): Collection = when (query.kind) {
+        Kind.RECENT -> homePage
+        Kind.ALL -> allSongs
+        else -> pages.get(query) ?: Collection(query).also { pages.put(query,it) }
+    }
+
+    internal fun rescanLibrary() {
+        val page = allSongs
+        if (!page.busy) pageScope.launch { page.load(this@MusicModel,manual = true,indexed = true) }
+    }
 
     fun ensurePage(page: Collection, indexed: Boolean = false) {
         pageScope.launch {
+            if (page.scanning || page.stopped) return@launch
             if (indexed) while (page.busy) delay(50)
             page.load(this@MusicModel,indexed = indexed)
         }
@@ -553,6 +565,7 @@ class MusicModel(application: Application) : AndroidViewModel(application), Play
             pageJob = SupervisorJob(viewModelScope.coroutineContext[Job])
             pages.evictAll()
             homePage = Collection(Query(Kind.RECENT))
+            allSongs = Collection(Query(Kind.ALL))
             chartTime = 0L
             matching = null
             missed = null
@@ -846,8 +859,121 @@ class Collection(val query: Query) {
         }
     }
 
+    internal var scanSources by mutableStateOf<Map<String,ScanSource>>(emptyMap())
+        private set
+    internal var scannedSongs by mutableIntStateOf(0)
+        private set
+    internal var scanMessage by mutableStateOf<String?>(null)
+        private set
+    internal var scanning by mutableStateOf(false)
+        private set
+    internal var stopped by mutableStateOf(false)
+        private set
+    private var scanJob: Job? = null
+    private var hasFullIndex = false
+    private var readIndex = false
+    private var includeViews = false
+    internal fun cancelScan() {
+        if (scanning) {
+            stopped = true
+            scanJob?.cancel()
+        }
+    }
+
+    private suspend fun publishIndex(api: Emby, rows: List<Entry>) {
+        val (index, alternatives) = withContext(Dispatchers.Default) {
+            val groups = if (api.sources.isNotEmpty()) recordings(rows) else Recordings(rows,emptyMap())
+            letterIndex(groups.songs,false) to groups.variants
+        }
+        letters = index
+        variants = alternatives
+        items = index.songs
+        scannedSongs = rows.size
+        offset = items.size
+        total = offset
+    }
+
+    private suspend fun scanAll(model: MusicModel, api: Emby, manual: Boolean): Unit = coroutineScope {
+        if (busy || (!manual && version == model.libraryVersion && hasFullIndex && error == null)) return@coroutineScope
+        val generation = model.libraryVersion
+        val owner = api.account.keyId
+        val request = ++serial
+        scanJob = coroutineContext[Job]
+        busy = true
+        stopped = false
+        scanning = true
+        error = null
+        notice = null
+        scanMessage = null
+        indexedCount = 0
+        scanSources = api.leaves.associate { it.tag to ScanSource() }
+        val collected = ArrayList<Entry>()
+        try {
+            if (!readIndex) {
+                val cached = model.library.readIndex(owner)
+                if (cached != null) {
+                    publishIndex(api,cached)
+                    hasFullIndex = true
+                    includeViews = true
+                }
+                readIndex = true
+            }
+            includeViews = includeViews || manual
+            var published = 0
+            api.scanLibrary(includeViews).collect { batch ->
+                ensureActive()
+                if (serial != request || api !== model.api) throw CancellationException()
+                val before = scanSources.getValue(batch.tag)
+                scanSources = scanSources + (batch.tag to ScanSource(before.count + batch.rows.size,
+                    batch.finished,batch.problem))
+                collected.addAll(batch.rows)
+                indexedCount = collected.size
+                // Expose useful batches immediately without re-sorting the entire library per request.
+                if (!hasFullIndex && collected.size > items.size &&
+                    (published == 0 || collected.size - published >= 800)) {
+                    items = collected.toList()
+                    letters = null
+                    variants = emptyMap()
+                    published = collected.size
+                }
+            }
+            val failed = scanSources.values.filter { it.problem != null }
+            if (failed.isNotEmpty()) {
+                error = if (scanSources.size == 1) failed.first().problem else "${failed.size} 个来源扫描未完成"
+                scanMessage = if (hasFullIndex) "扫描未完成，保留上次完整曲库" else "扫描未完成，仅显示已读取歌曲"
+                if (!hasFullIndex) publishIndex(api,collected)
+                return@coroutineScope
+            }
+            publishIndex(api,collected)
+            hasFullIndex = true
+            version = generation
+            loadedRevision = model.revision
+            hydrated = true
+            model.save(this@Collection)
+            model.warmRows(this@Collection)
+            if (!model.library.writeIndex(owner,collected)) scanMessage = "本次曲库未能写入缓存"
+        } catch (e: CancellationException) {
+            scanMessage = if (hasFullIndex) "已停止，保留完整曲库" else "已停止扫描"
+            error = scanMessage
+            throw e
+        } catch (e: Exception) {
+            error = e.userMessage()
+            scanMessage = "扫描未完成"
+        } finally {
+            scanJob = null
+            busy = false
+            scanning = false
+            indexedCount = 0
+        }
+    }
+
     suspend fun load(model: MusicModel, append: Boolean = false, manual: Boolean = false, indexed: Boolean = false) {
         val api = model.api ?: return
+        if (query.kind == Kind.ALL) {
+            if (indexed || manual) return scanAll(model,api,manual)
+            // Background warming may never replace a full or partial scan with 50 rows.
+            if (scanSources.isNotEmpty()) return
+        }
         if (busy && !manual || append && !more) return
         if (!manual && !append && loadedRevision == model.revision && error == null && (!indexed || letters != null)) return
         if (manual) api.leaves.forEach { it.local?.invalidate() }
@@ -931,7 +1057,7 @@ class Collection(val query: Query) {
                             indexedCount = rowsById.size
                         }
                         val rows = rowsById.values.toList()
-                        val groups = if (api.sources.isNotEmpty() && query.kind in setOf(Kind.ALL,Kind.SEARCH))
+                        val groups = if (api.sources.isNotEmpty() && query.kind == Kind.SEARCH)
                             recordings(rows) else Recordings(rows,emptyMap())
                         letterIndex(groups.songs,query.kind.grid) to groups.variants
                     }
