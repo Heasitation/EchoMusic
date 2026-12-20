@@ -971,8 +971,13 @@ class ScreenTest {
         kotlinx.coroutines.runBlocking { store.load() }
         MockWebServer().use { web ->
             web.dispatcher = object : Dispatcher() {
-                override fun dispatch(request: RecordedRequest) = MockResponse().setBody(
-                    """{"Items":[{"Id":"audio1","Name":"星海","Artists":["云"],"Type":"Audio","Container":"flac"}],"TotalRecordCount":1}""")
+                override fun dispatch(request: RecordedRequest): MockResponse {
+                    val start = request.requestUrl!!.queryParameter("StartIndex")?.toInt() ?: 0
+                    val rows = if (start == 0)
+                        """{"Id":"audio1","Name":"星海","Artists":["云"],"Type":"Audio","Container":"flac"}"""
+                    else ""
+                    return MockResponse().setBody("""{"Items":[$rows],"TotalRecordCount":1}""")
+                }
             }
             model.api = Emby(Account(web.url("/music").toString(),"demo","user","test","device"))
             compose.setContent { MaterialTheme(colorScheme = theme) { UserListSheet(model,emptyList(),{}) } }
@@ -980,7 +985,10 @@ class ScreenTest {
             compose.onNodeWithText("新歌单名称").performTextInput("外部精选")
             compose.onNodeWithText("粘贴曲目列表").performTextInput("星海 - 云\n失落 - 路\n星海 - 云")
             compose.onNodeWithText("开始匹配").performClick()
-            settle()
+            compose.waitUntil(10000) {
+                Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
+                compose.onAllNodesWithText("匹配 1 首").fetchSemanticsNodes().isNotEmpty()
+            }
             compose.onNodeWithText("匹配 1 首").assertIsDisplayed()
             compose.onNodeWithText("未导入 2").performClick()
             compose.onNodeWithText("曲库中没有这首歌").assertIsDisplayed()
