@@ -187,10 +187,10 @@ class MusicModel(application: Application) : AndroidViewModel(application), Play
     }
 
     fun save(page: Collection) {
-        val account = api?.account ?: return
+        val owner = api?.libraryCacheKey ?: return
         val home = page.query.kind == Kind.RECENT
         val data = ShelfSnapshot(page.items, page.albums, page.total, if (home) discovery else null, chartTime)
-        pageScope.launch { library.write(account.keyId, page.query, data) }
+        pageScope.launch { library.write(owner, page.query, data) }
     }
 
     private fun warmHome() {
@@ -536,7 +536,10 @@ class MusicModel(application: Application) : AndroidViewModel(application), Play
         resources.remove(account.keyId)
         countErrors.remove(account.keyId)
         countedAt.remove(account.keyId)
-        app.work.launch { library.discard(account.keyId) }
+        app.work.launch {
+            library.discard(account.keyId)
+            library.discard(account.keyId + PORTAL_CACHE_SUFFIX)
+        }
         if (!expired && old != null) app.submit { old.logout() }
         if (expired) {
             val selected = api?.account
@@ -896,7 +899,7 @@ class Collection(val query: Query) {
     private suspend fun scanAll(model: MusicModel, api: Emby, manual: Boolean): Unit = coroutineScope {
         if (busy || (!manual && version == model.libraryVersion && hasFullIndex && error == null)) return@coroutineScope
         val generation = model.libraryVersion
-        val owner = api.account.keyId
+        val owner = api.libraryCacheKey
         val request = ++serial
         scanJob = coroutineContext[Job]
         busy = true
@@ -986,7 +989,7 @@ class Collection(val query: Query) {
         error = null
         try {
             if (!hydrated && !append) {
-                val saved = model.library.read(api.account.keyId, query)
+                val saved = model.library.read(api.libraryCacheKey, query)
                 if (serial != request || api !== model.api) return
                 hydrated = true
                 if (saved != null) {

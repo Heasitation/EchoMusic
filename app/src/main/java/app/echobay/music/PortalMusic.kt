@@ -13,6 +13,13 @@ import java.io.IOException
 
 internal fun knownPortal(base: String) = base.toHttpUrlOrNull()?.host == "ccemby.eu.org"
 internal val Account.portalMusic get() = usePortal || knownPortal(base)
+// Keep old route-per-song snapshots out of both individual and mixed libraries.
+internal const val PORTAL_CACHE_SUFFIX = "|portal-tracks-v2"
+internal val Emby.libraryCacheKey get() = if (leaves.any { it.account.portalMusic })
+    account.keyId + PORTAL_CACHE_SUFFIX else account.keyId
+
+// Match the entire label. A song such as “线路上的风景” is a real track.
+private val routeLabel = Regex("""(?:线路|線路)\s*[0-9０-９零〇一二三四五六七八九十百两]+""")
 private val validId = Regex("[a-zA-Z0-9_-]+")
 private fun JSONObject.text(key: String) = if (isNull(key)) "" else optString(key).trim()
 private fun JSONObject.rows(key: String) = optJSONArray(key)?.let { a ->
@@ -49,16 +56,25 @@ internal class PortalMusic(private val api: Emby) {
         val title = item.text("title").ifEmpty { row.text("title") }
         val sources = item.rows("sources")
         if (item.has("sources") && sources.isEmpty()) return
+        // A media item can hold alternate routes for one song or a collection
+        // of distinct tracks. Never group across parent IDs or by song title.
+        var routeAdded = false
         for (source in sources.ifEmpty { listOf(item) }) {
             if (source.optBoolean("locked")) continue
             val sourceId = source.text("id")
             val key = if (sources.isEmpty()) id else if (validId.matches(sourceId)) "ep_$sourceId" else continue
-            val name = source.text("name").ifBlank { source.text("title") }.ifBlank { title }
+            val label = source.text("name").ifBlank { source.text("title") }
+            val route = sources.isNotEmpty() && routeLabel.matches(label)
+            if (route && routeAdded) continue
+            val name = if (route) title else label.ifBlank { title }
             if (name.isBlank() || !result.ids.add(key)) continue
-            val artist = source.text("artist").ifBlank { item.text("artist") }
-            result.tracks.add(Entry(key,name,artist,if (sources.size > 1) title else item.text("album"),
-                api.url("Items/$id/Images/Primary").toString(),
-                (source.optDouble("durationSeconds",if (sources.size <= 1) item.optDouble("durationSeconds",0.0) else 0.0) * 1000).toLong(),
+            if (route) routeAdded = true
+            val artist = source.text("artist").ifBlank { item.text("artist") }.ifBlank { row.text("artist") }
+            val collection = !route && sources.size > 1
+            val album = if (collection) title else item.text("album").ifBlank { row.text("album") }
+            val seconds = if (collection) 0.0 else item.optDouble("durationSeconds",row.optDouble("durationSeconds",0.0))
+            result.tracks.add(Entry(key,name,artist,album,api.url("Items/$id/Images/Primary").toString(),
+                (source.optDouble("durationSeconds",seconds) * 1000).toLong(),
                 false,source.text("container").uppercase(),"Audio",0))
         }
     }

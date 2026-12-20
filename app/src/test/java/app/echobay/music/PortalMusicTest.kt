@@ -104,4 +104,44 @@ class PortalMusicTest {
             {"id":4,"category":"MUSIC","sources":[{"id":6,"name":"E"}]}],"hasMore":true}""")
         assertEquals(listOf("歌曲" to "≥ 5","音乐目录" to "99"),api.resources().musicTotals())
     }
+
+    @Test fun onlyLibrariesContainingPortalTracksNeedAFreshCache() {
+        val standard = Emby(api.account.copy(user = "other",usePortal = false))
+        val mixed = combine(listOf(standard,api))
+        assertEquals(standard.account.keyId,standard.libraryCacheKey)
+        assertNotEquals(api.account.keyId,api.libraryCacheKey)
+        assertNotEquals(mixed.account.keyId,mixed.libraryCacheKey)
+    }
+
+    @Test fun routeLabelsAreNotTracksAcrossBrowseSearchScanAndStats() = runBlocking {
+        val page = """{"items":[
+            {"id":1,"category":"MUSIC","title":"可否不再伤痛","artist":"甲","durationSeconds":180,
+             "sources":[{"id":11,"name":"线路一"},{"id":12,"name":"线路二"},{"id":13,"name":"线路三"}]},
+            {"id":2,"category":"MUSIC","title":"再也遇不到那个对的人",
+             "sources":[{"id":21,"name":"线路一","locked":true},{"id":23,"name":"线路三"},
+                        {"id":24,"name":"线路四"},{"id":22,"name":"线路二"}]}
+        ],"totalCount":2,"hasMore":false}"""
+        repeat(4) { reply(page) }
+        val rows = api.scanLibrary(true).toList().flatMap { it.rows }
+        assertEquals(listOf("可否不再伤痛","再也遇不到那个对的人"),rows.map { it.title })
+        assertEquals(listOf("ep_11","ep_23"),rows.map { it.id })
+        assertEquals("甲",rows.first().artist)
+        assertEquals("",rows.first().album)
+        assertEquals(180000L,rows.first().duration)
+        assertEquals(rows,api.load(Query(Kind.ALL)).items)
+        assertEquals(rows,api.load(Query(Kind.SEARCH,"歌")).items)
+        assertEquals(2L,api.resources().songs)
+    }
+
+    @Test fun detailCanSupplyOneRouteWithoutHidingRealTracksOrNamesakes() = runBlocking {
+        reply("""{"items":[{"id":1,"title":"同名","artist":"甲","category":"MUSIC"},
+            {"id":2,"title":"同名","artist":"乙","sources":[{"id":21,"name":"线路 ２"}]},
+            {"id":3,"title":"精选","sources":[{"id":31,"name":"线路上的风景"},{"id":32,"name":"夜曲"}]},
+            {"id":4,"title":"锁定","sources":[{"id":41,"name":"线路一","locked":true}]}],"hasMore":false}""")
+        reply("""{"item":{"id":1,"sources":[{"id":11,"name":"线路一"}]}}""")
+        val songs = api.load(Query(Kind.RECENT)).items
+        assertEquals(listOf("同名","同名","线路上的风景","夜曲"),songs.map { it.title })
+        assertEquals(listOf("甲","乙"),songs.take(2).map { it.artist })
+        assertEquals("精选",songs.last().album)
+    }
 }
