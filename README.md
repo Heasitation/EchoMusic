@@ -4,7 +4,7 @@ Personal Local And Emby Music Player.
 
 潮音是一款支持多个 Emby 账号与手机本地曲库的 Android 音乐播放器。可单独浏览一个服务，也可以聚合搜索，优先播放本机已有的音乐。应用不提供曲库，无需 Emby 管理员权限。
 
-**Android 9+ · 0.7.3 (13) · 简体中文**　[使用指南与版本记录](docs/guide.md)
+**Android 9+ · 0.7.4 (14) · 简体中文**　[使用指南与版本记录](docs/guide.md)
 
 ## 开始听歌
 
@@ -14,17 +14,13 @@ Personal Local And Emby Music Player.
 - **播放与歌词**　左右滑动封面切歌，上滑查看队列和音频输出参数。点五行歌词展开全文，点歌词行跳转。逐字显示需要歌词本身带有逐字时间戳。
 - **收藏与歌单**　Emby 收藏可与原服务同步。自建歌单保存在手机上，可从收藏、历史和音乐库批量导入。待播预缓存可在设置中调整，不能替代离线下载。
 
-## 在 GitHub 上构建测试版
+## 从 GitHub Actions 下载潮音
 
-向 `main` 提交 PR 或更新 `main` 时，GitHub Actions 自动编译 Debug 和 Preview，运行 Android 单元测试、界面测试和 C++ 音频队列测试。这两种触发方式均不生成 APK。
+登录 GitHub，打开 [Android · 潮音 APK](https://github.com/Heasitation/EchoMusic/actions/workflows/android.yml)，在有附件的运行摘要中点击 **下载潮音 APK**。文件保留 14 天。原应用包名为 `app.echobay.music`，请直接覆盖安装，卸载会清除服务和歌单。
 
-1. 登录 GitHub，打开 [Actions → Android · 检查与测试版 APK](https://github.com/Heasitation/EchoMusic/actions/workflows/android.yml)。
-2. 点击 **Run workflow**，选择 `main` 或本仓库里要验收的开发分支，再点击 **Run workflow**。手动入口需要工作流已合入默认分支，且操作者拥有仓库写入权限。
-3. 等待检查和构建成功，进入该次运行，点击摘要中的 **下载潮音测试版 APK**。也可在 **Artifacts** 下下载 `EchoMusic-preview-<提交短编号>.apk`。文件保留 14 天，摘要附 SHA-256 校验值。
+PR 自动编译并运行 Android 和原生音频测试。更新 main 还会构建普通版。Actions 仅交付源码匹配、版本正确且通过原签名校验的 APK。手动运行可再次交付同一份已签名安装包。工作流不创建标签或 GitHub Release。
 
-**安装提示**　「潮音测试版」使用独立包名 `app.echobay.music.preview` 和调试签名，与「潮音」正式版可同时安装，数据互不共享。不同运行的调试签名可能不同。如果提示签名冲突，只卸载旧的「潮音测试版」再安装。卸载会清除测试版数据。
-
-工作流只读仓库内容，无需提供正式签名密钥、账号或服务器配置。手动构建不会修改正式版本号、创建标签或发布 Release。
+维护者在提交源码后从干净的工作区构建普通版，在本机用原密钥签名并检查安装包。运行 `python3 scripts/actions-apk.py stage /path/to/signed.apk` 上传将要分发的 APK，再提交生成的 `.github/signed-apk.json` 校验记录。脚本需要本机 Android Build Tools 35.0.0 和已登录的 GitHub CLI。签名密钥和密码始终保留在本机。源码改变后，旧安装包不会被当作新构建交付。
 
 ## 从源码构建
 

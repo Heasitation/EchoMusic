@@ -214,7 +214,6 @@ class MainActivity : ComponentActivity() {
             Icon(Icons.Rounded.PhoneAndroid,null,Modifier.size(18.dp))
             Text("  打开本地音乐")
         }
-        Text("使用服务商提供的 Emby 账号登录", color = Soft, fontSize = 13.sp)
     }
 }
 

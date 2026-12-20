@@ -92,8 +92,8 @@ internal class UserLists(private val file: File, private val key: () -> SecretKe
         val key = id ?: UUID.randomUUID().toString()
         val title = value.trim()
         edit { all ->
-            require(title.isNotBlank()) { "请输入歌单名称" }
-            require(all.none { it.id != key && it.name.equals(title,true) }) { "已有同名歌单" }
+            requireInput(title.isNotBlank()) { "请输入歌单名称" }
+            requireInput(all.none { it.id != key && it.name.equals(title,true) }) { "已有同名歌单" }
             if (id == null) listOf(UserList(key,title,emptyList()).adding(rows)) + all
             else all.map { if (it.id == key) UserList(key,title,it.entries) else it }
         }
@@ -104,7 +104,7 @@ internal class UserLists(private val file: File, private val key: () -> SecretKe
     suspend fun add(id: String, songs: List<Entry>): String {
         var result = ""
         edit { all ->
-            require(all.any { it.id == id }) { "歌单已移除" }
+            requireInput(all.any { it.id == id }) { "歌单已移除" }
             all.map { list ->
                 if (list.id != id) list else list.adding(songs).also { updated ->
                     val count = updated.grouped.songs.size - list.grouped.songs.size
@@ -133,7 +133,7 @@ internal fun MusicModel.playList(list: UserList, start: Entry, shuffle: Boolean 
         if (i == requested) index = playable.size
         if (item != null) playable.add(item)
     }
-    if (playable.isEmpty()) { toast("请重新添加歌单对应的服务或授权本地音乐"); return }
+    if (playable.isEmpty()) { toast("S01 · 请重新添加歌单对应的服务或授权本地音乐"); return }
     if (target !== current && current.account != target.account) {
         selectMode(SourceMode.ALL)
         if (api?.account != target.account) return

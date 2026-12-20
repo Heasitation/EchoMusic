@@ -28,6 +28,17 @@ class SongDownloadTest {
         }
     }
 
+    @Test fun writeFailureHasLocalCodeAndHidesFilePath() {
+        MockWebServer().use { web ->
+            web.enqueue(MockResponse().setBody("fLaC"))
+            val failure = runCatching { copyOriginal(song(web).call(),4,
+                { throw java.io.IOException("/private/destination") }) { _,_ -> } }.exceptionOrNull()
+            assertEquals("F07",(failure as ApiFailure).issue.code)
+            assertNull(failure.status)
+            assertFalse(failure.userMessage().contains("private"))
+        }
+    }
+
     @Test fun rejectedDownloadsNeverTryAPlaybackStreamOrWriteAnErrorPage() {
         MockWebServer().use { web ->
             val download = song(web)
@@ -41,6 +52,9 @@ class SongDownloadTest {
                 val error = runCatching { copyOriginal(download.call(),if (i == 4) 7 else 0,
                     { error("unexpected write") }) { _,_ -> } }.exceptionOrNull()
                 assertTrue(error is ApiFailure)
+                val expected = listOf("HTTP 403","R06 · HTTP 302","DL01","DL01","DL02")[i]
+                assertEquals(expected,(error as ApiFailure).issue.code)
+                if (i >= 2) assertNull(error.status)
             }
             assertEquals(cases.size,web.requestCount)
         }

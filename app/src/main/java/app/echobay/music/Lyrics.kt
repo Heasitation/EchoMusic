@@ -191,7 +191,7 @@ class LyricLibrary(private val http: OkHttpClient = Network.base,
             val exact = url.encodedPath == onlineBase.encodedPath
             var code = 0
             val request = Request.Builder().url(url).header("Accept","application/json")
-                .header("User-Agent","EchoBay/0.7.3 (Android; app.echobay.music)").build()
+                .header("User-Agent","EchoBay/0.7.5 (Android; app.echobay.music)").build()
             val raw = read(request,if (exact) 512_000 else 2_097_152) { code = it }
             if (code == 429) retryAfter = System.currentTimeMillis()+60_000
             if (raw == null) {

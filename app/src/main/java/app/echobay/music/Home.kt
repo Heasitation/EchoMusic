@@ -7,7 +7,6 @@ import androidx.compose.foundation.lazy.*
 import androidx.compose.foundation.pager.*
 import androidx.compose.foundation.shape.*
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.rounded.AltRoute
 import androidx.compose.material.icons.rounded.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -124,8 +123,9 @@ import kotlin.math.abs
     var removing by remember { mutableStateOf<Account?>(null) }
     var editing by remember { mutableStateOf<Account?>(null) }
     var lineKey by remember { mutableStateOf<String?>(null) }
+    var lineEdit by remember { mutableStateOf<ServerLine?>(null) }
     model.profiles.saved.firstOrNull { it.keyId == lineKey }?.let { account ->
-        LineSettings(model,account) { lineKey = null }
+        LineSettings(model,account,lineEdit) { lineKey = null; lineEdit = null }
         return
     }
     LaunchedEffect(model.profiles.saved) { model.refreshCounts() }
@@ -165,29 +165,22 @@ import kotlin.math.abs
                 Glyph(Icons.Rounded.Edit, "编辑服务备注", Soft, 19) { editing = account }
                 Glyph(Icons.Rounded.RemoveCircleOutline, "移除服务", Soft, 20) { removing = account }
             }
-            Row(Modifier.fillMaxWidth().padding(end = 10.dp, top = 5.dp)
-                .glass(Round,White.copy(.035f),.06f).clickable { lineKey = account.keyId }
-                .padding(horizontal = 12.dp,vertical = 11.dp), verticalAlignment = Alignment.CenterVertically) {
-                Icon(Icons.AutoMirrored.Rounded.AltRoute,"管理线路",Modifier.size(18.dp),tint = Accent)
-                Spacer(Modifier.width(8.dp))
-                Line(if (account.lines.automatic) "线路 · 自动选择" else "线路",13,White,true,Modifier.weight(1f))
-                Line(account.allLines.first { it.url == account.endpoint }.label,13,Soft,
-                    modifier = Modifier.widthIn(max = 140.dp))
-                Icon(Icons.Rounded.ChevronRight,null,Modifier.size(18.dp),tint = Soft)
-            }
             val stats = model.resources[account.keyId]
             val error = model.countErrors[account.keyId]
-            Spacer(Modifier.height(8.dp))
-            if (stats != null) {
-                Row(Modifier.fillMaxWidth().padding(end = 10.dp)) {
+            Row(Modifier.fillMaxWidth().padding(end = 10.dp,top = 6.dp),
+                verticalAlignment = Alignment.CenterVertically) {
+                Box(Modifier.weight(1.4f)) {
+                    LineMenu(model,account) { line -> lineEdit = line; lineKey = account.keyId }
+                }
+                if (stats != null) {
                     stats.musicTotals().forEach { (label, number) ->
                         Column(Modifier.weight(1f), horizontalAlignment = Alignment.CenterHorizontally) {
                             Line(number, 16, if (active) Accent else White, true)
                             Line(label, 12, Soft)
                         }
                     }
-                }
-            } else if (error == null) Text("正在统计…", color = Soft, fontSize = 12.sp)
+                } else if (error == null) Text("正在统计…", color = Soft, fontSize = 12.sp)
+            }
             if (error != null) Text(error, color = Accent, fontSize = 12.sp)
         }
     }

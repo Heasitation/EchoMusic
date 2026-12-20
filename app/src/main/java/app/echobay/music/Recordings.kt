@@ -5,9 +5,21 @@ import org.json.JSONObject
 import java.text.Normalizer
 import kotlin.math.abs
 
-internal fun JSONObject.audioBytes(): Long =
-    optJSONArray("MediaSources")?.optJSONObject(0)?.optLong("Size")?.takeIf { it > 0 }
-        ?: optLong("Size").coerceAtLeast(0)
+internal fun JSONObject.audioSource(): JSONObject? {
+    val sources = optJSONArray("MediaSources") ?: return null
+    val id = optString("Id")
+    if (id.isNotBlank()) for (index in 0 until sources.length()) {
+        val source = sources.optJSONObject(index) ?: continue
+        if (source.optString("Id") == id) return source
+    }
+    return sources.optJSONObject(0)
+}
+
+internal fun JSONObject.audioBytes(): Long {
+    val source = audioSource()
+    if (strm() || source?.strm() == true) return 0
+    return source?.optLong("Size")?.takeIf { it > 0 } ?: optLong("Size").coerceAtLeast(0)
+}
 
 internal fun fileSize(bytes: Long): String {
     if (bytes <= 0) return ""
@@ -29,7 +41,7 @@ data class TrackSignal(val codec: String = "", val bitrate: Int = 0, val depth: 
             a.optInt(2),a.optInt(3),a.optInt(4),a.optString(5),a.optString(6),a.optBoolean(7),a.optLong(8,0).coerceAtLeast(0))
 
         fun from(item: JSONObject): TrackSignal {
-            val source = item.optJSONArray("MediaSources")?.optJSONObject(0)
+            val source = item.audioSource()
             val streams = item.optJSONArray("MediaStreams") ?: source?.optJSONArray("MediaStreams")
             val audio = (0 until (streams?.length() ?: 0)).mapNotNull { streams?.optJSONObject(it) }
                 .firstOrNull { it.optString("Type").equals("Audio",true) }

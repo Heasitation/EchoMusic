@@ -101,7 +101,7 @@ internal class MusicCatalog(private val api: Emby) {
                 if (e is ApiFailure && e.status in listOf(401,403,429)) throw e
                 if (empty != null) browseEmpty = true
                 return@withLock (empty ?: throw (unavailable ?: e)).copy(
-                    notice = "全库没有返回单曲，暂时无法读取此账号的媒体库列表。")
+                    notice = "${e.issue().code} · 全库没有返回单曲，暂时无法读取此账号的媒体库列表。")
             }
             var music = 0
             val parents = (0 until views.length()).mapNotNull { i ->
@@ -116,7 +116,7 @@ internal class MusicCatalog(private val api: Emby) {
                     if (route != previous) attempt(route)?.let { return@withLock it }
                 }
             }
-            if (empty == null) throw unavailable ?: ApiFailure(404, "服务商未提供歌曲列表接口")
+            if (empty == null) throw unavailable ?: ApiFailure(Issue("D03","服务商未提供歌曲列表接口"))
             selected = null
             browseEmpty = true
             val notice = when {

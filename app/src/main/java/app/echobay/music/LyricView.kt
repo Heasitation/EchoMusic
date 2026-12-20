@@ -48,43 +48,44 @@ private fun Lyrics.transitionMs(index: Int): Int {
 }
 
 @Composable fun LyricPreview(lyrics: Lyrics?, state: LyricState, duration: Long, height: Dp, loading: Boolean, open: () -> Unit) {
-    val active by remember(lyrics, state) { derivedStateOf { lyrics?.active(state.clock.value) ?: -1 } }
-    val start = if (lyrics?.timed == true) active - 1 else 0
+    val active = remember(lyrics,state) { derivedStateOf { lyrics?.active(state.clock.value) ?: -1 } }
     val rowHeight = height / 5
-    // Carry unchanged rows across a line break. Animate their layer positions,
-    // including the outgoing line, without replacing the five text layouts.
-    val top = remember(lyrics) { Animatable(start.toFloat()) }
-    LaunchedEffect(start,lyrics) {
-        if (top.value == start.toFloat()) return@LaunchedEffect
-        if (abs(top.value-start) > 1.6f) top.snapTo(start.toFloat())
-        else top.animateTo(start.toFloat(), tween(lyrics?.transitionMs(active) ?: 290, easing = lineEasing))
+    val top = remember(active) { Animatable(if (lyrics?.timed == true) active.value - 1f else 0f) }
+    var window by remember(top) { mutableIntStateOf(top.value.roundToInt()) }
+    // Both neighbours are already measured. Keep the whole window in place during
+    // motion and only compose the next off-screen row after the slide has ended.
+    LaunchedEffect(active) {
+        if (lyrics?.timed != true) return@LaunchedEffect
+        snapshotFlow { active.value }.collectLatest { index ->
+            val target = index - 1
+            if (abs(top.value - target) > 1.6f) {
+                top.snapTo(target.toFloat())
+            } else if (top.value != target.toFloat()) {
+                // A new timestamp can interrupt the previous animation.
+                if (abs(target - window) > 1) window = top.value.roundToInt()
+                top.animateTo(target.toFloat(), tween(lyrics.transitionMs(index), easing = lineEasing))
+            }
+            window = target
+        }
     }
     Box(Modifier.fillMaxWidth().height(height).clipToBounds()
-        .graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }
-        .drawWithCache {
-            val fade = Brush.verticalGradient(0f to Color.Transparent,.15f to White,.74f to White,1f to Color.Transparent)
-            onDrawWithContent {
-                drawContent()
-                drawRect(fade,blendMode = BlendMode.DstIn)
-            }
-        }.clickable(onClickLabel = "展开完整歌词", onClick = open),
+        .clickable(onClickLabel = "展开完整歌词", onClick = open),
         contentAlignment = Alignment.Center) {
         if (lyrics == null || lyrics.instrumental || lyrics.rows.isEmpty()) {
             if (!loading) Line(if (lyrics?.instrumental == true) "纯音乐" else "暂未找到歌词", 15, White.copy(.62f))
         } else {
             // Keep the next incoming line measured but clipped and hidden from accessibility.
             for (slot in -1..5) {
-                val index = start + slot
+                val index = window + slot
                 val line = lyrics.rows.getOrNull(index) ?: continue
                 key(index) {
-                    val current = index == active && lyrics.timed
                     val end = lyrics.rows.getOrNull(index+1)?.start ?: max(duration,line.start+3500)
                     Box(Modifier.align(Alignment.TopCenter).fillMaxWidth().height(rowHeight)
                         .graphicsLayer { translationY = (index - top.value) * rowHeight.toPx() }
                         .then(if (slot !in 0..4) Modifier.clearAndSetSemantics {} else Modifier),
                         contentAlignment = Alignment.Center) {
-                        SungLine(line,state.clock,end,17.sp,current,.57f,TextAlign.Center,
-                            single = true, past = lyrics.timed && index < active,
+                        SungLine(line,state.clock,end,17.sp,false,.57f,TextAlign.Center,
+                            single = true, previewIndex = index, previewActive = active,
                             previewSlot = if (lyrics.timed) ({ index - top.value }) else null)
                     }
                 }
@@ -223,7 +224,8 @@ private fun Lyrics.transitionMs(index: Int): Int {
 // Ordinary LRC highlights one whole line. Only enhanced LRC has a word mask.
 @Composable private fun SungLine(line: LyricLine, clock: State<Long>, end: Long, font: TextUnit,
                                  active: Boolean, opacity: Float, align: TextAlign, single: Boolean = false,
-                                 past: Boolean = false, previewSlot: (() -> Float)? = null,
+                                 previewIndex: Int = -1, previewActive: State<Int>? = null,
+                                 previewSlot: (() -> Float)? = null,
                                  measured: (TextLayoutResult) -> Unit = {}) {
     val scale = if (single) null else animateFloatAsState(if (active) 1f else .94f,
         tween(240),label = "歌词缩放")
@@ -243,14 +245,16 @@ private fun Lyrics.transitionMs(index: Int): Int {
     // Lay out the entire line once. Move the viewport with the actual glyph
     // bounds, so proportional fonts and timed syllables stay in sync.
     var previewWidth by remember { mutableIntStateOf(Int.MAX_VALUE) }
-    val scroll = remember(line,active,past,clock,end) {
+    fun current() = if (previewActive == null) active else previewIndex == previewActive.value
+    fun past() = previewActive != null && previewIndex < previewActive.value
+    val scroll = remember(line,active,previewIndex,previewActive,clock,end) {
         derivedStateOf {
             val result = layout
             val extra = ((result?.size?.width ?: 0) - previewWidth).coerceAtLeast(0).toFloat()
             when {
                 extra == 0f || result == null || text.isEmpty() -> 0f
-                past -> extra
-                !active -> 0f
+                past() -> extra
+                !current() -> 0f
                 else -> {
                     val fill = line.fill(clock.value,end).coerceIn(0f,text.length.toFloat())
                     val index = fill.toInt().coerceAtMost(text.lastIndex)
@@ -273,7 +277,7 @@ private fun Lyrics.transitionMs(index: Int): Int {
             if (width > previewWidth) {
                 val remaining = width * lineScale(previewSlot?.invoke()) - size.width
                 if (scroll.value > 0f && remaining > .5f) drawRect(left,blendMode = BlendMode.DstIn)
-                if (!past && remaining > scroll.value+.5f) drawRect(right,blendMode = BlendMode.DstIn)
+                if (!past() && remaining > scroll.value+.5f) drawRect(right,blendMode = BlendMode.DstIn)
             }
         }
     }.layout { child, constraints ->
@@ -284,25 +288,30 @@ private fun Lyrics.transitionMs(index: Int): Int {
             placeable.placeWithLayer(0,0) { translationX = -scroll.value }
         }
     }
-    val wordSync = active && line.cues.size >= 2
-    Text(text, color = if (wordSync) White.copy(.63f) else White,
+    val wordSync = line.cues.size >= 2
+    Text(text, color = White,
         fontSize = font, fontWeight = FontWeight.Bold, textAlign = align,
         lineHeight = if (single) TextUnit.Unspecified else font * 1.35f,
         maxLines = if (single) 1 else Int.MAX_VALUE, softWrap = !single,
         onTextLayout = { layout = it },
         modifier = Modifier.fillMaxWidth().then(viewport).graphicsLayer {
-            transformOrigin = TransformOrigin(if (single && !active && (layout?.size?.width ?: 0) > previewWidth) { if (past) 1f else 0f } else origin,.5f)
+            transformOrigin = TransformOrigin(if (single && (layout?.size?.width ?: 0) > previewWidth && !current()) { if (past()) 1f else 0f } else origin,.5f)
             val slot = previewSlot?.invoke()
             scaleX = lineScale(slot)
             scaleY = scaleX
+            if (single && !wordSync) compositingStrategy = CompositingStrategy.ModulateAlpha
             this.alpha = if (slot == null) alpha?.value ?: opacity else {
                 val dim = if (slot < 1f) .29f else .64f - .085f * slot
-                dim + (1f - dim) * emphasis(slot)
+                val fade = min(slot + 1f,5f - slot).coerceIn(0f,1f)
+                (dim + (1f - dim) * emphasis(slot)) * fade
             }
         }.drawWithContent {
-            drawContent()
-            val result = layout ?: return@drawWithContent
-            if (!wordSync || text.isEmpty() || result.layoutInput.text.text != text) return@drawWithContent
+            val result = layout
+            if (!wordSync || !current() || result == null || text.isEmpty() || result.layoutInput.text.text != text) {
+                drawContent()
+                return@drawWithContent
+            }
+            drawText(result,color = White.copy(.63f))
             val fill = line.fill(clock.value,end).coerceIn(0f,text.length.toFloat())
             if (fill <= 0f) return@drawWithContent
             if (fill >= text.length) {

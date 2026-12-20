@@ -63,8 +63,8 @@ import kotlinx.coroutines.*
         scope.launch(Dispatchers.Main.immediate) {
             try { action() }
             catch (e: CancellationException) { throw e }
-            catch (e: IllegalArgumentException) { model.toast(e.message ?: "请检查歌单名称") }
-            catch (_: Exception) { model.toast("无法保存歌单，请解锁手机并检查存储空间") }
+            catch (e: IllegalArgumentException) { model.toast("I03 · " + e.inputHint("请检查歌单名称")) }
+            catch (_: Exception) { model.toast("F08 · 无法保存歌单，请解锁手机并检查存储空间") }
             finally { busy = false }
         }
     }
@@ -122,7 +122,7 @@ import kotlinx.coroutines.*
                     Glyph(Icons.Rounded.DeleteOutline,"删除歌单",Soft,22) { deleting = true }
                 }
             }
-            if (store.failed) PulseTextButton({ scope.launch { store.load() } }) { Text("读取歌单失败，点击重试") }
+            if (store.failed) PulseTextButton({ scope.launch { store.load() } }) { Text("F09 · 读取歌单失败，点击重试") }
             if (!store.loaded || busy) LinearProgressIndicator(Modifier.fillMaxWidth().height(2.dp),color = Accent)
             if (list == null) {
                 if (store.loaded && !adding) SheetAction("导入外部歌单",Icons.Rounded.FileOpen) { external = true }
@@ -233,7 +233,7 @@ import kotlinx.coroutines.*
         Button({ confirm(selected.values.flatten()) },enabled = selected.isNotEmpty()) { Text("导入 ${selected.size} 首") }
     }
     if (page.busy) LinearProgressIndicator(Modifier.fillMaxWidth().height(2.dp),color = Accent)
-    page.error?.let { PulseTextButton({ model.ensurePage(page,true) }) { Text("加载失败，点击重试") } }
+    page.error?.let { PulseTextButton({ model.ensurePage(page,true) }) { Text("$it · 点击重试") } }
     key(kind,text) {
         IndexedSongList(matches, letters, if (page.busy) null else "没有找到音乐") { song ->
             val choices = options(song)
