@@ -79,9 +79,22 @@ object Network {
             val request = chain.request()
             val owner = account(request.url)
             val url = request.url.toString()
-            if (owner != null && owner.endpoint != owner.base && url.startsWith(owner.base + "/emby/")) {
-                chain.proceed(request.newBuilder().url(owner.endpoint + url.removePrefix(owner.base)).build())
-            } else chain.proceed(request)
+            val routed = if (owner != null && owner.endpoint != owner.base && url.startsWith(owner.base + "/emby/")) {
+                request.newBuilder().url(owner.endpoint + url.removePrefix(owner.base)).build()
+            } else request
+            val response = chain.proceed(routed)
+            // Some Emby servers expose only the direct audio stream. Retry once,
+            // keeping the original Range and letting the network interceptor handle auth.
+            if (owner == null || routed.method != "GET" || response.code !in setOf(404,405,501) ||
+                response.priorResponse != null || !routed.url.toString().startsWith(owner.endpoint.trimEnd('/') + "/emby/Audio/") ||
+                routed.url.pathSegments.last() != "universal") return@addInterceptor response
+            response.close()
+            val direct = routed.url.newBuilder().setPathSegment(routed.url.pathSegments.lastIndex, "stream")
+                .query(null).addQueryParameter("Static","true")
+            for (key in listOf("UserId","DeviceId","PlaySessionId",ROUTE)) {
+                routed.url.queryParameter(key)?.let { direct.addQueryParameter(key,it) }
+            }
+            chain.proceed(routed.newBuilder().url(direct.build()).build())
         }
         .addNetworkInterceptor { chain ->
             val request = chain.request()
