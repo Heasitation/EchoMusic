@@ -38,6 +38,16 @@ class MusicModel(application: Application) : AndroidViewModel(application), Play
         }
         if (updateProfiles(profiles,mode)) phoneAllowed = app.canReadSongs() && app.prefs.getBoolean("phone.enabled",false)
     }
+    private fun scanKey(account: Account) = "portal.songs." + digest(account.keyId)
+
+    internal fun recordPortalCount(account: Account, count: Int) {
+        if (!account.portalMusic || account !in profiles.saved) return
+        app.prefs.edit().putInt(scanKey(account),count).apply()
+        val key = account.keyId
+        val previous = resources[key]
+        resources[key] = ResourceCounts(null,null,previous?.directory,portal = true,scannedSongs = count)
+    }
+
     internal fun refreshCounts(force: Boolean = false) {
         val accounts = if (phoneAllowed) profiles.saved + phone.account else profiles.saved
         for (account in accounts) {
@@ -53,7 +63,10 @@ class MusicModel(application: Application) : AndroidViewModel(application), Play
                 try {
                     val result = countSlots.withPermit { server.resources() }
                     if (account in profiles.saved || server.local != null) {
-                        resources[key] = result
+                        resources[key] = if (result.portal && result.songs == null) {
+                            val scanned = app.prefs.getInt(scanKey(account),-1)
+                            result.copy(scannedSongs = scanned.takeIf { it >= 0 })
+                        } else result
                         countedAt[key] = android.os.SystemClock.elapsedRealtime()
                     }
                 } catch (e: CancellationException) { throw e }
@@ -534,6 +547,7 @@ class MusicModel(application: Application) : AndroidViewModel(application), Play
         old?.let { downloads.removeSource(it.tag) }
         if (!expired && old != null) favorites.drop(old)
         resources.remove(account.keyId)
+        app.prefs.edit().remove(scanKey(account)).apply()
         countErrors.remove(account.keyId)
         countedAt.remove(account.keyId)
         app.work.launch {
@@ -929,6 +943,10 @@ class Collection(val query: Query) {
                 val before = scanSources.getValue(batch.tag)
                 scanSources = scanSources + (batch.tag to ScanSource(before.count + batch.rows.size,
                     batch.finished,batch.problem))
+                if (batch.finished && batch.problem == null) {
+                    val source = api.leaves.first { it.tag == batch.tag }
+                    model.recordPortalCount(source.account,scanSources.getValue(batch.tag).count)
+                }
                 collected.addAll(batch.rows)
                 indexedCount = collected.size
                 // Expose useful batches immediately without re-sorting the entire library per request.

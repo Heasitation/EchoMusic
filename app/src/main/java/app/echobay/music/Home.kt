@@ -184,7 +184,10 @@ import kotlin.math.abs
             if (error != null) Text(error, color = Accent, fontSize = 12.sp)
         }
     }
-    if (model.resources.values.any { it.songs == null || it.albums == null })
+    if (model.resources.values.any { it.portal && it.songs == null && it.scannedSongs == null })
+        Text("进入「音乐库 → 全部歌曲」完成全库扫描后显示歌曲数", color = Soft, fontSize = 12.sp,
+            modifier = Modifier.padding(start = 24.dp, top = 4.dp))
+    if (model.resources.values.any { stats -> stats.musicTotals().any { it.second == "—" } })
         Text("— 表示服务商未返回该项统计", color = Soft, fontSize = 12.sp, modifier = Modifier.padding(start = 24.dp, top = 4.dp))
     SheetAction("添加服务", Icons.Rounded.AddCircleOutline) {
         close(); model.loginError = null; model.adding = true

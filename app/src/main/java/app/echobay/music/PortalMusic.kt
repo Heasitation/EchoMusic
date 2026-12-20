@@ -38,8 +38,6 @@ internal class PortalMusic(private val api: Emby) {
         val ids = hashSetOf<String>()
         val tracks = mutableListOf<Entry>()
     }
-    var directoryCount: Long? = null
-        private set
     private val results = linkedMapOf<Query,Results>()
 
     suspend fun catalog(page: Int, keyword: String = ""): JSONObject {
@@ -85,6 +83,27 @@ internal class PortalMusic(private val api: Emby) {
         return category in setOf("","MUSIC") && kind !in setOf("LIVE_STREAM","RADIO_STREAM","VOD_SERIES","VOD_MOVIE")
     }
 
+    // Opening the service picker should never start a full scan or expand a sample.
+    // Only a complete, self-contained directory page can establish a song count.
+    suspend fun resources(): ResourceCounts {
+        val response = catalog(1)
+        val data = response.optJSONArray("items") ?: throw ApiFailure(502,"音乐目录返回格式异常")
+        val total = response.optLong("totalCount",-1).takeIf { it >= data.length() }
+        val more = response.optBoolean("hasMore",true)
+        val summary = ResourceCounts(null,null,total,portal = true)
+        if (more || (total != null && total != data.length().toLong())) return summary
+        val rows = response.rows("items")
+        if (rows.size != data.length()) return summary
+        val result = Results()
+        for (row in rows) {
+            if (!row.music() || row.optBoolean("locked")) continue
+            val id = row.text("id")
+            if (!validId.matches(id) || row.rows("sources").isEmpty()) return summary
+            if (result.seen.add(id)) expand(row,result)
+        }
+        return summary.copy(songs = result.tracks.size.toLong())
+    }
+
     // A scan owns its own cursor. Browsing, resource counts and searches must
     // never reset the pending collections or count a collection as one song.
     suspend fun scan(emit: suspend (List<Entry>) -> Unit) {
@@ -95,6 +114,7 @@ internal class PortalMusic(private val api: Emby) {
             currentCoroutineContext().ensureActive()
             val response = catalog(result.page++)
             val data = response.optJSONArray("items") ?: throw ApiFailure(502,"音乐目录返回格式异常")
+            expected = maxOf(expected,response.optInt("totalCount",-1))
             if (data.length() == 0) {
                 if (consumed < expected || response.optBoolean("hasMore"))
                     throw ApiFailure(Issue("D05","音乐目录提前结束，无法确认后续歌曲"))
@@ -118,7 +138,6 @@ internal class PortalMusic(private val api: Emby) {
                 result.tracks.clear()
             }
             consumed += data.length()
-            expected = maxOf(expected,response.optInt("totalCount",-1))
             if (response.has("hasMore") && !response.optBoolean("hasMore",true) && consumed >= expected) return
         }
     }
@@ -147,8 +166,6 @@ internal class PortalMusic(private val api: Emby) {
                     r.pending.add(row)
                 }
                 val total = response.optInt("totalCount",-1)
-                if (r.page == 1 && query.kind == Kind.ALL)
-                    directoryCount = total.takeIf { it >= r.seen.size }?.toLong()
                 val advances = r.seen.size > before
                 r.more = advances && response.optBoolean("hasMore",
                     if (total >= 0) r.seen.size < total else rows.size == 60)

@@ -102,7 +102,29 @@ class PortalMusicTest {
             {"id":2,"category":"MUSIC","sources":[{"id":4,"name":"C"}]},
             {"id":3,"category":"MUSIC","sources":[{"id":5,"name":"D"}]},
             {"id":4,"category":"MUSIC","sources":[{"id":6,"name":"E"}]}],"hasMore":true}""")
-        assertEquals(listOf("歌曲" to "≥ 5","音乐目录" to "99"),api.resources().musicTotals())
+        assertEquals(listOf("歌曲" to "待扫描","音乐目录" to "99"),api.resources().musicTotals())
+    }
+
+    @Test fun partialPageNeverPresentsEightAsATotalOrFetchesSongDetails() = runBlocking {
+        val songs = (1..8).joinToString { """{"id":$it,"name":"Song $it"}""" }
+        reply("""{"totalCount":11940,"items":[{"id":1,"sources":[$songs]}],"hasMore":true}""")
+        val stats = api.resources()
+        assertNull(stats.songs)
+        assertEquals(listOf("歌曲" to "待扫描","音乐目录" to "11,940"),stats.musicTotals())
+        reply("""{"items":[{"id":1}],"hasMore":false}""")
+        assertEquals(listOf("歌曲" to "待扫描","音乐目录" to "—"),api.resources().musicTotals())
+        assertEquals(2,server.requestCount)
+    }
+
+    @Test fun onlyCompleteDirectoryCanSupplyExactSongTotals() = runBlocking {
+        reply("""{"totalCount":1,"items":[{"id":1,"sources":[{"id":2,"name":"A"},{"id":3,"name":"B"},{"id":4,"locked":true}]}],"hasMore":false}""")
+        assertEquals(listOf("歌曲" to "2","音乐目录" to "1"),api.resources().musicTotals())
+        reply("""{"totalCount":0,"items":[],"hasMore":false}""")
+        assertEquals(0L,api.resources().songs)
+        reply("""{"totalCount":11940,"items":[],"hasMore":false}""")
+        assertNull(api.resources().songs)
+        reply("""{"totalCount":11940,"items":[],"hasMore":false}""")
+        assertTrue(api.scanLibrary(true).toList().last().problem!!.startsWith("D05"))
     }
 
     @Test fun onlyLibrariesContainingPortalTracksNeedAFreshCache() {

@@ -490,6 +490,54 @@ class ScreenTest {
         } finally { server.shutdown() }
     }
 
+    @Test fun portalCountSurvivesRefreshAndPartialRescan() {
+        MockWebServer().use { web ->
+            val first = """{"totalCount":2,"items":[{"id":1,"sources":[{"id":1,"name":"One"}]}],"hasMore":true}"""
+            val last = """{"totalCount":2,"items":[{"id":2,"sources":[{"id":2,"name":"Two"},{"id":3,"name":"Three"}]}],"hasMore":false}"""
+            val broken = java.util.concurrent.atomic.AtomicBoolean(false)
+            web.dispatcher = object : Dispatcher() {
+                override fun dispatch(request: RecordedRequest): MockResponse {
+                    val page = request.requestUrl!!.queryParameter("page")
+                    if (page == "2" && broken.get()) return MockResponse().setResponseCode(503)
+                    return MockResponse().setBody(if (page == "2") last else first)
+                }
+            }
+            web.start()
+            val account = Account(web.url("/").toString(),"demo","user","test","device",usePortal = true)
+            model.profiles = Profiles(listOf(account))
+            model.api = Emby(account)
+            val page = model.page(Query(Kind.ALL))
+            compose.setContent { MaterialTheme(colorScheme = theme) { ScanBar(model,page) } }
+            fun refresh() {
+                compose.runOnIdle { model.refreshCounts(true) }
+                compose.waitUntil(10000) {
+                    Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
+                    model.counting.isEmpty()
+                }
+            }
+            fun scan() {
+                compose.onNodeWithText("全库扫描").performClick()
+                compose.waitUntil(12000) {
+                    Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
+                    !page.busy && page.scanSources.isNotEmpty()
+                }
+            }
+            refresh()
+            Assert.assertEquals("待扫描",model.resources.getValue(account.keyId).musicTotals().first().second)
+            scan()
+            Assert.assertNull(page.error)
+            Assert.assertEquals(3,model.resources.getValue(account.keyId).scannedSongs)
+            broken.set(true)
+            scan()
+            Assert.assertNotNull(page.error)
+            Assert.assertEquals(3,model.resources.getValue(account.keyId).scannedSongs)
+            compose.runOnIdle { model.resources.clear() }
+            refresh()
+            Assert.assertEquals(listOf("上次扫描" to "3 首","音乐目录" to "2"),
+                model.resources.getValue(account.keyId).musicTotals())
+        }
+    }
+
     @Test fun manualScanCountsSourcesMergesRecordingsAndProtectsPreviousSnapshot() {
         MockWebServer().use { web ->
             val failed = java.util.concurrent.atomic.AtomicBoolean(false)
