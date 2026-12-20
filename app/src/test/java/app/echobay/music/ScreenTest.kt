@@ -49,6 +49,23 @@ class ScreenTest {
         file.outputStream().use { bitmap.compress(Bitmap.CompressFormat.PNG, 100, it) }
     }
 
+    @Test fun chartShelfStartsAtLeftWhenEarlierBoardsArriveLate() {
+        fun board(name: String) = ChartBoard(name,listOf(ChartEntry("歌曲","歌手")))
+        val first = board("Apple Music · 中国")
+        val second = board("iTunes · 台湾")
+        val fast = board("Deezer")
+        val last = board("Apple Music · 日本")
+        model.boards = listOf(fast,last)
+        compose.setContent { MaterialTheme(colorScheme = theme) { Column { ChartShelf(model) {} } } }
+        compose.onNodeWithText(fast.name).assertIsDisplayed()
+        compose.runOnIdle { model.boards = listOf(first,second,fast,last) }
+        compose.onNodeWithText(first.name).assertIsDisplayed()
+        compose.onNode(hasScrollToIndexAction()).performScrollToIndex(2)
+        compose.runOnIdle { model.boards = listOf(first,second,fast.copy(stale = true),last) }
+        compose.onNodeWithText(fast.name).assertIsDisplayed()
+        compose.onNodeWithText(first.name).assertIsNotDisplayed()
+    }
+
     @Test fun login() {
         compose.setContent { MaterialTheme(colorScheme = theme) { Surface { Login(model) } } }
         compose.onNodeWithText("使用服务商提供的 Emby 账号登录").assertDoesNotExist()

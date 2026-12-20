@@ -34,7 +34,9 @@ import coil.compose.AsyncImage
         return
     }
     LazyRow(contentPadding = PaddingValues(horizontal = 20.dp),horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-        itemsIndexed(model.boards,key = { _,board -> board.name }) { index,board ->
+        // Feeds arrive out of order. Anchor the shelf by position so a late
+        // leading board stays visible instead of following the first response.
+        itemsIndexed(model.boards) { index,board ->
             val color = listOf(Color(0xff9b385a),Color(0xff394e97),Color(0xff116859),Color(0xff704292),Color(0xffab5a34))[index%5]
             Column(Modifier.fillParentMaxWidth(.82f).glass(RoundedCornerShape(22.dp),color.copy(.46f))
                 .clickable { open(board.name) }.padding(14.dp),verticalArrangement = Arrangement.spacedBy(9.dp)) {
