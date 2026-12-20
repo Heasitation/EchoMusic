@@ -158,6 +158,8 @@ class MainActivity : ComponentActivity() {
     var server by rememberSaveable { mutableStateOf(if (model.adding) "" else model.lastAddress) }
     var name by rememberSaveable { mutableStateOf("") }
     var alias by remember { mutableStateOf("") }
+    var usePortal by rememberSaveable(server) { mutableStateOf(false) }
+    val automaticPortal = knownPortal(if ("://" in server) server.trim() else "https://" + server.trim())
     var password by remember { mutableStateOf("") }
     var visible by remember { mutableStateOf(false) }
     val secure = !server.trim().startsWith("http://", true)
@@ -193,10 +195,15 @@ class MainActivity : ComponentActivity() {
                 leadingIcon = { Icon(Icons.AutoMirrored.Rounded.Label, null) })
         }
         Spacer(Modifier.height(18.dp))
+        Row(Modifier.widthIn(max = 480.dp).fillMaxWidth(),verticalAlignment = Alignment.CenterVertically) {
+            Checkbox(checked = automaticPortal || usePortal, onCheckedChange = { usePortal = it },
+                enabled = !automaticPortal && !model.signingIn)
+            Text(if (automaticPortal) "已识别 CC Play 音乐目录" else "使用 CC Play 音乐目录（仅兼容服务）",fontSize = 14.sp)
+        }
         if (!secure) Text("HTTP 会明文传输账号和密码，建议优先使用服务商的 HTTPS 地址。", color = Color(0xFFFFBA82), fontSize = 13.sp)
         model.loginError?.let { Text(it, color = Accent, fontSize = 14.sp, modifier = Modifier.padding(bottom = 12.dp)) }
         val press = remember { androidx.compose.foundation.interaction.MutableInteractionSource() }
-        Button({ model.login(server, name, password, alias) }, Modifier.widthIn(max = 480.dp).fillMaxWidth().height(54.dp).indication(press,TouchPulse),interactionSource = press,
+        Button({ model.login(server, name, password, alias, usePortal) }, Modifier.widthIn(max = 480.dp).fillMaxWidth().height(54.dp).indication(press,TouchPulse),interactionSource = press,
             enabled = !model.signingIn && server.isNotBlank() && name.isNotBlank()) {
             if (model.signingIn) CircularProgressIndicator(Modifier.size(22.dp), color = White, strokeWidth = 2.dp)
             else Text("连接并登录", fontSize = 17.sp, fontWeight = FontWeight.SemiBold)

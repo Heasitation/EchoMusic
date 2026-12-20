@@ -12,7 +12,7 @@ import org.json.JSONObject
 import java.util.concurrent.TimeUnit
 
 data class Account(val base: String, val name: String, val user: String, val token: String, val device: String,
-                   val lines: ServerLines = ServerLines(), val canTranscodeAudio: Boolean = true)
+                   val lines: ServerLines = ServerLines(), val canTranscodeAudio: Boolean = true, val usePortal: Boolean = false)
 data class Entry(
     val id: String, val title: String, val artist: String, val album: String,
     val artwork: String?, val duration: Long, val favorite: Boolean, val format: String,
@@ -79,6 +79,12 @@ object Network {
             val request = chain.request()
             val owner = account(request.url)
             val url = request.url.toString()
+            if (owner != null && owner.portalMusic && request.method == "GET" &&
+                url.startsWith(owner.base.trimEnd('/') + "/emby/Audio/") && request.url.pathSegments.last() == "portal-stream") {
+                val direct = portalStream(owner,request.url.pathSegments.dropLast(1).last(),api)
+                return@addInterceptor chain.proceed(request.newBuilder().url(direct)
+                    .removeHeader("Authorization").removeHeader("X-Emby-Token").build())
+            }
             val routed = if (owner != null && owner.endpoint != owner.base && url.startsWith(owner.base + "/emby/")) {
                 request.newBuilder().url(owner.endpoint + url.removePrefix(owner.base)).build()
             } else request
@@ -86,7 +92,21 @@ object Network {
             val next = routed.newBuilder().url(clean).removeHeader("X-Emby-Token")
             if (owner != null && clean.toString().startsWith(owner.endpoint.trimEnd('/') + "/emby/"))
                 next.header("X-Emby-Token",owner.token)
-            chain.proceed(next.build())
+            val prepared = next.build()
+            val response = chain.proceed(prepared)
+            // Some Emby servers expose only the direct audio stream. Retry once,
+            // preserving Range and keeping authentication scoped to the configured service.
+            if (owner == null || prepared.method != "GET" || response.code !in setOf(404,405,501) ||
+                response.request.url.newBuilder().removeAllQueryParameters("api_key").build() != prepared.url ||
+                !prepared.url.toString().startsWith(owner.endpoint.trimEnd('/') + "/emby/Audio/") ||
+                prepared.url.pathSegments.last() != "universal") return@addInterceptor response
+            response.close()
+            val direct = prepared.url.newBuilder().setPathSegment(prepared.url.pathSegments.lastIndex, "stream")
+                .query(null).addQueryParameter("Static","true")
+            for (key in listOf("UserId","DeviceId","PlaySessionId")) {
+                prepared.url.queryParameter(key)?.let { direct.addQueryParameter(key,it) }
+            }
+            chain.proceed(prepared.newBuilder().url(direct.build()).build())
         }
         .addInterceptor(Redirects.MEDIA)
         .addNetworkInterceptor { chain ->
@@ -170,7 +190,22 @@ class Emby(account: Account, private val http: OkHttpClient = Network.api,
         }
     }
 
+    internal val portal by lazy { PortalMusic(this) }
+    internal suspend fun portalRequest(path: String, params: Map<String,String> = emptyMap()): JSONObject =
+        withContext(Dispatchers.IO) {
+            require(account.portalMusic && path.startsWith("api/user/media"))
+            val url = (account.base.trimEnd('/') + "/").toHttpUrlOrNull()!!.newBuilder().addPathSegments(path)
+            params.forEach { (key,value) -> url.addQueryParameter(key,value) }
+            val request = Request.Builder().url(url.build()).header("X-Emby-Token",account.token)
+                .header("X-Emby-Device-Id",account.device).header("Accept","application/json").build()
+            http.newCall(request).execute().use {
+                if (!it.isSuccessful) throw ApiFailure(it.code,"音乐目录请求失败（HTTP ${it.code}）")
+                JSONObject(it.body?.string().orEmpty())
+            }
+        }
+
     private val catalog = MusicCatalog(this)
+    internal val hasSearchResults get() = catalog.hasSearchResults
 
     suspend fun load(query: Query, offset: Int = 0, limit: Int = 50, cursor: Map<String,SourceOffset>? = null): Page {
         if (query.kind == Kind.LOCAL) {
@@ -180,6 +215,8 @@ class Emby(account: Account, private val http: OkHttpClient = Network.api,
         }
         local?.let { return it.load(query,offset,limit) }
         if (sources.isNotEmpty()) return merged(query,offset,limit,cursor)
+        if (account.portalMusic && query.kind in setOf(Kind.ALL,Kind.RECENT,Kind.SEARCH))
+            return portal.load(query,offset,limit)
         val p = mutableMapOf("StartIndex" to "$offset", "Limit" to "$limit", "Recursive" to "true",
             "EnableImages" to "true", "EnableUserData" to "true", "ImageTypeLimit" to "1",
             "IncludeItemTypes" to "Audio", "SortBy" to "SortName", "SortOrder" to "Ascending")
@@ -258,6 +295,8 @@ class Emby(account: Account, private val http: OkHttpClient = Network.api,
     }
 
     fun stream(id: String, playId: String, bitrate: Int): HttpUrl {
+        if (account.portalMusic) return buildUrl(account.base,"Audio/$id/portal-stream",
+            mapOf("UserId" to account.user,"PlaySessionId" to playId))
         val args = mutableMapOf("UserId" to account.user, "DeviceId" to account.device,
             "PlaySessionId" to playId, "EnableRedirection" to "false", "EnableRemoteMedia" to "false")
         val target = account.playbackQuality(bitrate)

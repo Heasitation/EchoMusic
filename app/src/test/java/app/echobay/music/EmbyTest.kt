@@ -118,6 +118,14 @@ class EmbyTest {
         assertEquals("原文件直放",directLabel(null,null))
     }
 
+    @Test fun portalAndTranscodingSettingsSurviveTogether() {
+        val profile = api.account.copy(usePortal = true,canTranscodeAudio = false)
+        val restored = Profiles.decode(Profiles(listOf(profile)).encode(),profile.device).saved.single()
+        assertTrue(restored.usePortal)
+        assertFalse(restored.canTranscodeAudio)
+        assertEquals("portal-stream",Emby(restored).stream("ep_1","s",320000).pathSegments.last())
+    }
+
     @Test fun rejectExpired() = runBlocking {
         server.enqueue(MockResponse().setResponseCode(401))
         val e = runCatching { api.load(Query(Kind.ALL)) }.exceptionOrNull()
@@ -138,5 +146,31 @@ class EmbyTest {
         assertEquals("/music/embywebsocket", server.takeRequest().requestUrl!!.encodedPath)
         socket.close(1000, "done")
         assertTrue(closed.await(5, TimeUnit.SECONDS))
+    }
+
+    @Test fun directAudioFallbackPreservesRangeAndSession() {
+        server.enqueue(MockResponse().setResponseCode(404))
+        server.enqueue(MockResponse().setResponseCode(206).setBody("audio"))
+        val client = Network.streamClient { api.account }
+        val request = Request.Builder().url(api.stream("31","session1",0)).header("Range","bytes=4-8").build()
+        client.newCall(request).execute().use { assertEquals("audio",it.body!!.string()) }
+        assertTrue(server.takeRequest().requestUrl!!.encodedPath.endsWith("/universal"))
+        val direct = server.takeRequest()
+        assertEquals("/music/emby/Audio/31/stream",direct.requestUrl!!.encodedPath)
+        assertEquals("true",direct.requestUrl!!.queryParameter("Static"))
+        assertEquals("session1",direct.requestUrl!!.queryParameter("PlaySessionId"))
+        assertEquals("bytes=4-8",direct.getHeader("Range"))
+        assertEquals("testtoken",direct.getHeader("X-Emby-Token"))
+        assertNull(direct.requestUrl!!.queryParameter("AudioCodec"))
+    }
+
+    @Test fun noFallbackForDeniedRateLimitedOrTranscodedRequests() {
+        val client = Network.streamClient { api.account }
+        for ((status,rate) in listOf(401 to 0,403 to 0,429 to 0,404 to 128000)) {
+            server.enqueue(MockResponse().setResponseCode(status))
+            val request = Request.Builder().url(api.stream("31","session1",rate)).build()
+            client.newCall(request).execute().use { assertEquals(status,it.code) }
+        }
+        assertEquals(4,server.requestCount)
     }
 }

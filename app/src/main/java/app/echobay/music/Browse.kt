@@ -191,7 +191,9 @@ private enum class SettingsPage { SERVICES, PREFERENCES }
     val page = remember(model.api, query) { model.page(query) }
     val scope = rememberCoroutineScope()
     val grid = query.kind.grid
-    val indexed = query.kind.indexable
+    // A portal page may contain many collections. Fetch their tracks on scroll.
+    val indexed = query.kind.indexable && !(query.kind == Kind.ALL &&
+        model.api?.leaves?.any { it.account.portalMusic } == true)
     val indexData = page.letters ?: if (indexed && visible) rememberLetters(page.items,grid) else null
     val rows = indexData?.songs ?: page.items
     val groups = indexData?.groups.orEmpty()
