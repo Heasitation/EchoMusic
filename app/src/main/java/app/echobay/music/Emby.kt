@@ -13,7 +13,7 @@ import java.io.IOException
 import java.util.concurrent.TimeUnit
 
 data class Account(val base: String, val name: String, val user: String, val token: String, val device: String,
-                   val lines: ServerLines = ServerLines())
+                   val lines: ServerLines = ServerLines(), val usePortal: Boolean = false)
 data class Entry(
     val id: String, val title: String, val artist: String, val album: String,
     val artwork: String?, val duration: Long, val favorite: Boolean, val format: String,
@@ -79,6 +79,12 @@ object Network {
             val request = chain.request()
             val owner = account(request.url)
             val url = request.url.toString()
+            if (owner != null && owner.portalMusic && request.method == "GET" &&
+                url.startsWith(owner.base.trimEnd('/') + "/emby/Audio/") && request.url.pathSegments.last() == "portal-stream") {
+                val direct = portalStream(owner,request.url.pathSegments.dropLast(1).last(),base)
+                return@addInterceptor chain.proceed(request.newBuilder().url(direct)
+                    .removeHeader("Authorization").removeHeader("X-Emby-Token").build())
+            }
             val routed = if (owner != null && owner.endpoint != owner.base && url.startsWith(owner.base + "/emby/")) {
                 request.newBuilder().url(owner.endpoint + url.removePrefix(owner.base)).build()
             } else request
@@ -103,7 +109,7 @@ object Network {
             val target = request.url.toString()
             val next = if (auth != null && target.startsWith(auth.endpoint.trimEnd('/') + "/emby/")) {
                 request.newBuilder().url(clean).header("X-Emby-Token", auth.token).apply {
-                    if ("/Audio/" in request.url.encodedPath && request.url.queryParameter("api_key") == null) {
+                    if (chain.call().request().url.pathSegments.last() != "portal-stream" && "/Audio/" in request.url.encodedPath && request.url.queryParameter("api_key") == null) {
                         url(clean.newBuilder().addQueryParameter("api_key", auth.token).build())
                     }
                 }.build()
@@ -181,6 +187,20 @@ class Emby(account: Account, private val http: OkHttpClient = Network.base,
         }
     }
 
+    internal val portal by lazy { PortalMusic(this) }
+    internal suspend fun portalRequest(path: String, params: Map<String,String> = emptyMap()): JSONObject =
+        withContext(Dispatchers.IO) {
+            require(account.portalMusic && path.startsWith("api/user/media"))
+            val url = (account.base.trimEnd('/') + "/").toHttpUrlOrNull()!!.newBuilder().addPathSegments(path)
+            params.forEach { (key,value) -> url.addQueryParameter(key,value) }
+            val request = Request.Builder().url(url.build()).header("X-Emby-Token",account.token)
+                .header("X-Emby-Device-Id",account.device).header("Accept","application/json").build()
+            http.newCall(request).execute().use {
+                if (!it.isSuccessful) throw ApiFailure(it.code,"音乐目录请求失败（HTTP ${it.code}）")
+                JSONObject(it.body?.string().orEmpty())
+            }
+        }
+
     private val catalog = MusicCatalog(this)
     internal val hasSearchResults get() = catalog.hasSearchResults
 
@@ -192,6 +212,8 @@ class Emby(account: Account, private val http: OkHttpClient = Network.base,
         }
         local?.let { return it.load(query,offset,limit) }
         if (sources.isNotEmpty()) return merged(query,offset,limit,cursor)
+        if (account.portalMusic && query.kind in setOf(Kind.ALL,Kind.RECENT,Kind.SEARCH))
+            return portal.load(query,offset,limit)
         val p = mutableMapOf("StartIndex" to "$offset", "Limit" to "$limit", "Recursive" to "true",
             "EnableImages" to "true", "EnableUserData" to "true", "ImageTypeLimit" to "1",
             "IncludeItemTypes" to "Audio", "SortBy" to "SortName", "SortOrder" to "Ascending")
@@ -270,6 +292,8 @@ class Emby(account: Account, private val http: OkHttpClient = Network.base,
     }
 
     fun stream(id: String, playId: String, bitrate: Int): HttpUrl {
+        if (account.portalMusic) return buildUrl(account.base,"Audio/$id/portal-stream",
+            mapOf("UserId" to account.user,"PlaySessionId" to playId))
         val args = mutableMapOf("UserId" to account.user, "DeviceId" to account.device,
             "PlaySessionId" to playId, "MaxStreamingBitrate" to "${if (bitrate == 0) 140000000 else bitrate}",
             "EnableRedirection" to "false", "EnableRemoteMedia" to "false")

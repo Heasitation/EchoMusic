@@ -1,0 +1,139 @@
+package app.echobay.music
+
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import okhttp3.*
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.RequestBody.Companion.toRequestBody
+import org.json.JSONObject
+import java.io.IOException
+
+internal fun knownPortal(base: String) = base.toHttpUrlOrNull()?.host == "ccemby.eu.org"
+internal val Account.portalMusic get() = usePortal || knownPortal(base)
+private val validId = Regex("[a-zA-Z0-9_-]+")
+private fun JSONObject.text(key: String) = if (isNull(key)) "" else optString(key).trim()
+private fun JSONObject.rows(key: String) = optJSONArray(key)?.let { a ->
+    (0 until a.length()).mapNotNull { a.optJSONObject(it) }
+}.orEmpty()
+
+// The portal paginates music collections, not tracks. Keep separate positions
+// for the server page and the flattened list, including partial collections.
+internal class PortalMusic(private val api: Emby) {
+    private val mutex = Mutex()
+    private class Results {
+        var page = 1
+        var more = true
+        val pending = java.util.ArrayDeque<JSONObject>()
+        val seen = hashSetOf<String>()
+        val ids = hashSetOf<String>()
+        val tracks = mutableListOf<Entry>()
+    }
+    var directoryCount: Long? = null
+        private set
+    private val results = linkedMapOf<Query,Results>()
+
+    suspend fun catalog(page: Int, keyword: String = ""): JSONObject {
+        val params = mutableMapOf("category" to "MUSIC","page" to page.toString(),"limit" to "60")
+        if (keyword.isNotBlank()) params["q"] = keyword
+        return api.portalRequest("api/user/media",params)
+    }
+
+    private suspend fun expand(row: JSONObject, result: Results) {
+        val id = row.text("id")
+        val item = if (row.has("sources") && row.rows("sources").isNotEmpty()) row
+            else api.portalRequest("api/user/media/$id").getJSONObject("item")
+        if (item.text("id").ifEmpty { id } != id || !item.music() || item.optBoolean("locked")) return
+        val title = item.text("title").ifEmpty { row.text("title") }
+        val sources = item.rows("sources")
+        if (item.has("sources") && sources.isEmpty()) return
+        for (source in sources.ifEmpty { listOf(item) }) {
+            if (source.optBoolean("locked")) continue
+            val sourceId = source.text("id")
+            val key = if (sources.isEmpty()) id else if (validId.matches(sourceId)) "ep_$sourceId" else continue
+            val name = source.text("name").ifBlank { source.text("title") }.ifBlank { title }
+            if (name.isBlank() || !result.ids.add(key)) continue
+            val artist = source.text("artist").ifBlank { item.text("artist") }
+            result.tracks.add(Entry(key,name,artist,if (sources.size > 1) title else item.text("album"),
+                api.url("Items/$id/Images/Primary").toString(),
+                (source.optDouble("durationSeconds",if (sources.size <= 1) item.optDouble("durationSeconds",0.0) else 0.0) * 1000).toLong(),
+                false,source.text("container").uppercase(),"Audio",0))
+        }
+    }
+
+    private fun JSONObject.music(): Boolean {
+        val category = text("category").uppercase()
+        val kind = text("itemKind").uppercase()
+        return category in setOf("","MUSIC") && kind !in setOf("LIVE_STREAM","RADIO_STREAM","VOD_SERIES","VOD_MOVIE")
+    }
+
+    suspend fun load(query: Query, offset: Int, limit: Int): Page = mutex.withLock {
+        if (offset == 0 || query !in results) {
+            results.remove(query)
+            if (results.size >= 4) results.remove(results.keys.first())
+            results[query] = Results()
+        }
+        val r = results.getValue(query)
+        var expanded = 0
+        while (r.tracks.size < offset + limit) {
+            if (expanded >= 4 && r.tracks.size > offset) break
+            if (r.pending.isEmpty()) {
+                if (!r.more) break
+                val response = catalog(r.page,query.key)
+                val rows = response.rows("items")
+                if (!response.has("items") || response.optJSONArray("items") == null)
+                    throw ApiFailure(502,"音乐目录返回格式异常")
+                val before = r.seen.size
+                for (row in rows) {
+                    val id = row.text("id")
+                    if (!validId.matches(id) || !r.seen.add(id) || !row.music() || row.optBoolean("locked")) continue
+                    if (query.kind == Kind.SEARCH && row.text("category").isBlank() && row.text("itemKind") != "MUSIC_AUDIO") continue
+                    r.pending.add(row)
+                }
+                val total = response.optInt("totalCount",-1)
+                if (r.page == 1 && query.kind == Kind.ALL)
+                    directoryCount = total.takeIf { it >= r.seen.size }?.toLong()
+                val advances = r.seen.size > before
+                r.more = advances && response.optBoolean("hasMore",
+                    if (total >= 0) r.seen.size < total else rows.size == 60)
+                r.page++
+                if (r.pending.isEmpty()) continue
+            }
+            expand(r.pending.first,r)
+            r.pending.removeFirst()
+            expanded++
+        }
+        val more = r.more || r.pending.isNotEmpty()
+        val end = minOf(r.tracks.size,offset + limit)
+        val items = r.tracks.subList(minOf(offset,end),end).toList()
+        Page(items,r.tracks.size + if (more) 1 else 0,exactTotal = !more)
+    }
+}
+
+// Resolve only at playback time. Signed gateway URLs must not enter the queue.
+internal fun portalStream(owner: Account, id: String, client: OkHttpClient): HttpUrl {
+    if (!validId.matches(id)) throw IOException("无效曲目标识")
+    val root = owner.base.trimEnd('/') + "/"
+    val url = root + "emby/Items/$id/PlaybackInfo?WebPortal=1"
+    val request = Request.Builder().url(url).header("X-Emby-Token",owner.token)
+        .header("X-Emby-Device-Id",owner.device)
+        .post("{}".toRequestBody("application/json".toMediaType())).build()
+    client.newCall(request).execute().use { response ->
+        if (!response.isSuccessful) throw ApiFailure(response.code,"音乐播放请求失败（HTTP ${response.code}）")
+        val body = try { JSONObject(response.body?.string().orEmpty()) }
+            catch (e: org.json.JSONException) { throw IOException("音乐播放信息格式异常",e) }
+        val preferred = body.text("PreferredRouteCode")
+        val choices = body.rows("MediaSources").filterNot { it.optBoolean("locked") }
+        val source = choices.firstOrNull { preferred.isNotEmpty() && it.text("XRouteCode") == preferred }
+            ?: choices.firstOrNull() ?: throw IOException("没有可用的播放线路")
+        val target = source.text("DirectStreamUrl").ifEmpty { source.text("Path") }
+        val resolved = when {
+            target.startsWith("/") && !target.startsWith("//") -> request.url.resolve(target)
+            else -> target.toHttpUrlOrNull()
+        }
+        if (resolved == null || resolved.username.isNotEmpty() || resolved.password.isNotEmpty() ||
+            (!resolved.isHttps && (request.url.isHttps || resolved.host != request.url.host || resolved.port != request.url.port)))
+            throw IOException("无效的播放线路")
+        return resolved
+    }
+}

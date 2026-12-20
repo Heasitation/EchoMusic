@@ -129,13 +129,23 @@ internal class MusicCatalog(private val api: Emby) {
     }
 }
 
-internal data class ResourceCounts(val songs: Long?, val albums: Long?) {
-    fun musicTotals() = listOf("歌曲" to songs, "专辑" to albums).map { (label, value) ->
+internal data class ResourceCounts(val songs: Long?, val albums: Long?,
+                                   val directory: Long? = null, val minimum: Int? = null) {
+    fun musicTotals() = listOf("歌曲" to songs,
+        if (directory != null || minimum != null) "音乐目录" to directory else "专辑" to albums).map { (label, value) ->
+        if (label == "歌曲" && minimum != null) return@map label to "≥ $minimum"
         label to (value?.let { "%,d".format(java.util.Locale.US,it) } ?: "—")
     }
 }
 
 internal suspend fun Emby.resources(): ResourceCounts {
+    if (local == null && sources.isEmpty() && account.portalMusic) {
+        // Do not reset a scrolling list or treat server collection totals as songs.
+        val sample = PortalMusic(this)
+        val page = sample.load(Query(Kind.ALL),0,8)
+        return ResourceCounts(if (page.exactTotal) page.total.toLong() else null,null,
+            sample.directoryCount, if (page.exactTotal) null else page.items.size)
+    }
     // Global Counts can describe the entire video library. Only accept totals
     // attached to a nonempty, type-checked first page visible to this account.
     suspend fun count(kind: Kind): Long? = try {

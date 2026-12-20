@@ -1,0 +1,87 @@
+package app.echobay.music
+
+import kotlinx.coroutines.runBlocking
+import okhttp3.Request
+import okhttp3.mockwebserver.MockResponse
+import okhttp3.mockwebserver.MockWebServer
+import org.junit.*
+import org.junit.Assert.*
+
+class PortalMusicTest {
+    private val server = MockWebServer()
+    private lateinit var api: Emby
+    @Before fun setup() {
+        server.start()
+        api = Emby(Account(server.url("/").toString(),"listener","u","test-token","phone",usePortal = true))
+    }
+    @After fun stop() = server.shutdown()
+    private fun reply(json: String) = server.enqueue(MockResponse().setBody(json))
+
+    @Test fun onlyExactHostOrExplicitChoice() {
+        assertTrue(knownPortal("https://ccemby.eu.org/emby"))
+        assertFalse(knownPortal("https://ccemby.eu.org.example.org"))
+        assertFalse(api.account.copy(usePortal = false).portalMusic)
+    }
+
+    @Test fun searchExpandsSourcesAndPreservesOffsets() = runBlocking {
+        reply("""{"items":[{"id":9,"category":"MOVIE"},{"id":7,"category":"MUSIC","title":"海"}],"hasMore":true}""")
+        reply("""{"item":{"id":7,"category":"MUSIC","sources":[{"id":11,"name":"海 1","durationSeconds":123.5},
+            {"id":12,"locked":true},{"id":13,"name":"海 2"}]}}""")
+        reply("""{"items":[{"id":8,"itemKind":"MUSIC_AUDIO","sources":[{"id":14,"name":"海 3"}]}],"hasMore":false}""")
+        val q = Query(Kind.SEARCH,"海 & 月")
+        val first = api.load(q,0,1)
+        assertEquals("ep_11",first.items.single().id)
+        assertEquals(123500L,first.items.single().duration)
+        assertFalse(first.exactTotal)
+        val second = api.load(q,1,5)
+        assertEquals(listOf("ep_13","ep_14"),second.items.map { it.id })
+        assertEquals(3,second.total)
+        assertTrue(second.exactTotal)
+        val browse = server.takeRequest()
+        assertEquals("/api/user/media",browse.requestUrl!!.encodedPath)
+        assertEquals("MUSIC",browse.requestUrl!!.queryParameter("category"))
+        assertEquals("海 & 月",browse.requestUrl!!.queryParameter("q"))
+        assertEquals("test-token",browse.getHeader("X-Emby-Token"))
+        assertEquals("phone",browse.getHeader("X-Emby-Device-Id"))
+        assertEquals("/api/user/media/7",server.takeRequest().path)
+        assertEquals("2",server.takeRequest().requestUrl!!.queryParameter("page"))
+    }
+
+    @Test fun playbackNegotiatesPreferredRouteWithoutStoringUrl() {
+        reply("""{"PreferredRouteCode":"B","MediaSources":[{"XRouteCode":"A","Path":"/wrong"},
+            {"XRouteCode":"B","DirectStreamUrl":"/gateway/audio?sample=1"}]}""")
+        server.enqueue(MockResponse().setResponseCode(206).setBody("music"))
+        val url = api.stream("ep_13","session",0)
+        assertFalse(url.toString().contains("sample"))
+        Network.streamClient { api.account }.newCall(Request.Builder().url(url).header("Range","bytes=0-4").build())
+            .execute().use { assertEquals("music",it.body!!.string()) }
+        val info = server.takeRequest()
+        assertEquals("POST",info.method)
+        assertEquals("/emby/Items/ep_13/PlaybackInfo?WebPortal=1",info.path)
+        val stream = server.takeRequest()
+        assertEquals("/gateway/audio?sample=1",stream.path)
+        assertEquals("bytes=0-4",stream.getHeader("Range"))
+        assertNull(stream.getHeader("X-Emby-Token"))
+    }
+
+    @Test fun permissionFailureStopsAndNoFakeZero() = runBlocking {
+        server.enqueue(MockResponse().setResponseCode(403))
+        assertEquals(403,(runCatching { api.load(Query(Kind.ALL)) }.exceptionOrNull() as ApiFailure).status)
+        assertEquals(1,server.requestCount)
+    }
+
+    @Test fun repeatedPageTerminatesAndSkipsLockedTracks() = runBlocking {
+        repeat(2) { reply("""{"items":[{"id":1,"category":"MUSIC","sources":[{"id":2,"name":"A"},{"id":3,"name":"B","locked":true}]}],"hasMore":true}""") }
+        val rows = api.load(Query(Kind.RECENT))
+        assertEquals("ep_2",rows.items.single().id)
+        assertEquals(2,server.requestCount)
+    }
+
+    @Test fun countsKeepDirectoriesSeparateFromTracks() = runBlocking {
+        reply("""{"totalCount":99,"items":[{"id":1,"category":"MUSIC","sources":[{"id":2,"name":"A"},{"id":3,"name":"B"}]},
+            {"id":2,"category":"MUSIC","sources":[{"id":4,"name":"C"}]},
+            {"id":3,"category":"MUSIC","sources":[{"id":5,"name":"D"}]},
+            {"id":4,"category":"MUSIC","sources":[{"id":6,"name":"E"}]}],"hasMore":true}""")
+        assertEquals(listOf("歌曲" to "≥ 5","音乐目录" to "99"),api.resources().musicTotals())
+    }
+}

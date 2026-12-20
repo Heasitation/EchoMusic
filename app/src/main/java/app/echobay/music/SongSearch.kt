@@ -80,16 +80,29 @@ internal fun searchIndex(songs: List<Entry>, localTag: String?, alphabetic: Bool
         val errors = remember { mutableStateListOf<String>() }
         var loading by remember { mutableStateOf(true) }
         var data by remember { mutableStateOf(LetterIndex(emptyList(),emptyList()) to emptyMap<String,List<Entry>>()) }
-        LaunchedEffect(Unit) {
+        val nextPortal = remember { mutableStateMapOf<String,Int>() }
+        var more by remember { mutableIntStateOf(0) }
+        LaunchedEffect(more) {
+            loading = true
             suspend fun load(src: Emby) {
                 try {
-                    found[src.tag] = withContext(Dispatchers.IO) { searchRows(src,term) }
+                    if (src.account.portalMusic) {
+                        val offset = nextPortal[src.tag] ?: 0
+                        val page = src.load(Query(Kind.SEARCH,term),offset,60)
+                        val end = offset + page.items.size
+                        found[src.tag] = (found[src.tag].orEmpty() + page.items.map(src::scoped)).distinctBy { it.id }
+                        if (end > offset && end < page.total) nextPortal[src.tag] = end
+                        else nextPortal.remove(src.tag)
+                    } else found[src.tag] = withContext(Dispatchers.IO) { searchRows(src,term) }
                 } catch (e: CancellationException) { throw e }
                 catch (_: Exception) { errors.add(profiles.label(src.account)) }
             }
             coroutineScope {
-                if (phone != null && filter in setOf(MIX,"current+phone",phone.tag)) launch { load(phone) }
-                remote.filter { filter == MIX || filter == it.tag || (filter == "current+phone" && it.tag == active.tag) }.forEach { server ->
+                if (more == 0 && phone != null && filter in setOf(MIX,"current+phone",phone.tag)) launch { load(phone) }
+                remote.filter {
+                    if (more > 0) it.tag in nextPortal else
+                        filter == MIX || filter == it.tag || (filter == "current+phone" && it.tag == active.tag)
+                }.forEach { server ->
                     launch { delay(320); load(server) }
                 }
             }
@@ -155,6 +168,9 @@ internal fun searchIndex(songs: List<Entry>, localTag: String?, alphabetic: Bool
                             Glyph(Icons.Rounded.MoreHoriz,"歌曲菜单",Soft) { selected = song }
                         }
                     }
+                }
+                if (nextPortal.isNotEmpty() && !loading) item("more-portal") {
+                    PulseTextButton({ more++ },Modifier.fillMaxWidth()) { Text("继续搜索音乐目录") }
                 }
             }
             if (rail) LetterRail(index.groups,state,1)

@@ -413,13 +413,13 @@ class MusicModel(application: Application) : AndroidViewModel(application), Play
         app.mainExecutor.execute { Toast.makeText(app, text, Toast.LENGTH_SHORT).show() }
     }
 
-    fun login(address: String, name: String, pass: String, alias: String = "") {
+    fun login(address: String, name: String, pass: String, alias: String = "", usePortal: Boolean = false) {
         if (signingIn) return
         signingIn = true
         loginError = null
         viewModelScope.launch {
             try {
-                val account = Emby.login(address, name, pass, app.device)
+                val account = Emby.login(address, name, pass, app.device).copy(usePortal = usePortal)
                 val next = profiles.activate(account)
                 if (updateProfiles(if (alias.isBlank()) next else next.rename(account,alias))) {
                     adding = false
