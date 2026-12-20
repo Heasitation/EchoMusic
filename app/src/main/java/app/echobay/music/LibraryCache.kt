@@ -54,7 +54,7 @@ class LibraryCache(private val root: File, private val key: () -> SecretKey) {
                 val tmp = File(dir, f.name+".tmp")
                 tmp.writeBytes(cipher.iv + cipher.doFinal(obj.toString().toByteArray()))
                 tmp.renameTo(f)
-                dir.listFiles()?.sortedByDescending { it.lastModified() }?.drop(36)?.forEach { it.delete() }
+                dir.listFiles()?.filterNot { it.name.endsWith(".idx") }?.sortedByDescending { it.lastModified() }?.drop(36)?.forEach { it.delete() }
             }
         }
         Unit
@@ -78,6 +78,75 @@ class LibraryCache(private val root: File, private val key: () -> SecretKey) {
             }.getOrNull()
         }
     }
+    // Full-library snapshots are independent of the 50-row previews. Each chunk
+    // is authenticated and bound to its account, snapshot and position.
+    private fun indexFile(owner: String) = File(folder(owner),"songs-v1.idx")
+
+    internal suspend fun writeIndex(owner: String, rows: List<Entry>): Boolean = withContext(Dispatchers.IO) {
+        mutex.withLock {
+            val file = indexFile(owner)
+            val tmp = File(file.parentFile, file.name + ".tmp")
+            try {
+                file.parentFile?.mkdirs()
+                val secret = key()
+                val id = java.util.UUID.randomUUID().toString()
+                java.io.DataOutputStream(tmp.outputStream().buffered()).use { out ->
+                    out.writeUTF(id)
+                    out.writeInt(rows.size)
+                    var start = 0
+                    do {
+                        ensureActive()
+                        val end = minOf(start + 300,rows.size)
+                        val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+                        cipher.init(Cipher.ENCRYPT_MODE,secret)
+                        cipher.updateAAD("songs-v1:$owner:$id:${rows.size}:$start".toByteArray())
+                        val bytes = cipher.doFinal(packEntries(rows.subList(start,end)).toString().toByteArray())
+                        out.writeInt(bytes.size)
+                        out.write(cipher.iv)
+                        out.write(bytes)
+                        start = end
+                    } while (start < rows.size)
+                }
+                ensureActive()
+                tmp.renameTo(file)
+            } catch (e: CancellationException) { throw e }
+            catch (_: Exception) { false }
+            finally { tmp.delete() }
+        }
+    }
+
+    internal suspend fun readIndex(owner: String): List<Entry>? = withContext(Dispatchers.IO) {
+        mutex.withLock {
+            val file = indexFile(owner)
+            if (!file.isFile) return@withLock null
+            try {
+                val secret = key()
+                java.io.DataInputStream(file.inputStream().buffered()).use { input ->
+                    val id = input.readUTF()
+                    val count = input.readInt()
+                    require(count >= 0)
+                    val rows = ArrayList<Entry>()
+                    do {
+                        ensureActive()
+                        val size = input.readInt()
+                        require(size in 16..(8 * 1024 * 1024))
+                        val iv = ByteArray(12).also(input::readFully)
+                        val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+                        cipher.init(Cipher.DECRYPT_MODE,secret,GCMParameterSpec(128,iv))
+                        cipher.updateAAD("songs-v1:$owner:$id:$count:${rows.size}".toByteArray())
+                        val bytes = cipher.doFinal(ByteArray(size).also(input::readFully))
+                        val chunk = unpackEntries(JSONArray(String(bytes,Charsets.UTF_8)))
+                        require(chunk.size == minOf(300,count - rows.size))
+                        rows.addAll(chunk)
+                    } while (rows.size < count)
+                    require(input.read() == -1)
+                    rows
+                }
+            } catch (e: CancellationException) { throw e }
+            catch (_: Exception) { null }
+        }
+    }
+
     suspend fun discard(owner: String) = withContext(Dispatchers.IO) {
         mutex.withLock { folder(owner).deleteRecursively() }
     }
