@@ -201,4 +201,40 @@ class CatalogTest {
         }
         assertEquals("audio",api.load(Query(Kind.RECENT)).items.single().id)
     }
+
+    @Test fun sharedMediaFilterWorksGloballyAndInsideMusicView() = runBlocking {
+        for (scoped in listOf(false,true)) {
+            val client = Emby(api.account)
+            serve { url ->
+                when {
+                    url.encodedPath.endsWith("/Views") -> """{"Items":[{"Id":"m","CollectionType":"music"}]}"""
+                    url.encodedPath == "/library/emby/Items" && url.queryParameter("UserId") == "u1" &&
+                        url.queryParameter("ParentId") == (if (scoped) "m" else null) &&
+                        url.queryParameter("MediaTypes") == "Audio" && url.queryParameter("IncludeItemTypes") == null ->
+                        """{"Items":[{"Id":"song","MediaType":"Audio","Container":"strm"}],"TotalRecordCount":42}"""
+                    else -> empty
+                }
+            }
+            assertEquals(42L,client.resources().songs)
+            val before = server.requestCount
+            assertEquals("song",client.load(Query(Kind.SEARCH,"海")).items.single().id)
+            assertEquals(before + 1,server.requestCount)
+        }
+    }
+
+    @Test fun searchOnlyServerKeepsKeywordAndDoesNotInventTotals() = runBlocking {
+        serve { url ->
+            if (url.queryParameter("SearchTerm") == "海 & 月" && url.queryParameter("MediaTypes") == "Audio" &&
+                url.queryParameter("UserId") == "u1")
+                """{"Items":[{"Id":"s${url.queryParameter("StartIndex")}","Type":"Audio"}],"TotalRecordCount":2}"""
+            else empty
+        }
+        assertTrue(api.load(Query(Kind.ALL)).items.isEmpty())
+        val q = Query(Kind.SEARCH,"海 & 月")
+        assertEquals("s0",api.load(q,0,1).items.single().id)
+        val before = server.requestCount
+        assertEquals("s1",api.load(q,1,1).items.single().id)
+        assertEquals(before + 1,server.requestCount)
+        assertNull(api.resources().songs)
+    }
 }

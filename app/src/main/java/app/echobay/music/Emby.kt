@@ -169,6 +169,7 @@ class Emby(account: Account, private val http: OkHttpClient = Network.base,
     }
 
     private val catalog = MusicCatalog(this)
+    internal val hasSearchResults get() = catalog.hasSearchResults
 
     suspend fun load(query: Query, offset: Int = 0, limit: Int = 50, cursor: Map<String,SourceOffset>? = null): Page {
         if (query.kind == Kind.LOCAL) {
