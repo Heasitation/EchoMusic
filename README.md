@@ -18,9 +18,9 @@ Personal Local And Emby Music Player.
 
 登录 GitHub，打开 [Android · 潮音 APK](https://github.com/Heasitation/EchoMusic/actions/workflows/android.yml)，在有附件的运行摘要中点击 **下载潮音 APK**。文件保留 14 天。原应用包名为 `app.echobay.music`，请直接覆盖安装，卸载会清除服务和歌单。
 
-PR 自动编译并运行 Android 和原生音频测试。更新 main 还会构建普通版。Actions 仅交付源码匹配、版本正确且通过原签名校验的 APK。手动运行可再次交付同一份已签名安装包。工作流不创建标签或 GitHub Release。
+PR 自动编译并运行 Android、原生音频和发布脚本测试。配置签名环境后，更新 main 或手动在 main 运行工作流即可获得一个原签名 APK。日常构建请将两个发布字段留空。只有在 main 手动指定正式版本号与说明才会发布 GitHub Release。
 
-维护者在提交源码后从干净的工作区构建普通版，在本机用原密钥签名并检查安装包。运行 `python3 scripts/actions-apk.py stage /path/to/signed.apk` 上传将要分发的 APK，再提交生成的 `.github/signed-apk.json` 校验记录。脚本需要本机 Android Build Tools 35.0.0 和已登录的 GitHub CLI。签名密钥和密码始终保留在本机。源码改变后，旧安装包不会被当作新构建交付。
+[维护者签名配置、手动交付和正式发布](docs/signing.md)
 
 ## 从源码构建
 

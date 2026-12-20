@@ -7,6 +7,7 @@ from pathlib import Path
 import re
 import subprocess
 import sys
+import tempfile
 
 REPO = "Heasitation/EchoMusic"
 CERT = "2fc3580fa0da119945ff15dbabec09ee5c2b3470055eb1df858a6e43d6bdb05a"
@@ -71,16 +72,47 @@ def deliver():
     require(digest == record["sha256"], "APK digest mismatch")
     path = Path(os.environ["RUNNER_TEMP"]) / "signed.apk"
     path.write_bytes(raw)
+    output_apk(path)
+
+
+def output_apk(path):
     name = verify(path)
+    digest = hashlib.sha256(path.read_bytes()).hexdigest()
     path = path.rename(path.with_name(name))
     with open(os.environ["GITHUB_OUTPUT"], "a") as output:
         print(f"apk={path}", f"digest={digest}", sep="\n", file=output)
 
 
+def sign():
+    require(os.getenv("GITHUB_REPOSITORY") == REPO and os.getenv("GITHUB_REF") == "refs/heads/main"
+            and os.getenv("GITHUB_EVENT_NAME") in ("push", "workflow_dispatch"), "Only sign on main")
+    key = os.environ.pop("ANDROID_KEYSTORE_BASE64", "")
+    password = os.environ.pop("ANDROID_STORE_PASSWORD", "")
+    if not key and not password:
+        require(not os.getenv("RELEASE_VERSION"), "Release requires android-signing secrets")
+        print("::warning::Signing unavailable. Checking for a matching locally signed APK.")
+        return deliver()
+    require(key and password, "Incomplete android-signing configuration")
+    unsigned = Path("app/build/outputs/apk/release/app-release-unsigned.apk")
+    temp = Path(os.environ["RUNNER_TEMP"])
+    path = temp / "signed.apk"
+    with tempfile.TemporaryDirectory(dir=temp) as private:
+        store = Path(private) / "original.p12"
+        store.write_bytes(base64.b64decode(key, validate=True))
+        aligned = Path(private) / "aligned.apk"
+        run(SDK / "zipalign", "-P", "16", "4", unsigned, aligned)
+        subprocess.run([SDK / "apksigner", "sign", "--ks", store, "--ks-pass", "stdin",
+                        "--v4-signing-enabled", "false", "--out", path, aligned],
+                       input=(password + "\n").encode(), check=True)
+    output_apk(path)
+
+
 if __name__ == "__main__":
     if sys.argv[1:] == ["deliver"]:
         deliver()
+    elif sys.argv[1:] == ["sign"]:
+        sign()
     elif len(sys.argv) == 3 and sys.argv[1] == "stage":
         stage(Path(sys.argv[2]))
     else:
-        raise SystemExit("Use stage <signed.apk> or deliver")
+        raise SystemExit("Use stage <signed.apk> or deliver or sign")
