@@ -27,7 +27,10 @@ enum class Kind(val label: String) {
 }
 data class Query(val kind: Kind, val key: String = "")
 data class Page(val items: List<Entry>, val total: Int, val notice: String? = null, val exactTotal: Boolean = true,
-    val cursor: Map<String,SourceOffset>? = null)
+    val cursor: Map<String,SourceOffset>? = null,
+    // Filtering videos/folders must not change the server-side page boundary.
+    val rawCount: Int = items.size, val reportedTotal: Int? = if (exactTotal) total else null,
+    val filteredIds: List<String>? = null)
 
 private fun JSONObject.str(key: String) = if (isNull(key)) "" else optString(key)
 private val audioFiles = setOf("mp3","flac","wav","m4a","aac","ogg","opus","alac","ape","dsf","dff","wma")
@@ -204,8 +207,13 @@ class Emby(account: Account, private val http: OkHttpClient = Network.api,
             }
         }
 
-    private val catalog = MusicCatalog(this)
     internal val hasSearchResults get() = catalog.hasSearchResults
+    internal val catalog = MusicCatalog(this)
+
+    internal fun songArgs(offset: Int, limit: Int) = mutableMapOf("StartIndex" to "$offset", "Limit" to "$limit", "Recursive" to "true",
+            "EnableImages" to "true", "EnableUserData" to "true", "ImageTypeLimit" to "1",
+            "IncludeItemTypes" to "Audio", "SortBy" to "SortName", "SortOrder" to "Ascending",
+            "Fields" to "Genres,ProviderIds,MediaStreams", "EnableTotalRecordCount" to "true")
 
     suspend fun load(query: Query, offset: Int = 0, limit: Int = 50, cursor: Map<String,SourceOffset>? = null): Page {
         if (query.kind == Kind.LOCAL) {
@@ -217,9 +225,7 @@ class Emby(account: Account, private val http: OkHttpClient = Network.api,
         if (sources.isNotEmpty()) return merged(query,offset,limit,cursor)
         if (account.portalMusic && query.kind in setOf(Kind.ALL,Kind.RECENT,Kind.SEARCH))
             return portal.load(query,offset,limit)
-        val p = mutableMapOf("StartIndex" to "$offset", "Limit" to "$limit", "Recursive" to "true",
-            "EnableImages" to "true", "EnableUserData" to "true", "ImageTypeLimit" to "1",
-            "IncludeItemTypes" to "Audio", "SortBy" to "SortName", "SortOrder" to "Ascending")
+        val p = songArgs(offset,limit)
         var path = "Users/${account.user}/Items"
         when (query.kind) {
             Kind.NEW_ALBUMS, Kind.ALBUMS -> p["IncludeItemTypes"] = "MusicAlbum"
@@ -245,8 +251,9 @@ class Emby(account: Account, private val http: OkHttpClient = Network.api,
             p["SortBy"] = "DateCreated,SortName"
             p["SortOrder"] = "Descending"
         }
-        p["Fields"] = if (query.kind in setOf(Kind.ALL, Kind.SEARCH, Kind.FAVORITES, Kind.PLAYLIST, Kind.HISTORY))
-            "Genres,ProviderIds,MediaStreams" else "Genres"
+        if (query.kind !in setOf(Kind.ALL, Kind.SEARCH, Kind.FAVORITES, Kind.PLAYLIST, Kind.HISTORY))
+            p["Fields"] = "Genres"
+        else if (query.kind == Kind.PLAYLIST) p["Fields"] = "Genres,ProviderIds,MediaStreams"
         p["EnableTotalRecordCount"] = "true"
         if (path == "Users/${account.user}/Items" && p["IncludeItemTypes"] == "Audio")
             return catalog.load(query.kind, p, offset, limit)
@@ -272,7 +279,9 @@ class Emby(account: Account, private val http: OkHttpClient = Network.api,
         val count = result.optInt("TotalRecordCount", -1)
         val exact = count >= 0 && (rows.isNotEmpty() || count <= offset) && (rows.isEmpty() || count >= offset + rows.size) && rows.size == data.length()
         val total = if (exact) count else offset + rows.size + if (rows.size == limit) 1 else 0
-        return Page(rows, total, exactTotal = exact)
+        return Page(rows, total, exactTotal = exact, rawCount = data.length(),
+            reportedTotal = count.takeIf { it >= 0 },
+            filteredIds = if (rows.size == data.length()) null else List(data.length()) { data.optJSONObject(it)?.str("Id").orEmpty() })
     }
 
     internal fun parse(item: JSONObject): Entry {

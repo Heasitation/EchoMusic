@@ -60,6 +60,62 @@ internal class MusicCatalog(private val api: Emby) {
         return Page(rows, total, exactTotal = exact)
     }
 
+    // Pin each route and parent for the duration of its scan. Background
+    // queries can renegotiate the default route independently.
+    suspend fun scan(deep: Boolean, emit: suspend (List<Entry>) -> Unit) {
+        val routes = (listOfNotNull(selected?.copy(parents = emptyList()),primary) + alternatives).distinct()
+        suspend fun walk(parent: String?): Boolean {
+            var supported = false
+            var last: Exception? = null
+            for (route in routes) {
+                var started = false
+                val found = try {
+                    scanPages({ offset, limit ->
+                        val args = api.songArgs(offset,limit)
+                        if (parent != null) args["ParentId"] = parent
+                        query(route,args,offset,limit).also { started = true }
+                    },emit)
+                } catch (e: ApiFailure) {
+                    if (started || e.status !in setOf(400,404,405,422,501) && !(supported && route.shared && e.status == 403)) throw e
+                    last = e
+                    continue
+                } catch (e: org.json.JSONException) {
+                    if (started) throw e
+                    last = e
+                    continue
+                }
+                supported = true
+                if (found) return true
+            }
+            if (!supported) throw last ?: ApiFailure(Issue("D03","未提供音乐列表"))
+            return false
+        }
+        val rootFound = walk(null)
+        browseEmpty = !rootFound
+        if (!deep && rootFound) return
+        val views = try { api.request("Users/${api.account.user}/Views").getJSONArray("Items") }
+        catch (e: ApiFailure) {
+            if (rootFound && e.status in setOf(404,405,501)) return
+            throw e
+        }
+        val parents = (0 until views.length()).mapNotNull { i ->
+            val view = views.optJSONObject(i) ?: return@mapNotNull null
+            val type = if (view.isNull("CollectionType")) "" else view.optString("CollectionType").lowercase()
+            if (type != "music" && (rootFound || type !in setOf("mixed","folders",""))) return@mapNotNull null
+            view.optString("Id").takeIf { it.isNotBlank() && it != "null" }
+        }.distinct()
+        var problem: Exception? = null
+        for (parent in parents) {
+            try { if (walk(parent)) browseEmpty = false }
+            catch (e: CancellationException) { throw e }
+            catch (e: Exception) {
+                if (e is ApiFailure && e.status in setOf(401,429)) throw e
+                problem = e
+            }
+        }
+        problem?.let { throw it }
+    }
+
     suspend fun load(kind: Kind, args: Map<String,String>, offset: Int, limit: Int): Page {
         val root = kind == Kind.RECENT || kind == Kind.ALL
         // Only explicit searches can discover search-only catalogs. Keep their
