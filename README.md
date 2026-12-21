@@ -14,6 +14,10 @@ Personal Local And Emby Music Player.
 - **播放与歌词**　左右滑动封面切歌，上滑查看队列和音频输出参数。点五行歌词展开全文，点歌词行跳转。逐字显示需要歌词本身带有逐字时间戳。
 - **收藏与歌单**　Emby 收藏可与原服务同步。自建歌单保存在手机上，可从收藏、历史和音乐库批量导入。待播预缓存可在设置中调整，不能替代离线下载。
 
+## 桌面与自动播放
+
+[查看四种桌面小组件、歌词和三星日常程序的使用指南](docs/desktop.md)。长按潮音图标也可以继续播放、暂停、切换到下一首或随机播放喜欢的歌曲。
+
 ## 从 GitHub Actions 下载潮音
 
 登录 GitHub，打开 [Android · 潮音 APK](https://github.com/Heasitation/EchoMusic/actions/workflows/android.yml)，在有附件的运行摘要中点击 **下载潮音 APK**。文件保留 14 天。原应用包名为 `app.echobay.music`，请直接覆盖安装，卸载会清除服务和歌单。

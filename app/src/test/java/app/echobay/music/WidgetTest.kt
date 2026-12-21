@@ -121,4 +121,12 @@ class WidgetTest {
             org.robolectric.shadows.ShadowSettings.setCanDrawOverlays(false)
         }
     }
+
+    @Test fun launcherPreviewsInflateUsingRemoteViews() {
+        for (layout in listOf(R.layout.preview_square,R.layout.preview_strip,R.layout.preview_large,R.layout.preview_lyrics)) {
+            val root = RemoteViews(app.packageName,layout).apply(app,FrameLayout(app))
+            assertNotNull((root as ImageView).drawable)
+            assertFalse(root.contentDescription.isNullOrBlank())
+        }
+    }
 }
