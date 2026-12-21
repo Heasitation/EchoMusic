@@ -19,7 +19,7 @@ internal fun routineAction(request: Bundle): PlaybackAction? {
 
 // One UI Modes and Routines v3 provider protocol. These commands have no
 // parameters, expose no media data and never try to reverse a previous action.
-class SamsungRoutineProvider : ContentProvider() {
+open class SamsungRoutineProvider : ContentProvider() {
     override fun onCreate() = true
 
     override fun call(method: String, arg: String?, extras: Bundle?): Bundle? {

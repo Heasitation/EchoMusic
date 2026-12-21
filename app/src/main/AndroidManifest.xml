@@ -23,7 +23,7 @@
             android:taskAffinity="${applicationId}.shortcuts" android:excludeFromRecents="true"/>
         <meta-data android:name="com.samsung.android.sdk.routines.v3.meta.ACTION"
             android:resource="@xml/routines_actions"/>
-        <provider android:name=".SamsungRoutineProvider"
+        <provider android:name="com.samsung.android.sdk.routines.v3.internal.RoutineSdkContentProvider"
             android:authorities="${applicationId}.provider.routines.v3"
             android:exported="true" android:grantUriPermissions="false"
             android:permission="com.samsung.android.permission.sdk.routines.v3.ACCESS_ROUTINES">

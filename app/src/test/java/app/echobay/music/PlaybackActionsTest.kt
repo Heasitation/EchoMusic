@@ -81,4 +81,23 @@ class PlaybackActionsTest {
             }
         } finally { p.release();folder.deleteRecursively() }
     }
+
+    @Test fun samsungProviderAndRegisteredActionsMatch() {
+        val pm = app.packageManager
+        val found = pm.resolveContentProvider(app.packageName + ".provider.routines.v3",0)!!
+        assertEquals("com.samsung.android.sdk.routines.v3.internal.RoutineSdkContentProvider",found.name)
+        assertEquals("com.samsung.android.permission.sdk.routines.v3.ACCESS_ROUTINES",found.readPermission)
+        assertEquals(found.readPermission,found.writePermission)
+        val tags = mutableSetOf<String>()
+        app.resources.getXml(R.xml.routines_actions).use { parser ->
+            while (parser.next() != org.xmlpull.v1.XmlPullParser.END_DOCUMENT) {
+                if (parser.eventType != org.xmlpull.v1.XmlPullParser.START_TAG || parser.name != "action") continue
+                val tag = parser.getAttributeValue(null,"tag")
+                assertTrue(tags.add(tag))
+                val args = Bundle().apply { putString("type","action"); putString("tag",tag) }
+                assertNotNull(routineAction(args))
+            }
+        }
+        assertEquals(PlaybackAction.entries.map { "echomusic_" + it.id }.toSet(),tags)
+    }
 }
