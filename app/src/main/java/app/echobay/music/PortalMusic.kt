@@ -120,10 +120,28 @@ internal class PortalMusic(private val api: Emby) {
 
     // A scan owns its own cursor. Browsing, resource counts and searches must
     // never reset the pending collections or count a collection as one song.
-    suspend fun scan(emit: suspend (List<Entry>) -> Unit) {
+    suspend fun scan(journal: ScanJournal?, emit: suspend (List<Entry>) -> Unit) {
         val result = Results()
         var expected = 0
         var consumed = 0
+        val previous = journal?.restore("portal").orEmpty()
+        if (previous.isNotEmpty()) {
+            val response = catalog(previous.size)
+            val ids = response.rows("items").map { it.text("id") }
+            if (ids == previous.last().ids) {
+                for (chunk in previous) {
+                    currentCoroutineContext().ensureActive()
+                    result.seen.addAll(chunk.ids.filter(validId::matches))
+                    chunk.rows.forEach { result.ids.add(it.id) }
+                    if (chunk.rows.isNotEmpty()) emit(chunk.rows)
+                    result.page++
+                    consumed += chunk.ids.size
+                    expected = chunk.expected
+                }
+                expected = maxOf(expected,response.optInt("totalCount",-1))
+                if (!response.optBoolean("hasMore",true) && consumed >= expected) return
+            } else journal?.clear("portal")
+        }
         while (true) {
             currentCoroutineContext().ensureActive()
             val response = catalog(result.page++)
@@ -135,7 +153,10 @@ internal class PortalMusic(private val api: Emby) {
                 return
             }
             val before = result.seen.size
-            val pending = response.rows("items").filter { row ->
+            val rows = response.rows("items")
+            if (rows.size != data.length()) throw ApiFailure(502,"音乐目录返回格式异常")
+            val saved = mutableListOf<Entry>()
+            val pending = rows.filter { row ->
                 val id = row.text("id")
                 validId.matches(id) && result.seen.add(id) && row.music() && !row.optBoolean("locked")
             }
@@ -146,11 +167,13 @@ internal class PortalMusic(private val api: Emby) {
                 val items = coroutineScope { group.map { async { detail(it) } }.awaitAll() }
                 group.forEachIndexed { index,row -> append(row,items[index],result) }
                 if (result.tracks.isNotEmpty()) {
+                    saved.addAll(result.tracks)
                     emit(result.tracks.toList())
                     result.tracks.clear()
                 }
             }
             if (result.seen.size == before) throw ApiFailure(Issue("D04","服务端重复返回音乐目录"))
+            journal?.append("portal",consumed,ScanChunk(rows.map { it.text("id") },saved,expected,60))
             consumed += data.length()
             if (response.has("hasMore") && !response.optBoolean("hasMore",true) && consumed >= expected) return
         }

@@ -33,7 +33,7 @@ internal fun unpackEntries(rows: JSONArray) = List(rows.length()) { index ->
         TrackSignal.unpack(r.optJSONArray(14)),unpackRoutes(r.optJSONArray(15)))
 }
 
-class LibraryCache(private val root: File, private val key: () -> SecretKey) {
+class LibraryCache(private val root: File, private val indexes: File = root, private val key: () -> SecretKey) {
     private val mutex = Mutex()
     private fun folder(owner: String) = File(root, digest(owner))
     private fun file(owner: String, query: Query) = File(folder(owner), digest("music-v2:${query.kind}:${query.key}"))
@@ -83,9 +83,33 @@ class LibraryCache(private val root: File, private val key: () -> SecretKey) {
     }
     // Full-library snapshots are independent of the 50-row previews. Each chunk
     // is authenticated and bound to its account, snapshot and position.
-    private fun indexFile(owner: String) = File(folder(owner),"songs-v1.idx")
+    private fun indexDir(owner: String) = File(indexes,digest(owner))
+    private fun indexFile(owner: String) = File(indexDir(owner),"songs-v1.idx")
+    internal fun journal(owner: String) = ScanJournal(File(indexDir(owner),"in-progress"),owner,key,mutex)
+    internal suspend fun indexTime(owner: String) = withContext(Dispatchers.IO) {
+        mutex.withLock { indexFile(owner).lastModified() }
+    }
 
-    internal suspend fun writeIndex(owner: String, rows: List<Entry>): Boolean = withContext(Dispatchers.IO) {
+    // Before per-provider indexes, the mixed list was stored with scoped
+    // IDs. Split it once; never overwrite a newer provider snapshot.
+    internal suspend fun migrateMixed(api: Emby) = withContext(Dispatchers.IO) {
+        if (api.sources.isEmpty()) return@withContext
+        val owner = api.libraryCacheKey
+        val rows = readIndex(owner) ?: return@withContext
+        val time = indexTime(owner)
+        val grouped = rows.groupBy { it.id.substringBefore(':') }
+        for (source in api.sources) {
+            if (source.local != null) continue
+            val id = source.libraryCacheKey
+            val prior = maxOf(indexTime(id), File(folder(id),"songs-v1.idx").lastModified())
+            if (prior >= time) continue
+            val songs = grouped[source.tag].orEmpty().mapNotNull(source::forPlayback)
+            if (!writeIndex(id,songs,time)) return@withContext
+        }
+        mutex.withLock { indexFile(owner).delete() }
+    }
+
+    internal suspend fun writeIndex(owner: String, rows: List<Entry>, time: Long? = null): Boolean = withContext(Dispatchers.IO) {
         mutex.withLock {
             val file = indexFile(owner)
             val tmp = File(file.parentFile, file.name + ".tmp")
@@ -111,6 +135,7 @@ class LibraryCache(private val root: File, private val key: () -> SecretKey) {
                     } while (start < rows.size)
                 }
                 ensureActive()
+                if (time != null) tmp.setLastModified(time)
                 tmp.renameTo(file)
             } catch (e: CancellationException) { throw e }
             catch (_: Exception) { false }
@@ -121,6 +146,14 @@ class LibraryCache(private val root: File, private val key: () -> SecretKey) {
     internal suspend fun readIndex(owner: String): List<Entry>? = withContext(Dispatchers.IO) {
         mutex.withLock {
             val file = indexFile(owner)
+            // Migrate the original encrypted snapshot without changing its timestamp.
+            if (!file.isFile && indexes != root) {
+                val legacy = File(folder(owner),file.name)
+                if (legacy.isFile) {
+                    file.parentFile?.mkdirs()
+                    legacy.renameTo(file)
+                }
+            }
             if (!file.isFile) return@withLock null
             try {
                 val secret = key()
@@ -151,6 +184,9 @@ class LibraryCache(private val root: File, private val key: () -> SecretKey) {
     }
 
     suspend fun discard(owner: String) = withContext(Dispatchers.IO) {
-        mutex.withLock { folder(owner).deleteRecursively() }
+        mutex.withLock {
+            folder(owner).deleteRecursively()
+            if (indexes != root) indexDir(owner).deleteRecursively()
+        }
     }
 }

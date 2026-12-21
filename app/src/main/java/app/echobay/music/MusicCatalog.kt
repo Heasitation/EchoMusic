@@ -62,7 +62,7 @@ internal class MusicCatalog(private val api: Emby) {
 
     // Pin each route and parent for the duration of its scan. Background
     // queries can renegotiate the default route independently.
-    suspend fun scan(deep: Boolean, emit: suspend (List<Entry>) -> Unit) {
+    suspend fun scan(deep: Boolean, journal: ScanJournal?, emit: suspend (List<Entry>) -> Unit) {
         val routes = (listOfNotNull(selected?.copy(parents = emptyList()),primary) + alternatives).distinct()
         suspend fun walk(parent: String?): Boolean {
             var supported = false
@@ -75,7 +75,7 @@ internal class MusicCatalog(private val api: Emby) {
                         if (offset > 0) args["EnableTotalRecordCount"] = "false"
                         if (parent != null) args["ParentId"] = parent
                         query(route,args,offset,limit).also { started = true }
-                    },emit)
+                    },journal,"emby:${route.shared}:${route.mediaFilter}:${parent.orEmpty()}",emit)
                 } catch (e: ApiFailure) {
                     if (started || e.status !in setOf(400,404,405,422,501) && !(supported && route.shared && e.status == 403)) throw e
                     last = e

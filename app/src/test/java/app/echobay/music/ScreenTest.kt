@@ -533,7 +533,7 @@ class ScreenTest {
                 }
             }
             fun scan() {
-                compose.onNodeWithText("全库扫描").performClick()
+                compose.onNodeWithText(if (page.error == null) "全库扫描" else "继续扫描").performClick()
                 compose.waitUntil(12000) {
                     Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
                     !page.busy && page.scanSources.isNotEmpty()
@@ -577,7 +577,7 @@ class ScreenTest {
             val page = model.page(Query(Kind.ALL))
             compose.setContent { MaterialTheme(colorScheme = theme) { ScanBar(model,page) } }
             fun scan() {
-                compose.onNodeWithText("全库扫描").performClick()
+                compose.onNodeWithText(if (page.error == null) "全库扫描" else "继续扫描").performClick()
                 compose.waitUntil(12000) {
                     Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
                     !page.busy && page.scanSources.size == 2
