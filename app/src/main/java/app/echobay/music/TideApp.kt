@@ -28,7 +28,8 @@ class TideApp : Application(), ImageLoaderFactory {
     val client by lazy { Network.routedClient { url -> api?.authFor(url) } }
     val library by lazy { LibraryCache(java.io.File(cacheDir, "shelves"), ::key) }
     internal val userLists by lazy { UserLists(java.io.File(noBackupFilesDir,"user-lists"), ::key) }
-    internal val controls by lazy { PlaybackActions(this) }
+    internal val widgets by lazy { MusicWidgets(this) }
+    internal val controls by lazy { PlaybackActions(this).apply { changed = { widgets.refresh() } } }
     internal val favoriteSync by lazy { FavoriteSync(getSharedPreferences("favorite-queue",0)) }
     val art by lazy { Artwork(this) }
     internal val buffer by lazy { QueueCache(this) }
@@ -80,6 +81,7 @@ class TideApp : Application(), ImageLoaderFactory {
         profiles = next
         selected?.applyLabels(next)
         api = selected
+        widgets.refresh()
     }
 
     private fun key(): SecretKey {

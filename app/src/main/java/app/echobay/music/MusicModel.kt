@@ -72,6 +72,7 @@ class MusicModel(application: Application) : AndroidViewModel(application), Play
     fun setColors(index: Int) {
         palette = index
         app.prefs.edit().putInt("colors",index).apply()
+        app.widgets.refresh()
     }
     var adding by mutableStateOf(false)
     internal var lyricAlign by mutableIntStateOf(app.prefs.getInt("lyricAlign",0).coerceIn(0,2))

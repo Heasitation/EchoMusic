@@ -1,0 +1,8 @@
+<resources>
+    <string name="widget_strip">潮音 · 随身听</string>
+    <string name="widget_strip_desc">一行显示歌曲、封面和播放控制</string>
+    <string name="widget_square">潮音 · 封面</string>
+    <string name="widget_square_desc">以专辑封面为背景，轻触切歌</string>
+    <string name="widget_large">潮音 · 播放台</string>
+    <string name="widget_large_desc">查看下一首、切换随机模式或播放喜欢的歌</string>
+</resources>
