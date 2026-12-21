@@ -1,5 +1,7 @@
 package app.echobay.music
 
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import okhttp3.*
@@ -11,6 +13,13 @@ import java.io.IOException
 
 internal fun knownPortal(base: String) = base.toHttpUrlOrNull()?.host == "ccemby.eu.org"
 internal val Account.portalMusic get() = usePortal || knownPortal(base)
+// Keep old route-per-song snapshots out of both individual and mixed libraries.
+internal const val PORTAL_CACHE_SUFFIX = "|portal-tracks-v3"
+internal val Emby.libraryCacheKey get() = if (leaves.any { it.account.portalMusic })
+    account.keyId + PORTAL_CACHE_SUFFIX else account.keyId
+
+// Match the entire label. A song such as “线路上的风景” is a real track.
+private val routeLabel = Regex("""(?:线路|線路)\s*[0-9０-９零〇一二三四五六七八九十百两]+""")
 private val validId = Regex("[a-zA-Z0-9_-]+")
 private fun JSONObject.text(key: String) = if (isNull(key)) "" else optString(key).trim()
 private fun JSONObject.rows(key: String) = optJSONArray(key)?.let { a ->
@@ -29,8 +38,6 @@ internal class PortalMusic(private val api: Emby) {
         val ids = hashSetOf<String>()
         val tracks = mutableListOf<Entry>()
     }
-    var directoryCount: Long? = null
-        private set
     private val results = linkedMapOf<Query,Results>()
 
     suspend fun catalog(page: Int, keyword: String = ""): JSONObject {
@@ -47,17 +54,33 @@ internal class PortalMusic(private val api: Emby) {
         val title = item.text("title").ifEmpty { row.text("title") }
         val sources = item.rows("sources")
         if (item.has("sources") && sources.isEmpty()) return
+        // A media item can hold alternate routes for one song or a collection
+        // of distinct tracks. Never group across parent IDs or by song title.
+        val routes = sources.mapNotNull { source ->
+            val label = source.text("name").ifBlank { source.text("title") }
+            val sourceId = source.text("id")
+            if (source.optBoolean("locked") || !validId.matches(sourceId) || !routeLabel.matches(label)) null
+            else PortalRoute("ep_$sourceId",label)
+        }.distinctBy { it.id }
+        var routeAdded = false
         for (source in sources.ifEmpty { listOf(item) }) {
             if (source.optBoolean("locked")) continue
             val sourceId = source.text("id")
             val key = if (sources.isEmpty()) id else if (validId.matches(sourceId)) "ep_$sourceId" else continue
-            val name = source.text("name").ifBlank { source.text("title") }.ifBlank { title }
+            val label = source.text("name").ifBlank { source.text("title") }
+            val route = sources.isNotEmpty() && routeLabel.matches(label)
+            if (route && routeAdded) continue
+            val name = if (route) title else label.ifBlank { title }
             if (name.isBlank() || !result.ids.add(key)) continue
-            val artist = source.text("artist").ifBlank { item.text("artist") }
-            result.tracks.add(Entry(key,name,artist,if (sources.size > 1) title else item.text("album"),
-                api.url("Items/$id/Images/Primary").toString(),
-                (source.optDouble("durationSeconds",if (sources.size <= 1) item.optDouble("durationSeconds",0.0) else 0.0) * 1000).toLong(),
-                false,source.text("container").uppercase(),"Audio",0))
+            if (route) routeAdded = true
+            val artist = source.text("artist").ifBlank { item.text("artist") }.ifBlank { row.text("artist") }
+            val collection = !route && sources.size > 1
+            val album = if (collection) title else item.text("album").ifBlank { row.text("album") }
+            val seconds = if (collection) 0.0 else item.optDouble("durationSeconds",row.optDouble("durationSeconds",0.0))
+            result.tracks.add(Entry(key,name,artist,album,api.url("Items/$id/Images/Primary").toString(),
+                (source.optDouble("durationSeconds",seconds) * 1000).toLong(),
+                false,source.text("container").uppercase(),"Audio",0,
+                portalRoutes = if (route) routes else emptyList()))
         }
     }
 
@@ -65,6 +88,65 @@ internal class PortalMusic(private val api: Emby) {
         val category = text("category").uppercase()
         val kind = text("itemKind").uppercase()
         return category in setOf("","MUSIC") && kind !in setOf("LIVE_STREAM","RADIO_STREAM","VOD_SERIES","VOD_MOVIE")
+    }
+
+    // Opening the service picker should never start a full scan or expand a sample.
+    // Only a complete, self-contained directory page can establish a song count.
+    suspend fun resources(): ResourceCounts {
+        val response = catalog(1)
+        val data = response.optJSONArray("items") ?: throw ApiFailure(502,"音乐目录返回格式异常")
+        val total = response.optLong("totalCount",-1).takeIf { it >= data.length() }
+        val more = response.optBoolean("hasMore",true)
+        val summary = ResourceCounts(null,null,total,portal = true)
+        if (more || (total != null && total != data.length().toLong())) return summary
+        val rows = response.rows("items")
+        if (rows.size != data.length()) return summary
+        val result = Results()
+        for (row in rows) {
+            if (!row.music() || row.optBoolean("locked")) continue
+            val id = row.text("id")
+            if (!validId.matches(id) || row.rows("sources").isEmpty()) return summary
+            if (result.seen.add(id)) expand(row,result)
+        }
+        return summary.copy(songs = result.tracks.size.toLong())
+    }
+
+    // A scan owns its own cursor. Browsing, resource counts and searches must
+    // never reset the pending collections or count a collection as one song.
+    suspend fun scan(emit: suspend (List<Entry>) -> Unit) {
+        val result = Results()
+        var expected = 0
+        var consumed = 0
+        while (true) {
+            currentCoroutineContext().ensureActive()
+            val response = catalog(result.page++)
+            val data = response.optJSONArray("items") ?: throw ApiFailure(502,"音乐目录返回格式异常")
+            expected = maxOf(expected,response.optInt("totalCount",-1))
+            if (data.length() == 0) {
+                if (consumed < expected || response.optBoolean("hasMore"))
+                    throw ApiFailure(Issue("D05","音乐目录提前结束，无法确认后续歌曲"))
+                return
+            }
+            val before = result.seen.size
+            var expanded = 0
+            for (row in response.rows("items")) {
+                currentCoroutineContext().ensureActive()
+                val id = row.text("id")
+                if (!validId.matches(id) || !result.seen.add(id) || !row.music() || row.optBoolean("locked")) continue
+                expand(row,result)
+                if (++expanded % 4 == 0 && result.tracks.isNotEmpty() || result.tracks.size >= 100) {
+                    emit(result.tracks.toList())
+                    result.tracks.clear()
+                }
+            }
+            if (result.seen.size == before) throw ApiFailure(Issue("D04","服务端重复返回音乐目录"))
+            if (result.tracks.isNotEmpty()) {
+                emit(result.tracks.toList())
+                result.tracks.clear()
+            }
+            consumed += data.length()
+            if (response.has("hasMore") && !response.optBoolean("hasMore",true) && consumed >= expected) return
+        }
     }
 
     suspend fun load(query: Query, offset: Int, limit: Int): Page = mutex.withLock {
@@ -91,8 +173,6 @@ internal class PortalMusic(private val api: Emby) {
                     r.pending.add(row)
                 }
                 val total = response.optInt("totalCount",-1)
-                if (r.page == 1 && query.kind == Kind.ALL)
-                    directoryCount = total.takeIf { it >= r.seen.size }?.toLong()
                 val advances = r.seen.size > before
                 r.more = advances && response.optBoolean("hasMore",
                     if (total >= 0) r.seen.size < total else rows.size == 60)
@@ -111,7 +191,7 @@ internal class PortalMusic(private val api: Emby) {
 }
 
 // Resolve only at playback time. Signed gateway URLs must not enter the queue.
-internal fun portalStream(owner: Account, id: String, client: OkHttpClient): HttpUrl {
+internal fun portalStreams(owner: Account, id: String, client: OkHttpClient): List<HttpUrl> {
     if (!validId.matches(id)) throw IOException("无效曲目标识")
     val root = owner.base.trimEnd('/') + "/"
     val url = root + "emby/Items/$id/PlaybackInfo?WebPortal=1"
@@ -124,16 +204,13 @@ internal fun portalStream(owner: Account, id: String, client: OkHttpClient): Htt
             catch (e: org.json.JSONException) { throw IOException("音乐播放信息格式异常",e) }
         val preferred = body.text("PreferredRouteCode")
         val choices = body.rows("MediaSources").filterNot { it.optBoolean("locked") }
-        val source = choices.firstOrNull { preferred.isNotEmpty() && it.text("XRouteCode") == preferred }
-            ?: choices.firstOrNull() ?: throw IOException("没有可用的播放线路")
-        val target = source.text("DirectStreamUrl").ifEmpty { source.text("Path") }
-        val resolved = when {
-            target.startsWith("/") && !target.startsWith("//") -> request.url.resolve(target)
-            else -> target.toHttpUrlOrNull()
-        }
-        if (resolved == null || resolved.username.isNotEmpty() || resolved.password.isNotEmpty() ||
-            (!resolved.isHttps && (request.url.isHttps || resolved.host != request.url.host || resolved.port != request.url.port)))
-            throw IOException("无效的播放线路")
-        return resolved
+        return choices.sortedByDescending { preferred.isNotEmpty() && it.text("XRouteCode") == preferred }
+            .mapNotNull { source ->
+                val target = source.text("DirectStreamUrl").ifEmpty { source.text("Path") }
+                val resolved = if (target.startsWith("/") && !target.startsWith("//")) request.url.resolve(target)
+                    else target.toHttpUrlOrNull()
+                resolved?.takeIf { it.username.isEmpty() && it.password.isEmpty() &&
+                    (it.isHttps || (!request.url.isHttps && it.host == request.url.host && it.port == request.url.port)) }
+            }.distinct()
     }
 }

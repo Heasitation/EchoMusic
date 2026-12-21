@@ -60,6 +60,72 @@ internal class MusicCatalog(private val api: Emby) {
         return Page(rows, total, exactTotal = exact)
     }
 
+    // Pin each route and parent for the duration of its scan. Background
+    // queries can renegotiate the default route independently.
+    suspend fun scan(deep: Boolean, emit: suspend (List<Entry>) -> Unit) {
+        val routes = (listOfNotNull(selected?.copy(parents = emptyList()),primary) + alternatives).distinct()
+        suspend fun walk(parent: String?): Boolean {
+            var supported = false
+            var last: Exception? = null
+            for (route in routes) {
+                var started = false
+                val found = try {
+                    scanPages({ offset, limit ->
+                        val args = api.songArgs(offset,limit)
+                        if (parent != null) args["ParentId"] = parent
+                        query(route,args,offset,limit).also { started = true }
+                    },emit)
+                } catch (e: ApiFailure) {
+                    if (started || e.status !in setOf(400,404,405,422,501) && !(supported && route.shared && e.status == 403)) throw e
+                    last = e
+                    continue
+                } catch (e: org.json.JSONException) {
+                    if (started) throw e
+                    last = e
+                    continue
+                }
+                supported = true
+                if (found) return true
+            }
+            if (!supported) throw last ?: ApiFailure(Issue("D03","未提供音乐列表"))
+            return false
+        }
+        var rootFailure: ApiFailure? = null
+        val rootFound = try { walk(null) } catch (e: ApiFailure) {
+            // Some accounts expose songs only through ParentId. On a manual
+            // scan also try those libraries after a broken root page.
+            if (e.status !in setOf(400,404,405,422,501) && !(deep && e.issue.code in setOf("D04","D05"))) throw e
+            rootFailure = e
+            false
+        }
+        browseEmpty = !rootFound
+        if (!deep && rootFound) return
+        val views = try { api.request("Users/${api.account.user}/Views").getJSONArray("Items") }
+        catch (e: ApiFailure) {
+            if (rootFound && e.status in setOf(404,405,501)) return
+            throw e
+        }
+        val parents = (0 until views.length()).mapNotNull { i ->
+            val view = views.optJSONObject(i) ?: return@mapNotNull null
+            val type = if (view.isNull("CollectionType")) "" else view.optString("CollectionType").lowercase()
+            if (type != "music" && (rootFound || type !in setOf("mixed","folders",""))) return@mapNotNull null
+            view.optString("Id").takeIf { it.isNotBlank() && it != "null" }
+        }.distinct()
+        var problem: Exception? = null
+        var parentFound = false
+        for (parent in parents) {
+            try { if (walk(parent)) parentFound = true }
+            catch (e: CancellationException) { throw e }
+            catch (e: Exception) {
+                if (e is ApiFailure && e.status in setOf(401,429)) throw e
+                problem = e
+            }
+        }
+        if (parentFound) browseEmpty = false
+        problem?.let { throw it }
+        rootFailure?.let { if (!parentFound || it.issue.code in setOf("D04","D05")) throw it }
+    }
+
     suspend fun load(kind: Kind, args: Map<String,String>, offset: Int, limit: Int): Page {
         val root = kind == Kind.RECENT || kind == Kind.ALL
         // Only explicit searches can discover search-only catalogs. Keep their
@@ -130,22 +196,22 @@ internal class MusicCatalog(private val api: Emby) {
 }
 
 internal data class ResourceCounts(val songs: Long?, val albums: Long?,
-                                   val directory: Long? = null, val minimum: Int? = null) {
-    fun musicTotals() = listOf("歌曲" to songs,
-        if (directory != null || minimum != null) "音乐目录" to directory else "专辑" to albums).map { (label, value) ->
-        if (label == "歌曲" && minimum != null) return@map label to "≥ $minimum"
-        label to (value?.let { "%,d".format(java.util.Locale.US,it) } ?: "—")
+                                   val directory: Long? = null, val portal: Boolean = false,
+                                   val scannedSongs: Int? = null) {
+    private fun format(value: Long?) = value?.let { "%,d".format(java.util.Locale.US,it) } ?: "—"
+
+    fun musicTotals(): List<Pair<String,String>> {
+        val tracks = when {
+            !portal || songs != null -> "歌曲" to format(songs)
+            scannedSongs != null -> "上次扫描" to (format(scannedSongs.toLong()) + " 首")
+            else -> "歌曲" to "待扫描"
+        }
+        return listOf(tracks, if (portal) "音乐目录" to format(directory) else "专辑" to format(albums))
     }
 }
 
 internal suspend fun Emby.resources(): ResourceCounts {
-    if (local == null && sources.isEmpty() && account.portalMusic) {
-        // Do not reset a scrolling list or treat server collection totals as songs.
-        val sample = PortalMusic(this)
-        val page = sample.load(Query(Kind.ALL),0,8)
-        return ResourceCounts(if (page.exactTotal) page.total.toLong() else null,null,
-            sample.directoryCount, if (page.exactTotal) null else page.items.size)
-    }
+    if (local == null && sources.isEmpty() && account.portalMusic) return portal.resources()
     // Global Counts can describe the entire video library. Only accept totals
     // attached to a nonempty, type-checked first page visible to this account.
     suspend fun count(kind: Kind): Long? = try {

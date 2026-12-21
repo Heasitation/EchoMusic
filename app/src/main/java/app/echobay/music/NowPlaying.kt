@@ -219,6 +219,27 @@ import kotlin.math.*
                     AudioPath(info,source.rows(song,null)["原曲音频"],source.sizeLabel(song)) { sheet = "queue" }
                 }
                 "details" -> SongDetails(model, song)
+                "routes" -> Column(Modifier.verticalScroll(rememberScrollState())) {
+                    val extras = model.player?.currentMediaItem?.mediaMetadata?.extras
+                    val pinned = extras?.getString("ccPinned").orEmpty()
+                    val active = extras?.getString("session")?.let(PortalRouting::active)
+                    Line("本次播放线路",20,bold = true,modifier = Modifier.padding(horizontal = 24.dp))
+                    SheetAction(if (pinned.isEmpty()) "自动切换 · 已选择" else "自动切换",Icons.Rounded.Refresh) {
+                        model.selectPortalRoute("")
+                        close()
+                    }
+                    song.portalRoutes.forEach { route ->
+                        val label = route.label + when (route.id) {
+                            pinned -> " · 已指定"
+                            active -> " · 当前使用"
+                            else -> ""
+                        }
+                        SheetAction(label,Icons.Rounded.AltRoute) {
+                            model.selectPortalRoute(route.id)
+                            close()
+                        }
+                    }
+                }
                 "quality" -> if (canChooseQuality) Column(Modifier.verticalScroll(rememberScrollState())) {
                     Line("播放音质",20,bold = true,modifier = Modifier.padding(horizontal = 24.dp))
                     QualityOptions(model, close)
@@ -239,6 +260,8 @@ import kotlin.math.*
                     SongSize(model,song)
                     if (song.album.isNotEmpty()) Line(song.album, 14, Soft, modifier = Modifier.padding(horizontal = 24.dp))
                     model.api?.let { DownloadAction(model,it,song) }
+                    if (song.portalRoutes.size > 1)
+                        SheetAction("播放线路",Icons.Rounded.AltRoute) { sheet = "routes" }
                     SheetAction("歌曲与歌手信息", Icons.Rounded.Info) { sheet = "details" }
                     SheetAction("添加到歌单", Icons.AutoMirrored.Rounded.PlaylistAdd) { sheet = "userLists" }
                     if (model.onlineLyrics && !model.fetchingLyrics && model.lyricsFor(song)?.timed != true) {

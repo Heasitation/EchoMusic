@@ -49,6 +49,23 @@ class ScreenTest {
         file.outputStream().use { bitmap.compress(Bitmap.CompressFormat.PNG, 100, it) }
     }
 
+    @Test fun chartShelfStartsAtLeftWhenEarlierBoardsArriveLate() {
+        fun board(name: String) = ChartBoard(name,listOf(ChartEntry("歌曲","歌手")))
+        val first = board("Apple Music · 中国")
+        val second = board("iTunes · 台湾")
+        val fast = board("Deezer")
+        val last = board("Apple Music · 日本")
+        model.boards = listOf(fast,last)
+        compose.setContent { MaterialTheme(colorScheme = theme) { Column { ChartShelf(model) {} } } }
+        compose.onNodeWithText(fast.name).assertIsDisplayed()
+        compose.runOnIdle { model.boards = listOf(first,second,fast,last) }
+        compose.onNodeWithText(first.name).assertIsDisplayed()
+        compose.onNode(hasScrollToIndexAction()).performScrollToIndex(2)
+        compose.runOnIdle { model.boards = listOf(first,second,fast.copy(stale = true),last) }
+        compose.onNodeWithText(fast.name).assertIsDisplayed()
+        compose.onNodeWithText(first.name).assertIsNotDisplayed()
+    }
+
     @Test fun login() {
         compose.setContent { MaterialTheme(colorScheme = theme) { Surface { Login(model) } } }
         compose.onNodeWithText("使用服务商提供的 Emby 账号登录").assertDoesNotExist()
@@ -490,6 +507,99 @@ class ScreenTest {
         } finally { server.shutdown() }
     }
 
+    @Test fun portalCountSurvivesRefreshAndPartialRescan() {
+        MockWebServer().use { web ->
+            val first = """{"totalCount":2,"items":[{"id":1,"sources":[{"id":1,"name":"One"}]}],"hasMore":true}"""
+            val last = """{"totalCount":2,"items":[{"id":2,"sources":[{"id":2,"name":"Two"},{"id":3,"name":"Three"}]}],"hasMore":false}"""
+            val broken = java.util.concurrent.atomic.AtomicBoolean(false)
+            web.dispatcher = object : Dispatcher() {
+                override fun dispatch(request: RecordedRequest): MockResponse {
+                    val page = request.requestUrl!!.queryParameter("page")
+                    if (page == "2" && broken.get()) return MockResponse().setResponseCode(503)
+                    return MockResponse().setBody(if (page == "2") last else first)
+                }
+            }
+            web.start()
+            val account = Account(web.url("/").toString(),"demo","user","test","device",usePortal = true)
+            model.profiles = Profiles(listOf(account))
+            model.api = Emby(account)
+            val page = model.page(Query(Kind.ALL))
+            compose.setContent { MaterialTheme(colorScheme = theme) { ScanBar(model,page) } }
+            fun refresh() {
+                compose.runOnIdle { model.refreshCounts(true) }
+                compose.waitUntil(10000) {
+                    Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
+                    model.counting.isEmpty()
+                }
+            }
+            fun scan() {
+                compose.onNodeWithText("全库扫描").performClick()
+                compose.waitUntil(12000) {
+                    Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
+                    !page.busy && page.scanSources.isNotEmpty()
+                }
+            }
+            refresh()
+            Assert.assertEquals("待扫描",model.resources.getValue(account.keyId).musicTotals().first().second)
+            scan()
+            Assert.assertNull(page.error)
+            Assert.assertEquals(3,model.resources.getValue(account.keyId).scannedSongs)
+            broken.set(true)
+            scan()
+            Assert.assertNotNull(page.error)
+            Assert.assertEquals(3,model.resources.getValue(account.keyId).scannedSongs)
+            compose.runOnIdle { model.resources.clear() }
+            refresh()
+            Assert.assertEquals(listOf("上次扫描" to "3 首","音乐目录" to "2"),
+                model.resources.getValue(account.keyId).musicTotals())
+        }
+    }
+
+    @Test fun manualScanCountsSourcesMergesRecordingsAndProtectsPreviousSnapshot() {
+        MockWebServer().use { web ->
+            val failed = java.util.concurrent.atomic.AtomicBoolean(false)
+            web.dispatcher = object : Dispatcher() {
+                override fun dispatch(request: RecordedRequest): MockResponse {
+                    val url = request.requestUrl!!
+                    if (url.encodedPath.endsWith("/Views"))
+                        return MockResponse().setBody("""{"Items":[{"Id":"music","CollectionType":"music"}]}""")
+                    if (url.queryParameter("StartIndex") != "0") return MockResponse().setBody("""{"Items":[]}""")
+                    val user = url.pathSegments[2]
+                    if (failed.get() && user == "two") return MockResponse().setResponseCode(503)
+                    val name = if (url.queryParameter("ParentId") == null) "shared" else user
+                    return MockResponse().setBody("""{"Items":[{"Id":"$name","Name":"$name","Artists":["artist"],"Type":"Audio","RunTimeTicks":1800000000}]}""")
+                }
+            }
+            web.start()
+            val sources = listOf("one","two").map { Emby(Account(web.url("/").toString(),it,it,it,"device")) }
+            model.api = combine(sources)
+            model.profiles = Profiles(sources.map { it.account })
+            val page = model.page(Query(Kind.ALL))
+            compose.setContent { MaterialTheme(colorScheme = theme) { ScanBar(model,page) } }
+            fun scan() {
+                compose.onNodeWithText("全库扫描").performClick()
+                compose.waitUntil(12000) {
+                    Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
+                    !page.busy && page.scanSources.size == 2
+                }
+            }
+            scan()
+            compose.onNodeWithText("合计 4 首 · 合并后 3 首").assertIsDisplayed()
+            Assert.assertEquals(2,page.variants.values.single().size)
+            val songs = page.items
+            failed.set(true)
+            scan()
+            Assert.assertEquals(songs,page.items)
+            Assert.assertNotNull(page.error)
+            compose.onNodeWithText("扫描未完成，保留上次完整曲库").performClick()
+            compose.onNodeWithText("HTTP 503",substring = true).assertIsDisplayed()
+            compose.onNodeWithText("关闭").performClick()
+            failed.set(false)
+            scan()
+            Assert.assertNull(page.error)
+        }
+    }
+
     @Test fun dragToFInFullLibrary() {
         val server = MockWebServer()
         val covers = List(6) { File(java.net.URI(cover(it))).readBytes() }
@@ -926,8 +1036,13 @@ class ScreenTest {
         kotlinx.coroutines.runBlocking { store.load() }
         MockWebServer().use { web ->
             web.dispatcher = object : Dispatcher() {
-                override fun dispatch(request: RecordedRequest) = MockResponse().setBody(
-                    """{"Items":[{"Id":"audio1","Name":"星海","Artists":["云"],"Type":"Audio","Container":"flac"}],"TotalRecordCount":1}""")
+                override fun dispatch(request: RecordedRequest): MockResponse {
+                    val start = request.requestUrl!!.queryParameter("StartIndex")?.toInt() ?: 0
+                    val rows = if (start == 0)
+                        """{"Id":"audio1","Name":"星海","Artists":["云"],"Type":"Audio","Container":"flac"}"""
+                    else ""
+                    return MockResponse().setBody("""{"Items":[$rows],"TotalRecordCount":1}""")
+                }
             }
             model.api = Emby(Account(web.url("/music").toString(),"demo","user","test","device"))
             compose.setContent { MaterialTheme(colorScheme = theme) { UserListSheet(model,emptyList(),{}) } }
@@ -935,7 +1050,10 @@ class ScreenTest {
             compose.onNodeWithText("新歌单名称").performTextInput("外部精选")
             compose.onNodeWithText("粘贴曲目列表").performTextInput("星海 - 云\n失落 - 路\n星海 - 云")
             compose.onNodeWithText("开始匹配").performClick()
-            settle()
+            compose.waitUntil(10000) {
+                Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
+                compose.onAllNodesWithText("匹配 1 首").fetchSemanticsNodes().isNotEmpty()
+            }
             compose.onNodeWithText("匹配 1 首").assertIsDisplayed()
             compose.onNodeWithText("未导入 2").performClick()
             compose.onNodeWithText("曲库中没有这首歌").assertIsDisplayed()

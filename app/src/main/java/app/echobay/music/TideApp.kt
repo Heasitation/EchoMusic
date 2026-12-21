@@ -25,7 +25,15 @@ class TideApp : Application(), ImageLoaderFactory {
         private set
     var profiles = Profiles()
         private set
-    val client by lazy { Network.routedClient { url -> api?.authFor(url) } }
+    val client by lazy { Network.routedClient({
+        val cm = getSystemService(android.net.ConnectivityManager::class.java)
+        val caps = cm?.getNetworkCapabilities(cm.activeNetwork)
+        when {
+            caps?.hasTransport(android.net.NetworkCapabilities.TRANSPORT_WIFI) == true -> "wifi"
+            caps?.hasTransport(android.net.NetworkCapabilities.TRANSPORT_CELLULAR) == true -> "cellular"
+            else -> "other"
+        }
+    }) { url -> api?.authFor(url) } }
     val library by lazy { LibraryCache(java.io.File(cacheDir, "shelves"), ::key) }
     internal val userLists by lazy { UserLists(java.io.File(noBackupFilesDir,"user-lists"), ::key) }
     val art by lazy { Artwork(this) }

@@ -13,6 +13,7 @@ import coil.imageLoader
 import kotlinx.coroutines.*
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.sync.withPermit
 
 class MusicModel(application: Application) : AndroidViewModel(application), Player.Listener {
@@ -37,6 +38,16 @@ class MusicModel(application: Application) : AndroidViewModel(application), Play
         }
         if (updateProfiles(profiles,mode)) phoneAllowed = app.canReadSongs() && app.prefs.getBoolean("phone.enabled",false)
     }
+    private fun scanKey(account: Account) = "portal.songs." + digest(account.keyId)
+
+    internal fun recordPortalCount(account: Account, count: Int) {
+        if (!account.portalMusic || account !in profiles.saved) return
+        app.prefs.edit().putInt(scanKey(account),count).apply()
+        val key = account.keyId
+        val previous = resources[key]
+        resources[key] = ResourceCounts(null,null,previous?.directory,portal = true,scannedSongs = count)
+    }
+
     internal fun refreshCounts(force: Boolean = false) {
         val accounts = if (phoneAllowed) profiles.saved + phone.account else profiles.saved
         for (account in accounts) {
@@ -52,7 +63,10 @@ class MusicModel(application: Application) : AndroidViewModel(application), Play
                 try {
                     val result = countSlots.withPermit { server.resources() }
                     if (account in profiles.saved || server.local != null) {
-                        resources[key] = result
+                        resources[key] = if (result.portal && result.songs == null) {
+                            val scanned = app.prefs.getInt(scanKey(account),-1)
+                            result.copy(scannedSongs = scanned.takeIf { it >= 0 })
+                        } else result
                         countedAt[key] = android.os.SystemClock.elapsedRealtime()
                     }
                 } catch (e: CancellationException) { throw e }
@@ -125,6 +139,7 @@ class MusicModel(application: Application) : AndroidViewModel(application), Play
     internal var userLists = app.userLists
     init { viewModelScope.launch { userLists.load() } }
     private val pages = android.util.LruCache<Query,Collection>(36)
+    private var allSongs = Collection(Query(Kind.ALL))
     private var homePage = Collection(Query(Kind.RECENT))
     internal var charts = PublicCharts(folder = java.io.File(app.cacheDir,"charts"))
     internal var boards by mutableStateOf<List<ChartBoard>>(emptyList())
@@ -138,10 +153,20 @@ class MusicModel(application: Application) : AndroidViewModel(application), Play
 
     private var pageJob = SupervisorJob(viewModelScope.coroutineContext[Job])
     private val pageScope get() = CoroutineScope(viewModelScope.coroutineContext + pageJob)
-    fun page(query: Query): Collection = if (query.kind == Kind.RECENT) homePage else pages.get(query) ?: Collection(query).also { pages.put(query,it) }
+    fun page(query: Query): Collection = when (query.kind) {
+        Kind.RECENT -> homePage
+        Kind.ALL -> allSongs
+        else -> pages.get(query) ?: Collection(query).also { pages.put(query,it) }
+    }
+
+    internal fun rescanLibrary() {
+        val page = allSongs
+        if (!page.busy) pageScope.launch { page.load(this@MusicModel,manual = true,indexed = true) }
+    }
 
     fun ensurePage(page: Collection, indexed: Boolean = false) {
         pageScope.launch {
+            if (page.scanning || page.stopped) return@launch
             if (indexed) while (page.busy) delay(50)
             page.load(this@MusicModel,indexed = indexed)
         }
@@ -175,10 +200,10 @@ class MusicModel(application: Application) : AndroidViewModel(application), Play
     }
 
     fun save(page: Collection) {
-        val account = api?.account ?: return
+        val owner = api?.libraryCacheKey ?: return
         val home = page.query.kind == Kind.RECENT
         val data = ShelfSnapshot(page.items, page.albums, page.total, if (home) discovery else null, chartTime)
-        pageScope.launch { library.write(account.keyId, page.query, data) }
+        pageScope.launch { library.write(owner, page.query, data) }
     }
 
     private fun warmHome() {
@@ -522,9 +547,13 @@ class MusicModel(application: Application) : AndroidViewModel(application), Play
         old?.let { downloads.removeSource(it.tag) }
         if (!expired && old != null) favorites.drop(old)
         resources.remove(account.keyId)
+        app.prefs.edit().remove(scanKey(account)).apply()
         countErrors.remove(account.keyId)
         countedAt.remove(account.keyId)
-        app.work.launch { library.discard(account.keyId) }
+        app.work.launch {
+            library.discard(account.keyId)
+            library.discard(account.keyId + PORTAL_CACHE_SUFFIX)
+        }
         if (!expired && old != null) app.submit { old.logout() }
         if (expired) {
             val selected = api?.account
@@ -553,6 +582,7 @@ class MusicModel(application: Application) : AndroidViewModel(application), Play
             pageJob = SupervisorJob(viewModelScope.coroutineContext[Job])
             pages.evictAll()
             homePage = Collection(Query(Kind.RECENT))
+            allSongs = Collection(Query(Kind.ALL))
             chartTime = 0L
             matching = null
             missed = null
@@ -727,6 +757,21 @@ class MusicModel(application: Application) : AndroidViewModel(application), Play
         return supportsQuality(song) && source.origin(song.id).account.canTranscodeAudio
     }
 
+    fun selectPortalRoute(id: String) {
+        val p = player ?: return
+        val server = api ?: return
+        val song = p.currentMediaItem?.entry() ?: return
+        if (song.portalRoutes.isEmpty() || (id.isNotEmpty() && song.portalRoutes.none { it.id == id })) return
+        val index = p.currentMediaItemIndex
+        val position = p.currentPosition.coerceAtLeast(0L)
+        val resume = p.playWhenReady || p.playerError != null
+        failure = null
+        p.replaceMediaItem(index,server.media(song,quality,pinned = id))
+        p.seekTo(index,position)
+        p.prepare()
+        p.playWhenReady = resume
+    }
+
     fun changeQuality(value: Int) {
         if (!supportsQuality() || (value != AUTO_QUALITY && value != DIRECT_QUALITY &&
                 (value !in aacRates || !canTranscode()))) return
@@ -785,6 +830,18 @@ class MusicModel(application: Application) : AndroidViewModel(application), Play
     override fun onPlayerError(error: PlaybackException) {
         val p = player ?: return
         val key = p.currentMediaItem?.mediaMetadata?.extras?.getString("session").orEmpty()
+        if (current?.portalRoutes?.isNotEmpty() == true) {
+            // The playback service owns route recovery, including background playback.
+            val original = app.output.playbackError(key) ?: error
+            viewModelScope.launch {
+                delay(500)
+                if (p.playerError != null && p.currentMediaItem?.mediaMetadata?.extras?.getString("session") == key) {
+                    failure = original.playbackMessage(supportsQuality())
+                    expanded = true
+                }
+            }
+            return
+        }
         if (key != previousRetry && error.errorCode in listOf(
                 PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED,
                 PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_TIMEOUT)) {
@@ -846,8 +903,125 @@ class Collection(val query: Query) {
         }
     }
 
+    internal var scanSources by mutableStateOf<Map<String,ScanSource>>(emptyMap())
+        private set
+    internal var scannedSongs by mutableIntStateOf(0)
+        private set
+    internal var scanMessage by mutableStateOf<String?>(null)
+        private set
+    internal var scanning by mutableStateOf(false)
+        private set
+    internal var stopped by mutableStateOf(false)
+        private set
+    private var scanJob: Job? = null
+    private var hasFullIndex = false
+    private var readIndex = false
+    private var includeViews = false
+    internal fun cancelScan() {
+        if (scanning) {
+            stopped = true
+            scanJob?.cancel()
+        }
+    }
+
+    private suspend fun publishIndex(api: Emby, rows: List<Entry>) {
+        val (index, alternatives) = withContext(Dispatchers.Default) {
+            val groups = if (api.sources.isNotEmpty()) recordings(rows) else Recordings(rows,emptyMap())
+            letterIndex(groups.songs,false) to groups.variants
+        }
+        letters = index
+        variants = alternatives
+        items = index.songs
+        scannedSongs = rows.size
+        offset = items.size
+        total = offset
+    }
+
+    private suspend fun scanAll(model: MusicModel, api: Emby, manual: Boolean): Unit = coroutineScope {
+        if (busy || (!manual && version == model.libraryVersion && hasFullIndex && error == null)) return@coroutineScope
+        val generation = model.libraryVersion
+        val owner = api.libraryCacheKey
+        val request = ++serial
+        scanJob = coroutineContext[Job]
+        busy = true
+        stopped = false
+        scanning = true
+        error = null
+        notice = null
+        scanMessage = null
+        indexedCount = 0
+        scanSources = api.leaves.associate { it.tag to ScanSource() }
+        val collected = ArrayList<Entry>()
+        try {
+            if (!readIndex) {
+                val cached = model.library.readIndex(owner)
+                if (cached != null) {
+                    publishIndex(api,cached)
+                    hasFullIndex = true
+                    includeViews = true
+                }
+                readIndex = true
+            }
+            includeViews = includeViews || manual
+            var published = 0
+            api.scanLibrary(includeViews).collect { batch ->
+                ensureActive()
+                if (serial != request || api !== model.api) throw CancellationException()
+                val before = scanSources.getValue(batch.tag)
+                scanSources = scanSources + (batch.tag to ScanSource(before.count + batch.rows.size,
+                    batch.finished,batch.problem))
+                if (batch.finished && batch.problem == null) {
+                    val source = api.leaves.first { it.tag == batch.tag }
+                    model.recordPortalCount(source.account,scanSources.getValue(batch.tag).count)
+                }
+                collected.addAll(batch.rows)
+                indexedCount = collected.size
+                // Expose useful batches immediately without re-sorting the entire library per request.
+                if (!hasFullIndex && collected.size > items.size &&
+                    (published == 0 || collected.size - published >= 800)) {
+                    items = collected.toList()
+                    letters = null
+                    variants = emptyMap()
+                    published = collected.size
+                }
+            }
+            val failed = scanSources.values.filter { it.problem != null }
+            if (failed.isNotEmpty()) {
+                error = if (scanSources.size == 1) failed.first().problem else "${failed.size} 个来源扫描未完成"
+                scanMessage = if (hasFullIndex) "扫描未完成，保留上次完整曲库" else "扫描未完成，仅显示已读取歌曲"
+                if (!hasFullIndex) publishIndex(api,collected)
+                return@coroutineScope
+            }
+            publishIndex(api,collected)
+            hasFullIndex = true
+            version = generation
+            loadedRevision = model.revision
+            hydrated = true
+            model.save(this@Collection)
+            model.warmRows(this@Collection)
+            if (!model.library.writeIndex(owner,collected)) scanMessage = "本次曲库未能写入缓存"
+        } catch (e: CancellationException) {
+            scanMessage = if (hasFullIndex) "已停止，保留完整曲库" else "已停止扫描"
+            error = scanMessage
+            throw e
+        } catch (e: Exception) {
+            error = e.userMessage()
+            scanMessage = "扫描未完成"
+        } finally {
+            scanJob = null
+            busy = false
+            scanning = false
+            indexedCount = 0
+        }
+    }
+
     suspend fun load(model: MusicModel, append: Boolean = false, manual: Boolean = false, indexed: Boolean = false) {
         val api = model.api ?: return
+        if (query.kind == Kind.ALL) {
+            if (indexed || manual) return scanAll(model,api,manual)
+            // Background warming may never replace a full or partial scan with 50 rows.
+            if (scanSources.isNotEmpty()) return
+        }
         if (busy && !manual || append && !more) return
         if (!manual && !append && loadedRevision == model.revision && error == null && (!indexed || letters != null)) return
         if (manual) api.leaves.forEach { it.local?.invalidate() }
@@ -860,7 +1034,7 @@ class Collection(val query: Query) {
         error = null
         try {
             if (!hydrated && !append) {
-                val saved = model.library.read(api.account.keyId, query)
+                val saved = model.library.read(api.libraryCacheKey, query)
                 if (serial != request || api !== model.api) return
                 hydrated = true
                 if (saved != null) {
@@ -931,7 +1105,7 @@ class Collection(val query: Query) {
                             indexedCount = rowsById.size
                         }
                         val rows = rowsById.values.toList()
-                        val groups = if (api.sources.isNotEmpty() && query.kind in setOf(Kind.ALL,Kind.SEARCH))
+                        val groups = if (api.sources.isNotEmpty() && query.kind == Kind.SEARCH)
                             recordings(rows) else Recordings(rows,emptyMap())
                         letterIndex(groups.songs,query.kind.grid) to groups.variants
                     }

@@ -67,6 +67,24 @@ class UpgradeTest {
         assertEquals(song,entry.match(listOf(song)))
     }
 
+    @Test fun completeLibraryCacheKeepsEveryPageAndRejectsTruncation() = runBlocking {
+        val dir = Files.createTempDirectory("full-library").toFile()
+        try {
+            val cache = LibraryCache(dir) { SecretKeySpec(ByteArray(32),"AES") }
+            val entries = List(20000) { song.copy(id = it.toString()) }
+            assertTrue(cache.writeIndex("my-library",entries))
+            assertEquals(entries,cache.readIndex("my-library"))
+            assertNull(cache.readIndex("other"))
+            val index = dir.walk().first { it.extension == "idx" }
+            java.io.RandomAccessFile(index,"rw").use { it.setLength(it.length() - 1) }
+            assertNull(cache.readIndex("my-library"))
+            assertTrue(cache.writeIndex("my-library",emptyList()))
+            assertEquals(emptyList<Entry>(),cache.readIndex("my-library"))
+            cache.discard("my-library")
+            assertNull(cache.readIndex("my-library"))
+        } finally { dir.deleteRecursively() }
+    }
+
     @Test fun encryptedCache() = runBlocking {
         val dir = Files.createTempDirectory("shelves").toFile()
         try {

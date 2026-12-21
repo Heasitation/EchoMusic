@@ -10,8 +10,8 @@ android {
         applicationId 'app.echobay.music'
         minSdk 28
         targetSdk 35
-        versionCode 15
-        versionName '0.7.5'
+        versionCode 16
+        versionName '0.7.6'
         resourceConfigurations += ['zh','en']
     }
     buildFeatures { compose true }

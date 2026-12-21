@@ -4,7 +4,7 @@ Personal Local And Emby Music Player.
 
 潮音是一款支持多个 Emby 账号与手机本地曲库的 Android 音乐播放器。可单独浏览一个服务，也可以聚合搜索，优先播放本机已有的音乐。应用不提供曲库，无需 Emby 管理员权限。
 
-**Android 9+ · 0.7.4 (14) · 简体中文**　[使用指南与版本记录](docs/guide.md)
+**Android 9+ · 0.7.6 (16) · 简体中文**　[使用指南与版本记录](docs/guide.md)
 
 ## 开始听歌
 
