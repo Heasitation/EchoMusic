@@ -68,4 +68,57 @@ class WidgetTest {
         assertEquals(View.GONE,ended.findViewById<View>(R.id.widget_up_next).visibility)
         assertEquals("继续播放",ended.findViewById<View>(R.id.widget_transport).contentDescription)
     }
+
+    @Test fun lyricsFollowTimestampsAndFallBackToRealSongInfo() {
+        val lyrics = Lyrics(listOf(LyricLine(1000,"听海风的声音"),LyricLine(2300,"在城市的尽头")), "LRC")
+        assertNull(lyrics.desktopLine(999))
+        assertNull(Lyrics(listOf(LyricLine(-1,"没有时间轴")),"文本").desktopLine(2000))
+        assertNull(lyrics.copy(instrumental = true).desktopLine(1200))
+        assertNull(lyrics.desktopLine(2300)?.following)
+        val current = lyrics.desktopLine(1100)
+        assertEquals("听海风的声音",current?.text)
+        assertEquals("在城市的尽头",current?.following)
+        app.widgets.showLyrics(current)
+        val view = display(R.layout.widget_lyrics,312,150,track)
+        assertEquals(current?.text,view.findViewById<TextView>(R.id.widget_current_line).text)
+        assertEquals(current?.following,view.findViewById<TextView>(R.id.widget_next_line).text)
+        capture(view,"lyrics")
+        app.widgets.showLyrics(null)
+        val paused = display(R.layout.widget_lyrics,312,150,track.copy(playing = false))
+        assertEquals(song.title,paused.findViewById<TextView>(R.id.widget_current_line).text)
+        assertEquals(song.artist,paused.findViewById<TextView>(R.id.widget_next_line).text)
+        assertFalse(app.prefs.getBoolean(OVERLAY_LYRICS,false))
+        assertFalse(app.prefs.getBoolean(MEDIA_LYRICS,false))
+        val window = FloatingLyrics(app)
+        window.show(current)
+        window.hide()
+    }
+
+    @Test fun floatingLyricsRequireConsentAndCloseDisablesThem() {
+        val manager = app.getSystemService(android.view.WindowManager::class.java)
+        val shadow = org.robolectric.shadow.api.Shadow.extract<org.robolectric.shadows.ShadowWindowManagerImpl>(manager)
+        val overlay = FloatingLyrics(app)
+        val line = DesktopLine("在海边","等晚风")
+        val before = shadow.views.size
+        try {
+            org.robolectric.shadows.ShadowSettings.setCanDrawOverlays(false)
+            app.prefs.edit().putBoolean(OVERLAY_LYRICS,true).apply()
+            overlay.show(line)
+            assertEquals(before,shadow.views.size)
+            org.robolectric.shadows.ShadowSettings.setCanDrawOverlays(true)
+            overlay.show(line)
+            assertEquals(before + 1,shadow.views.size)
+            val row = shadow.views.last()
+            assertEquals("在海边",row.findViewById<TextView>(R.id.floating_current).text)
+            overlay.show(DesktopLine("等晚风",null))
+            assertEquals(View.GONE,row.findViewById<View>(R.id.floating_next).visibility)
+            row.findViewById<View>(R.id.floating_close).performClick()
+            assertFalse(app.prefs.getBoolean(OVERLAY_LYRICS,true))
+            assertEquals(before,shadow.views.size)
+        } finally {
+            overlay.hide()
+            app.prefs.edit().remove(OVERLAY_LYRICS).apply()
+            org.robolectric.shadows.ShadowSettings.setCanDrawOverlays(false)
+        }
+    }
 }

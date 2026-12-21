@@ -5,4 +5,6 @@
     <string name="widget_square_desc">以专辑封面为背景，轻触切歌</string>
     <string name="widget_large">潮音 · 播放台</string>
     <string name="widget_large_desc">查看下一首、切换随机模式或播放喜欢的歌</string>
+    <string name="widget_lyrics">潮音 · 同步歌词</string>
+    <string name="widget_lyrics_desc">显示当前和下一行歌词，支持暂停与切歌</string>
 </resources>

@@ -28,6 +28,7 @@ abstract class MusicWidget : AppWidgetProvider() {
 class StripWidget : MusicWidget()
 class SquareWidget : MusicWidget()
 class QueueWidget : MusicWidget()
+class LyricWidget : MusicWidget()
 
 class WidgetCommand : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
@@ -60,7 +61,8 @@ internal fun Player.widgetTrack(): WidgetTrack {
 internal class MusicWidgets(private val app: TideApp) {
     private val manager by lazy { AppWidgetManager.getInstance(app) }
     private val providers = mapOf(StripWidget::class.java to R.layout.widget_strip,
-        SquareWidget::class.java to R.layout.widget_square,QueueWidget::class.java to R.layout.widget_large)
+        SquareWidget::class.java to R.layout.widget_square,QueueWidget::class.java to R.layout.widget_large,
+        LyricWidget::class.java to R.layout.widget_lyrics)
     private var update: Job? = null
     private var coverKey: Pair<String,String>? = null
     private var cover: Bitmap? = null
@@ -71,6 +73,29 @@ internal class MusicWidgets(private val app: TideApp) {
     private fun command(action: PlaybackAction) = PendingIntent.getBroadcast(app,0,
         Intent(app,WidgetCommand::class.java).setAction(action.id),PendingIntent.FLAG_IMMUTABLE)
 
+    var lyricPresenceChanged: (() -> Unit)? = null
+    private var lyricIds = intArrayOf()
+    val hasLyrics get() = lyricIds.isNotEmpty()
+    private var line: DesktopLine? = null
+    private var lyricSong: Entry? = null
+
+    fun showLyrics(value: DesktopLine?) {
+        if (line == value) return
+        line = value
+        if (!hasLyrics) return
+        // Avoid resending artwork and PendingIntents at every line change.
+        val patch = RemoteViews(app.packageName,R.layout.widget_lyrics)
+        lyricText(patch,lyricSong,value)
+        manager.partiallyUpdateAppWidget(lyricIds,patch)
+    }
+
+    private fun lyricText(views: RemoteViews,song: Entry?,value: DesktopLine?) {
+        views.setTextViewText(R.id.widget_info,if (value == null) "潮音 · 同步歌词"
+            else listOfNotNull(song?.title,song?.artist).filter { it.isNotBlank() }.joinToString(" · "))
+        views.setTextViewText(R.id.widget_current_line,value?.text ?: song?.title ?: "打开潮音")
+        views.setTextViewText(R.id.widget_next_line,if (value == null) song?.artist.orEmpty() else value.following.orEmpty())
+    }
+
     fun refresh() {
         update?.cancel()
         update = app.work.launch {
@@ -78,6 +103,9 @@ internal class MusicWidgets(private val app: TideApp) {
             val targets = providers.flatMap { (provider,layout) ->
                 manager.getAppWidgetIds(ComponentName(app,provider)).map { id -> id to layout }
             }
+            val before = hasLyrics
+            lyricIds = targets.filter { it.second == R.layout.widget_lyrics }.map { it.first }.toIntArray()
+            if (before != hasLyrics) lyricPresenceChanged?.invoke()
             if (targets.isEmpty()) {
                 cover = null
                 coverKey = null
@@ -89,6 +117,7 @@ internal class MusicWidgets(private val app: TideApp) {
                 val saved = api?.let { app.library.read(it.account.keyId,resumeQuery) }
                 WidgetTrack(saved?.items?.getOrNull(saved.cursor))
             }
+            lyricSong = state.song.takeIf { hasLyrics }
             val key = state.song?.artwork?.let { api?.account?.keyId?.to(it) }
             if (key != coverKey) {
                 cover = null
@@ -111,7 +140,7 @@ internal class MusicWidgets(private val app: TideApp) {
                 }
             }
             publish()
-            if (key != null && cover == null) {
+            if (key != null && cover == null && targets.any { it.second != R.layout.widget_lyrics }) {
                 val result = app.imageLoader.execute(app.art.request(key.second))
                 ensureActive()
                 if (key != coverKey || api !== app.api) return@launch
@@ -131,23 +160,28 @@ internal class MusicWidgets(private val app: TideApp) {
         v.setImageViewBitmap(R.id.widget_backdrop,background(palette,if (square) art else null,width,height))
         v.setOnClickPendingIntent(android.R.id.background,open)
         v.setOnClickPendingIntent(R.id.widget_info,open)
-        v.setTextViewText(R.id.widget_title,song?.title?.ifBlank { "未知歌曲" } ?: "潮音")
-        v.setTextViewText(R.id.widget_artist,when {
-            song == null -> "打开音乐库"
-            !state.live -> "上次播放"
-            else -> song.artist.ifBlank { song.album }
-        })
-        if (!square) {
-            if (art == null) v.setImageViewResource(R.id.widget_cover,R.drawable.ic_tide)
-            else v.setImageViewBitmap(R.id.widget_cover,cropCover(art))
-            v.setOnClickPendingIntent(R.id.widget_cover,open)
+        val lyrics = layout == R.layout.widget_lyrics
+        if (lyrics) {
+            lyricText(v,song,line)
+        } else {
+            v.setTextViewText(R.id.widget_title,song?.title?.ifBlank { "未知歌曲" } ?: "潮音")
+            v.setTextViewText(R.id.widget_artist,when {
+                song == null -> "打开音乐库"
+                !state.live -> "上次播放"
+                else -> song.artist.ifBlank { song.album }
+            })
+            if (!square) {
+                if (art == null) v.setImageViewResource(R.id.widget_cover,R.drawable.ic_tide)
+                else v.setImageViewBitmap(R.id.widget_cover,cropCover(art))
+                v.setOnClickPendingIntent(R.id.widget_cover,open)
+            }
         }
         fun button(id: Int, action: PlaybackAction, enabled: Boolean = true) {
             v.setBoolean(id,"setEnabled",enabled)
             v.setInt(id,"setImageAlpha",if (enabled) 255 else 74)
             v.setOnClickPendingIntent(id,if (enabled) command(action) else null)
         }
-        button(R.id.widget_previous,PlaybackAction.PREVIOUS,state.previous)
+        if (!lyrics) button(R.id.widget_previous,PlaybackAction.PREVIOUS,state.previous)
         button(R.id.widget_next,PlaybackAction.NEXT,state.next != null)
         val pause = state.playing
         v.setImageViewBitmap(R.id.widget_transport,transportIcon(tint,pause))
@@ -166,7 +200,7 @@ internal class MusicWidgets(private val app: TideApp) {
             button(R.id.widget_shuffle,if (state.shuffle) PlaybackAction.ORDER else PlaybackAction.SHUFFLE,state.live)
             v.setInt(R.id.widget_shuffle,"setColorFilter",if (state.shuffle) tint else Color.WHITE)
             v.setContentDescription(R.id.widget_shuffle,if (state.shuffle) "切换到顺序播放" else "随机播放")
-        } else if (!square) {
+        } else if (!square && !lyrics) {
             v.setViewVisibility(R.id.widget_previous,if (width < 245) View.GONE else View.VISIBLE)
         }
         return v
