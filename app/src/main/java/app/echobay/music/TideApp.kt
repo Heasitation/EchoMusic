@@ -28,6 +28,8 @@ class TideApp : Application(), ImageLoaderFactory {
     val client by lazy { Network.routedClient { url -> api?.authFor(url) } }
     val library by lazy { LibraryCache(java.io.File(cacheDir, "shelves"), ::key) }
     internal val userLists by lazy { UserLists(java.io.File(noBackupFilesDir,"user-lists"), ::key) }
+    internal val controls by lazy { PlaybackActions(this) }
+    internal val favoriteSync by lazy { FavoriteSync(getSharedPreferences("favorite-queue",0)) }
     val art by lazy { Artwork(this) }
     internal val buffer by lazy { QueueCache(this) }
     internal val output = AudioOutput()

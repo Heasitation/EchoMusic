@@ -1,0 +1,26 @@
+<actions>
+    <action category="apps" tag="echomusic_play" version="1" reversible="false"
+        label="@string/routine_play" description="@string/control_play"
+        icon="@drawable/ic_tide" supportStatusCheckPolicy="check_dynamically" />
+    <action category="apps" tag="echomusic_pause" version="1" reversible="false"
+        label="@string/routine_pause" description="@string/control_pause"
+        icon="@drawable/ic_tide" supportStatusCheckPolicy="check_dynamically" />
+    <action category="apps" tag="echomusic_next" version="1" reversible="false"
+        label="@string/routine_next" description="@string/control_next"
+        icon="@drawable/ic_tide" supportStatusCheckPolicy="check_dynamically" />
+    <action category="apps" tag="echomusic_favorites" version="1" reversible="false"
+        label="@string/routine_favorites" description="@string/control_favorites"
+        icon="@drawable/ic_tide" supportStatusCheckPolicy="check_dynamically" />
+    <action category="apps" tag="echomusic_previous" version="1" reversible="false"
+        label="@string/routine_previous" description="@string/control_previous"
+        icon="@drawable/ic_tide" supportStatusCheckPolicy="check_dynamically" />
+    <action category="apps" tag="echomusic_shuffle" version="1" reversible="false"
+        label="@string/routine_shuffle" description="@string/control_shuffle"
+        icon="@drawable/ic_tide" supportStatusCheckPolicy="check_dynamically" />
+    <action category="apps" tag="echomusic_loop" version="1" reversible="false"
+        label="@string/routine_loop" description="@string/control_loop"
+        icon="@drawable/ic_tide" supportStatusCheckPolicy="check_dynamically" />
+    <action category="apps" tag="echomusic_order" version="1" reversible="false"
+        label="@string/routine_order" description="@string/control_order"
+        icon="@drawable/ic_tide" supportStatusCheckPolicy="check_dynamically" />
+</actions>

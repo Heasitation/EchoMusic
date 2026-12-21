@@ -333,7 +333,7 @@ class MusicModel(application: Application) : AndroidViewModel(application), Play
     var quality by mutableIntStateOf(app.prefs.getInt("quality", 0).takeIf { it == DIRECT_QUALITY || it in aacRates } ?: AUTO_QUALITY)
         private set
     var revision by mutableIntStateOf(0)
-    internal val favorites = FavoriteSync(app.getSharedPreferences("favorite-queue",0))
+    internal val favorites = app.favoriteSync
     private val uploads = Channel<Unit>(Channel.CONFLATED)
     init {
         viewModelScope.launch {

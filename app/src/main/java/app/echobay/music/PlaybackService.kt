@@ -116,6 +116,7 @@ class PlaybackService : MediaSessionService(), Player.Listener {
         session = MediaSession.Builder(this, car).setSessionActivity(intent)
             .setBitmapLoader(CacheBitmapLoader(DataSourceBitmapLoader(DataSourceBitmapLoader.DEFAULT_EXECUTOR_SERVICE.get(), source)))
             .build()
+        app.controls.bind(player)
         scope.launch { app.buffer.follow(player) }
         scope.launch {
             // Picks up Android's media output switcher even if both devices
@@ -131,7 +132,11 @@ class PlaybackService : MediaSessionService(), Player.Listener {
                 delay(1000)
                 if (player.isPlaying) {
                     last = player.currentPosition
-                    if (++seconds >= 10) { send("TimeUpdate"); seconds = 0 }
+                    if (++seconds >= 10) {
+                        send("TimeUpdate")
+                        app.controls.checkpoint(player)
+                        seconds = 0
+                    }
                 }
             }
         }
@@ -266,6 +271,7 @@ class PlaybackService : MediaSessionService(), Player.Listener {
         scope.cancel()
         app.buffer.clear(null)
         app.output.attach(null)
+        app.controls.bind(null)
         player.removeListener(this)
         session.release()
         player.release()

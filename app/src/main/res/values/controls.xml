@@ -1,0 +1,19 @@
+<resources>
+    <string name="control_play">继续播放</string>
+    <string name="routine_play">潮音 · 继续播放</string>
+    <string name="control_pause">暂停播放</string>
+    <string name="routine_pause">潮音 · 暂停播放</string>
+    <string name="control_next">下一首</string>
+    <string name="routine_next">潮音 · 下一首</string>
+    <string name="control_favorites">随机播放喜欢的歌</string>
+    <string name="routine_favorites">潮音 · 随机播放喜欢的歌</string>
+    <string name="control_previous">上一首</string>
+    <string name="routine_previous">潮音 · 上一首</string>
+    <string name="control_shuffle">随机播放模式</string>
+    <string name="routine_shuffle">潮音 · 随机播放模式</string>
+    <string name="control_loop">列表循环</string>
+    <string name="routine_loop">潮音 · 列表循环</string>
+    <string name="control_order">顺序播放</string>
+    <string name="routine_order">潮音 · 顺序播放</string>
+    <string name="shortcut_package" translatable="false">app.echobay.music</string>
+</resources>
