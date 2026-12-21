@@ -86,6 +86,7 @@ class MusicModel(application: Application) : AndroidViewModel(application), Play
     fun setColors(index: Int) {
         palette = index
         app.prefs.edit().putInt("colors",index).apply()
+        app.widgets.refresh()
     }
     var adding by mutableStateOf(false)
     internal var lyricAlign by mutableIntStateOf(app.prefs.getInt("lyricAlign",0).coerceIn(0,2))
@@ -358,7 +359,7 @@ class MusicModel(application: Application) : AndroidViewModel(application), Play
     var quality by mutableIntStateOf(app.prefs.getInt("quality", 0).takeIf { it == DIRECT_QUALITY || it in aacRates } ?: AUTO_QUALITY)
         private set
     var revision by mutableIntStateOf(0)
-    internal val favorites = FavoriteSync(app.getSharedPreferences("favorite-queue",0))
+    internal val favorites = app.favoriteSync
     private val uploads = Channel<Unit>(Channel.CONFLATED)
     init {
         viewModelScope.launch {

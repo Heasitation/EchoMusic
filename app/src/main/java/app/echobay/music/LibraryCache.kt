@@ -15,7 +15,8 @@ internal fun digest(value: String) = MessageDigest.getInstance("SHA-256")
     .digest(value.toByteArray()).joinToString("") { "%02x".format(it) }
 
 data class ShelfSnapshot(val items: List<Entry>, val albums: List<Entry>, val total: Int,
-                         val discovery: Discovery? = null, val chartTime: Long = 0)
+                         val discovery: Discovery? = null, val chartTime: Long = 0,
+                         val cursor: Int = 0, val positionMs: Long = 0, val mode: String = "")
 
 internal fun packEntries(items: List<Entry>) = JSONArray().also { rows ->
     items.forEach { s ->
@@ -44,6 +45,7 @@ class LibraryCache(private val root: File, private val key: () -> SecretKey) {
                 val dir = folder(owner).apply { mkdirs() }
                 val obj = JSONObject().put("items",packEntries(snapshot.items.take(50))).put("albums",packEntries(snapshot.albums))
                     .put("total",snapshot.total).put("time",snapshot.chartTime)
+                    .put("cursor",snapshot.cursor).put("positionMs",snapshot.positionMs).put("mode",snapshot.mode)
                 snapshot.discovery?.let { d ->
                     obj.put("daily",packEntries(d.daily)).put("picks",packEntries(d.picks)).put("live",packEntries(d.live))
                         .put("history",packEntries(d.history)).put("source",d.liveLabel).put("reason",d.reason)
@@ -74,7 +76,8 @@ class LibraryCache(private val root: File, private val key: () -> SecretKey) {
                 fun items(k: String) = unpackEntries(data.getJSONArray(k))
                 val discovery = if (data.has("daily")) Discovery(items("daily"),items("picks"),
                     items("history"),items("live"),data.getString("source"),data.getString("reason")) else null
-                ShelfSnapshot(items("items"),items("albums"),data.getInt("total"),discovery,data.optLong("time"))
+                ShelfSnapshot(items("items"),items("albums"),data.getInt("total"),discovery,data.optLong("time"),
+                    data.optInt("cursor"),data.optLong("positionMs"),data.optString("mode"))
             }.getOrNull()
         }
     }

@@ -1,0 +1,22 @@
+<shortcuts xmlns:android="http://schemas.android.com/apk/res/android">
+    <shortcut android:shortcutId="echomusic_play" android:icon="@drawable/shortcut_play"
+        android:shortcutShortLabel="@string/control_play">
+        <intent android:action="play" android:targetPackage="@string/shortcut_package"
+            android:targetClass="app.echobay.music.PlaybackShortcutActivity" />
+    </shortcut>
+    <shortcut android:shortcutId="echomusic_pause" android:icon="@drawable/shortcut_pause"
+        android:shortcutShortLabel="@string/control_pause">
+        <intent android:action="pause" android:targetPackage="@string/shortcut_package"
+            android:targetClass="app.echobay.music.PlaybackShortcutActivity" />
+    </shortcut>
+    <shortcut android:shortcutId="echomusic_next" android:icon="@drawable/shortcut_next"
+        android:shortcutShortLabel="@string/control_next">
+        <intent android:action="next" android:targetPackage="@string/shortcut_package"
+            android:targetClass="app.echobay.music.PlaybackShortcutActivity" />
+    </shortcut>
+    <shortcut android:shortcutId="echomusic_favorites" android:icon="@drawable/shortcut_favorites"
+        android:shortcutShortLabel="@string/control_favorites">
+        <intent android:action="favorites" android:targetPackage="@string/shortcut_package"
+            android:targetClass="app.echobay.music.PlaybackShortcutActivity" />
+    </shortcut>
+</shortcuts>

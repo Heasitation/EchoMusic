@@ -68,7 +68,8 @@ class PlaybackService : MediaSessionService(), Player.Listener {
     private lateinit var session: MediaSession
     private lateinit var player: ExoPlayer
     private lateinit var car: CarPlayer
-    private var carJob: Job? = null
+    private val floating by lazy { FloatingLyrics(app) }
+    private var lyricJob: Job? = null
     private val outputs by lazy { OutputProfiles(app.prefs) }
     private var pendingOutput: Job? = null
     private val observer = android.content.SharedPreferences.OnSharedPreferenceChangeListener { _,key ->
@@ -80,7 +81,7 @@ class PlaybackService : MediaSessionService(), Player.Listener {
                     updateOutput()
                 }
             }
-            key == CAR_KEY || key == "lrclib" -> followCar()
+            key in setOf(CAR_KEY,MEDIA_LYRICS,OVERLAY_LYRICS,"lrclib") -> followLyrics()
         }
     }
 
@@ -122,6 +123,8 @@ class PlaybackService : MediaSessionService(), Player.Listener {
         session = MediaSession.Builder(this, car).setSessionActivity(intent)
             .setBitmapLoader(CacheBitmapLoader(DataSourceBitmapLoader(DataSourceBitmapLoader.DEFAULT_EXECUTOR_SERVICE.get(), source)))
             .build()
+        app.widgets.lyricPresenceChanged = ::followLyrics
+        app.controls.bind(player)
         scope.launch { app.buffer.follow(player) }
         scope.launch {
             // Picks up Android's media output switcher even if both devices
@@ -137,7 +140,11 @@ class PlaybackService : MediaSessionService(), Player.Listener {
                 delay(1000)
                 if (player.isPlaying) {
                     last = player.currentPosition
-                    if (++seconds >= 10) { send("TimeUpdate"); seconds = 0 }
+                    if (++seconds >= 10) {
+                        send("TimeUpdate")
+                        app.controls.checkpoint(player)
+                        seconds = 0
+                    }
                 }
             }
         }
@@ -172,26 +179,32 @@ class PlaybackService : MediaSessionService(), Player.Listener {
         app.songLyrics.offset = 0L
         active = mediaItem
         reporting = app.api
-        followCar()
+        followLyrics()
         startIfPlaying()
     }
 
-    private fun followCar() {
-        carJob?.cancel()
+    private fun followLyrics() {
+        lyricJob?.cancel()
         car.show(null)
+        floating.hide()
+        app.widgets.showLyrics(null)
         val item = active ?: return
         val server = reporting ?: return
-        if (!app.prefs.getBoolean(CAR_KEY,false) || !player.isPlaying) return
+        val vehicle = app.prefs.getBoolean(CAR_KEY,false)
+        val notification = app.prefs.getBoolean(MEDIA_LYRICS,false)
+        val overlay = app.prefs.getBoolean(OVERLAY_LYRICS,false)
+        if (!player.isPlaying || !(vehicle || notification || overlay || app.widgets.hasLyrics)) return
         val song = item.entry()
         val key = "${server.account.keyId}|${song.id}"
-        carJob = scope.launch {
+        lyricJob = scope.launch {
             var requested = false
             var lastTag: Embedded? = null
             while (isActive && active == item && player.isPlaying && app.api === server) {
-                val bluetooth = app.output.bluetoothActive()
+                val project = notification || (vehicle && app.output.bluetoothActive())
+                val needed = project || overlay || app.widgets.hasLyrics
                 val lyrics = app.songLyrics.cache.get(key)
                 val tag = app.embedded.value
-                if (bluetooth && lyrics?.timed != true && (!requested || tag != lastTag)) {
+                if (needed && lyrics?.timed != true && (!requested || tag != lastTag)) {
                     requested = true
                     lastTag = tag
                     val online = app.prefs.getBoolean("lrclib",false)
@@ -201,8 +214,14 @@ class PlaybackService : MediaSessionService(), Player.Listener {
                         catch (_: Exception) { /* Leave normal track metadata in place. */ }
                     }
                 }
-                car.show(if (bluetooth) lyrics?.carLine(player.currentPosition + app.songLyrics.offset) else null)
-                delay(if (bluetooth) 200L else 1000L)
+                val at = player.currentPosition + app.songLyrics.offset
+                car.show(if (project) lyrics?.carLine(at) else null)
+                if (overlay || app.widgets.hasLyrics) {
+                    val line = lyrics?.desktopLine(at)
+                    if (overlay) floating.show(line)
+                    if (app.widgets.hasLyrics) app.widgets.showLyrics(line)
+                }
+                delay(if (needed) 200L else 1000L)
             }
         }
     }
@@ -215,7 +234,7 @@ class PlaybackService : MediaSessionService(), Player.Listener {
         }
     }
 
-    override fun onIsPlayingChanged(isPlaying: Boolean) { startIfPlaying(); followCar() }
+    override fun onIsPlayingChanged(isPlaying: Boolean) { startIfPlaying(); followLyrics() }
     override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
         last = player.currentPosition
         send(if (playWhenReady) "Unpause" else "Pause")
@@ -305,6 +324,10 @@ class PlaybackService : MediaSessionService(), Player.Listener {
         scope.cancel()
         app.buffer.clear(null)
         app.output.attach(null)
+        app.widgets.lyricPresenceChanged = null
+        app.widgets.showLyrics(null)
+        floating.hide()
+        app.controls.bind(null)
         player.removeListener(this)
         session.release()
         player.release()

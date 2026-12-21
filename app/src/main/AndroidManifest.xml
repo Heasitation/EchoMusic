@@ -6,6 +6,7 @@
     <uses-permission android:name="android.permission.WAKE_LOCK"/>
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE"/>
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK"/>
+    <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW"/>
     <application android:name=".TideApp" android:theme="@style/LaunchTheme" android:label="潮音"
         android:icon="@drawable/ic_tide" android:allowBackup="false" android:usesCleartextTraffic="true"
         android:supportsRtl="true">
@@ -15,7 +16,48 @@
                 <action android:name="android.intent.action.MAIN"/>
                 <category android:name="android.intent.category.LAUNCHER"/>
             </intent-filter>
+            <meta-data android:name="android.app.shortcuts" android:resource="@xml/shortcuts"/>
         </activity>
+        <activity android:name=".PlaybackShortcutActivity" android:exported="false"
+            android:theme="@android:style/Theme.Translucent.NoTitleBar"
+            android:taskAffinity="${applicationId}.shortcuts" android:excludeFromRecents="true"/>
+        <meta-data android:name="com.samsung.android.sdk.routines.v3.meta.ACTION"
+            android:resource="@xml/routines_actions"/>
+        <provider android:name="com.samsung.android.sdk.routines.v3.internal.RoutineSdkContentProvider"
+            android:authorities="${applicationId}.provider.routines.v3"
+            android:exported="true" android:grantUriPermissions="false"
+            android:permission="com.samsung.android.permission.sdk.routines.v3.ACCESS_ROUTINES">
+            <intent-filter>
+                <action android:name="com.samsung.android.sdk.routines.v3.ROUTINE_PROVIDER"/>
+            </intent-filter>
+            <meta-data android:name="com.samsung.android.sdk.routines.v3.version" android:value="3.1.3"/>
+            <meta-data android:name="com.samsung.android.sdk.routines.v3.version_code" android:value="30103"/>
+        </provider>
+        <receiver android:name=".StripWidget" android:label="@string/widget_strip" android:exported="false">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE"/>
+            </intent-filter>
+            <meta-data android:name="android.appwidget.provider" android:resource="@xml/widget_strip"/>
+        </receiver>
+        <receiver android:name=".SquareWidget" android:label="@string/widget_square" android:exported="false">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE"/>
+            </intent-filter>
+            <meta-data android:name="android.appwidget.provider" android:resource="@xml/widget_square"/>
+        </receiver>
+        <receiver android:name=".QueueWidget" android:label="@string/widget_large" android:exported="false">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE"/>
+            </intent-filter>
+            <meta-data android:name="android.appwidget.provider" android:resource="@xml/widget_large"/>
+        </receiver>
+        <receiver android:name=".LyricWidget" android:label="@string/widget_lyrics" android:exported="false">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE"/>
+            </intent-filter>
+            <meta-data android:name="android.appwidget.provider" android:resource="@xml/widget_lyrics"/>
+        </receiver>
+        <receiver android:name=".WidgetCommand" android:exported="false"/>
         <service android:name=".PlaybackService" android:foregroundServiceType="mediaPlayback"
             android:exported="false">
             <intent-filter>
