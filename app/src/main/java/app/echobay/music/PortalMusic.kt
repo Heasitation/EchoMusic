@@ -1,5 +1,8 @@
 package app.echobay.music
 
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.sync.Mutex
@@ -46,10 +49,14 @@ internal class PortalMusic(private val api: Emby) {
         return api.portalRequest("api/user/media",params)
     }
 
-    private suspend fun expand(row: JSONObject, result: Results) {
+    private suspend fun detail(row: JSONObject): JSONObject =
+        if (row.rows("sources").isNotEmpty()) row
+        else api.portalRequest("api/user/media/${row.text("id")}").getJSONObject("item")
+
+    private suspend fun expand(row: JSONObject, result: Results) = append(row,detail(row),result)
+
+    private fun append(row: JSONObject, item: JSONObject, result: Results) {
         val id = row.text("id")
-        val item = if (row.has("sources") && row.rows("sources").isNotEmpty()) row
-            else api.portalRequest("api/user/media/$id").getJSONObject("item")
         if (item.text("id").ifEmpty { id } != id || !item.music() || item.optBoolean("locked")) return
         val title = item.text("title").ifEmpty { row.text("title") }
         val sources = item.rows("sources")
@@ -128,22 +135,22 @@ internal class PortalMusic(private val api: Emby) {
                 return
             }
             val before = result.seen.size
-            var expanded = 0
-            for (row in response.rows("items")) {
-                currentCoroutineContext().ensureActive()
+            val pending = response.rows("items").filter { row ->
                 val id = row.text("id")
-                if (!validId.matches(id) || !result.seen.add(id) || !row.music() || row.optBoolean("locked")) continue
-                expand(row,result)
-                if (++expanded % 4 == 0 && result.tracks.isNotEmpty() || result.tracks.size >= 100) {
+                validId.matches(id) && result.seen.add(id) && row.music() && !row.optBoolean("locked")
+            }
+            // The list sometimes embeds tracks, sometimes needs one call per
+            // collection. Bound concurrent requests and merge in server order.
+            for (group in pending.chunked(4)) {
+                currentCoroutineContext().ensureActive()
+                val items = coroutineScope { group.map { async { detail(it) } }.awaitAll() }
+                group.forEachIndexed { index,row -> append(row,items[index],result) }
+                if (result.tracks.isNotEmpty()) {
                     emit(result.tracks.toList())
                     result.tracks.clear()
                 }
             }
             if (result.seen.size == before) throw ApiFailure(Issue("D04","服务端重复返回音乐目录"))
-            if (result.tracks.isNotEmpty()) {
-                emit(result.tracks.toList())
-                result.tracks.clear()
-            }
             consumed += data.length()
             if (response.has("hasMore") && !response.optBoolean("hasMore",true) && consumed >= expected) return
         }

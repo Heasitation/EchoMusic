@@ -72,6 +72,7 @@ internal class MusicCatalog(private val api: Emby) {
                 val found = try {
                     scanPages({ offset, limit ->
                         val args = api.songArgs(offset,limit)
+                        if (offset > 0) args["EnableTotalRecordCount"] = "false"
                         if (parent != null) args["ParentId"] = parent
                         query(route,args,offset,limit).also { started = true }
                     },emit)

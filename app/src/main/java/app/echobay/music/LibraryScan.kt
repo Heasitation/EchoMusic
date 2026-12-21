@@ -12,37 +12,59 @@ internal data class ScanSource(val count: Int = 0, val finished: Boolean = false
 // StartIndex counts raw server items. Short pages and TotalRecordCount are only
 // hints. Some Emby providers cap Limit or report the size of just one page.
 internal suspend fun scanPages(fetch: suspend (Int,Int) -> Page, emit: suspend (List<Entry>) -> Unit): Boolean {
-    var offset = 0
-    var expected = 0
-    var limit = 400
-    var found = false
-    val seen = hashSetOf<String>()
-    val pages = hashSetOf<List<String>>()
-    while (true) {
-        currentCoroutineContext().ensureActive()
-        val page = try { fetch(offset,limit) } catch (e: ApiFailure) {
-            if (limit == 400 && e.status in setOf(400,413,422)) { limit = 50; continue }
-            throw e
+    return supervisorScope {
+        val pending = mutableMapOf<Int,Deferred<Page>>()
+        fun clearWindow() {
+            pending.values.forEach { it.cancel() }
+            pending.clear()
         }
-        if (page.rawCount == 0) {
-            if (offset < expected) {
-                if (limit > 50) { limit = 50; continue }
-                throw ApiFailure(Issue("D05","服务端提前返回空页，已读 $offset 条，接口报告 $expected 条"))
+        var stride = 0
+        var offset = 0
+        var expected = 0
+        var limit = 400
+        var found = false
+        val seen = hashSetOf<String>()
+        val pages = hashSetOf<List<String>>()
+        while (true) {
+            currentCoroutineContext().ensureActive()
+            val page = try { pending.remove(offset)?.await() ?: fetch(offset,limit) } catch (e: ApiFailure) {
+                if (limit == 400 && e.status in setOf(400,413,422)) { clearWindow(); limit = 50; continue }
+                throw e
             }
-            return found
+            if (page.rawCount == 0) {
+                if (offset < expected) {
+                    if (limit > 50) { clearWindow(); limit = 50; continue }
+                    throw ApiFailure(Issue("D05","服务端提前返回空页，已读 $offset 条，接口报告 $expected 条"))
+                }
+                break
+            }
+            val ids = page.filteredIds ?: page.items.map { it.id }
+            if (!pages.add(ids)) {
+                if (limit > 50) { clearWindow(); limit = 50; continue }
+                throw ApiFailure(Issue("D04","服务端重复返回同一页，无法确认后续歌曲"))
+            }
+            // Only speculate inside the reported range, after a full page or
+            // two consistent capped pages. The actual raw length always wins.
+            expected = maxOf(expected,page.reportedTotal ?: 0)
+            offset += page.rawCount
+            if (stride != page.rawCount) clearWindow()
+            if (page.rawCount == limit || page.rawCount == stride) {
+                val size = limit
+                for (i in 0..2) {
+                    val next = offset + i * page.rawCount
+                    if (next >= expected) break
+                    pending.getOrPut(next) { async { fetch(next,size) } }
+                }
+            }
+            stride = page.rawCount
+            val new = page.items.filter { seen.add(it.id) }
+            if (new.isNotEmpty()) {
+                found = true
+                emit(new)
+            }
         }
-        val ids = page.filteredIds ?: page.items.map { it.id }
-        if (!pages.add(ids)) {
-            if (limit > 50) { limit = 50; continue }
-            throw ApiFailure(Issue("D04","服务端重复返回同一页，无法确认后续歌曲"))
-        }
-        val new = page.items.filter { seen.add(it.id) }
-        if (new.isNotEmpty()) {
-            found = true
-            emit(new)
-        }
-        expected = maxOf(expected,page.reportedTotal ?: 0)
-        offset += page.rawCount
+        clearWindow()
+        found
     }
 }
 

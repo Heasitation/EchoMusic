@@ -114,4 +114,43 @@ class LibraryScanTest {
             assertTrue(web.requestCount < 12)
         }
     }
+
+    @Test fun boundedWindowConsumesPagesInOrderAndRecoversFromChangedCap() = runBlocking {
+        val window = kotlinx.coroutines.CompletableDeferred<Unit>()
+        val requests = mutableListOf<Int>()
+        val output = mutableListOf<String>()
+        scanPages({ start,limit ->
+            requests.add(start)
+            if (start == 1200) window.complete(Unit)
+            if (start == 400) kotlinx.coroutines.withTimeout(3000) { window.await() }
+            val end = minOf(1601,start + if (start >= 400) 173 else limit)
+            val entries = (start until end).map { Entry(it.toString(),"S","","",null,0,false,"","Audio",0) }
+            Page(entries,1601,reportedTotal = 1601)
+        }) { rows -> output.addAll(rows.map { it.id }) }
+        assertEquals(listOf(0,400,800,1200),requests.take(4))
+        assertEquals((0..1600).map(Int::toString),output)
+        assertTrue(573 in requests)
+    }
+
+    @Test fun portalDetailsOverlapWithoutReorderingOrDuplicatingSongs() = runBlocking {
+        MockWebServer().use { web ->
+            val started = java.util.concurrent.CountDownLatch(4)
+            web.dispatcher = object : Dispatcher() {
+                override fun dispatch(request: RecordedRequest): MockResponse {
+                    val id = request.requestUrl!!.pathSegments.last()
+                    if (id == "media") return MockResponse().setBody(
+                        """{"items":[{"id":1},{"id":2},{"id":3},{"id":4},{"id":4}],"hasMore":false}""")
+                    started.countDown()
+                    if (!started.await(5,java.util.concurrent.TimeUnit.SECONDS)) return MockResponse().setResponseCode(503)
+                    return MockResponse().setBody("""{"item":{"id":$id,"sources":[{"id":$id,"name":"song $id"}]}}""")
+                }
+            }
+            web.start()
+            val api = Emby(provider(web).account.copy(usePortal = true))
+            val batches = api.scanLibrary(true).toList()
+            assertNull(batches.last().problem)
+            assertEquals(listOf("ep_1","ep_2","ep_3","ep_4"),batches.flatMap { it.rows }.map { it.id })
+            assertEquals(5,web.requestCount)
+        }
+    }
 }
