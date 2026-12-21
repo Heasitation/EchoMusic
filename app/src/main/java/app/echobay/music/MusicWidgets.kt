@@ -18,11 +18,19 @@ import kotlin.math.max
 private val Context.tide get() = applicationContext as TideApp
 
 abstract class MusicWidget : AppWidgetProvider() {
-    override fun onUpdate(context: Context, manager: AppWidgetManager, ids: IntArray) =
-        context.tide.widgets.refresh()
+    override fun onUpdate(context: Context, manager: AppWidgetManager, ids: IntArray) = redraw(context)
     override fun onAppWidgetOptionsChanged(context: Context, manager: AppWidgetManager,
-                                           id: Int, options: Bundle) = context.tide.widgets.refresh()
-    override fun onDisabled(context: Context) = context.tide.widgets.refresh()
+                                           id: Int, options: Bundle) = redraw(context)
+    override fun onDisabled(context: Context) = redraw(context)
+
+    private fun redraw(context: Context) {
+        val app = context.tide
+        val result = goAsync()
+        app.work.launch {
+            try { withTimeoutOrNull(7500) { app.widgets.refresh().join() } }
+            finally { result?.finish() }
+        }
+    }
 }
 
 class StripWidget : MusicWidget()
@@ -96,9 +104,9 @@ internal class MusicWidgets(private val app: TideApp) {
         views.setTextViewText(R.id.widget_next_line,if (value == null) song?.artist.orEmpty() else value.following.orEmpty())
     }
 
-    fun refresh() {
+    fun refresh(): Job {
         update?.cancel()
-        update = app.work.launch {
+        val next = app.work.launch {
             delay(60) // Collapse Media3 timeline/state events into one launcher update.
             val targets = providers.flatMap { (provider,layout) ->
                 manager.getAppWidgetIds(ComponentName(app,provider)).map { id -> id to layout }
@@ -109,6 +117,7 @@ internal class MusicWidgets(private val app: TideApp) {
             if (targets.isEmpty()) {
                 cover = null
                 coverKey = null
+                lyricSong = null
                 return@launch
             }
             val api = app.api
@@ -148,6 +157,8 @@ internal class MusicWidgets(private val app: TideApp) {
                 publish()
             }
         }
+        update = next
+        return next
     }
 
     internal fun render(layout: Int, state: WidgetTrack, art: Bitmap?, width: Int, height: Int): RemoteViews {
