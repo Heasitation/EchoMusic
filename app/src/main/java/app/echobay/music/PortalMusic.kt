@@ -1,5 +1,8 @@
 package app.echobay.music
 
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.sync.Mutex
@@ -46,10 +49,14 @@ internal class PortalMusic(private val api: Emby) {
         return api.portalRequest("api/user/media",params)
     }
 
-    private suspend fun expand(row: JSONObject, result: Results) {
+    private suspend fun detail(row: JSONObject): JSONObject =
+        if (row.rows("sources").isNotEmpty()) row
+        else api.portalRequest("api/user/media/${row.text("id")}").getJSONObject("item")
+
+    private suspend fun expand(row: JSONObject, result: Results) = append(row,detail(row),result)
+
+    private fun append(row: JSONObject, item: JSONObject, result: Results) {
         val id = row.text("id")
-        val item = if (row.has("sources") && row.rows("sources").isNotEmpty()) row
-            else api.portalRequest("api/user/media/$id").getJSONObject("item")
         if (item.text("id").ifEmpty { id } != id || !item.music() || item.optBoolean("locked")) return
         val title = item.text("title").ifEmpty { row.text("title") }
         val sources = item.rows("sources")
@@ -113,10 +120,28 @@ internal class PortalMusic(private val api: Emby) {
 
     // A scan owns its own cursor. Browsing, resource counts and searches must
     // never reset the pending collections or count a collection as one song.
-    suspend fun scan(emit: suspend (List<Entry>) -> Unit) {
+    suspend fun scan(journal: ScanJournal?, emit: suspend (List<Entry>) -> Unit) {
         val result = Results()
         var expected = 0
         var consumed = 0
+        val previous = journal?.restore("portal").orEmpty()
+        if (previous.isNotEmpty()) {
+            val response = catalog(previous.size)
+            val ids = response.rows("items").map { it.text("id") }
+            if (ids == previous.last().ids) {
+                for (chunk in previous) {
+                    currentCoroutineContext().ensureActive()
+                    result.seen.addAll(chunk.ids.filter(validId::matches))
+                    chunk.rows.forEach { result.ids.add(it.id) }
+                    if (chunk.rows.isNotEmpty()) emit(chunk.rows)
+                    result.page++
+                    consumed += chunk.ids.size
+                    expected = chunk.expected
+                }
+                expected = maxOf(expected,response.optInt("totalCount",-1))
+                if (!response.optBoolean("hasMore",true) && consumed >= expected) return
+            } else journal?.clear("portal")
+        }
         while (true) {
             currentCoroutineContext().ensureActive()
             val response = catalog(result.page++)
@@ -128,22 +153,27 @@ internal class PortalMusic(private val api: Emby) {
                 return
             }
             val before = result.seen.size
-            var expanded = 0
-            for (row in response.rows("items")) {
-                currentCoroutineContext().ensureActive()
+            val rows = response.rows("items")
+            if (rows.size != data.length()) throw ApiFailure(502,"音乐目录返回格式异常")
+            val saved = mutableListOf<Entry>()
+            val pending = rows.filter { row ->
                 val id = row.text("id")
-                if (!validId.matches(id) || !result.seen.add(id) || !row.music() || row.optBoolean("locked")) continue
-                expand(row,result)
-                if (++expanded % 4 == 0 && result.tracks.isNotEmpty() || result.tracks.size >= 100) {
+                validId.matches(id) && result.seen.add(id) && row.music() && !row.optBoolean("locked")
+            }
+            // The list sometimes embeds tracks, sometimes needs one call per
+            // collection. Bound concurrent requests and merge in server order.
+            for (group in pending.chunked(4)) {
+                currentCoroutineContext().ensureActive()
+                val items = coroutineScope { group.map { async { detail(it) } }.awaitAll() }
+                group.forEachIndexed { index,row -> append(row,items[index],result) }
+                if (result.tracks.isNotEmpty()) {
+                    saved.addAll(result.tracks)
                     emit(result.tracks.toList())
                     result.tracks.clear()
                 }
             }
             if (result.seen.size == before) throw ApiFailure(Issue("D04","服务端重复返回音乐目录"))
-            if (result.tracks.isNotEmpty()) {
-                emit(result.tracks.toList())
-                result.tracks.clear()
-            }
+            journal?.append("portal",consumed,ScanChunk(rows.map { it.text("id") },saved,expected,60))
             consumed += data.length()
             if (response.has("hasMore") && !response.optBoolean("hasMore",true) && consumed >= expected) return
         }

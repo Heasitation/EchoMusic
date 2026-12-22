@@ -160,9 +160,9 @@ class MusicModel(application: Application) : AndroidViewModel(application), Play
         else -> pages.get(query) ?: Collection(query).also { pages.put(query,it) }
     }
 
-    internal fun rescanLibrary() {
+    internal fun rescanLibrary(restart: Boolean = false) {
         val page = allSongs
-        if (!page.busy) pageScope.launch { page.load(this@MusicModel,manual = true,indexed = true) }
+        if (!page.busy) pageScope.launch { page.scanAll(this@MusicModel,api ?: return@launch,manual = true,restart = restart) }
     }
 
     fun ensurePage(page: Collection, indexed: Boolean = false) {
@@ -426,6 +426,7 @@ class MusicModel(application: Application) : AndroidViewModel(application), Play
     private var timer: Job? = null
     private var previousRetry = ""
     private var queueBuild: Job? = null
+    internal val libraryChanges = mutableMapOf<String,Int>()
     internal var libraryVersion = 0
         private set
 
@@ -643,11 +644,18 @@ class MusicModel(application: Application) : AndroidViewModel(application), Play
             selectMode(if (!enabled && server.local != null) SourceMode.SERVER else server.account.mode)
             if (server !== api) return@coroutineScope
         }
-        val changes = Channel<Unit>(Channel.CONFLATED)
+        val changes = Channel<String>(Channel.UNLIMITED)
         launch {
             while (isActive) {
-                withTimeoutOrNull(60_000) { changes.receive(); delay(750); libraryVersion++ }
-                changes.tryReceive()
+                withTimeoutOrNull(60_000) { changes.receive() }?.let { first ->
+                    delay(750)
+                    libraryVersion++
+                    libraryChanges[first] = libraryVersion
+                    while (true) {
+                        val tag = changes.tryReceive().getOrNull() ?: break
+                        libraryChanges[tag] = libraryVersion
+                    }
+                }
                 revision++
             }
         }
@@ -658,13 +666,13 @@ class MusicModel(application: Application) : AndroidViewModel(application), Play
                 val observer = object : android.database.ContentObserver(null) {
                     override fun onChange(selfChange: Boolean) {
                         local.invalidate()
-                        changes.trySend(Unit)
+                        changes.trySend(provider.tag)
                     }
                 }
                 try {
                     app.contentResolver.registerContentObserver(android.provider.MediaStore.Audio.Media.EXTERNAL_CONTENT_URI,true,observer)
                     awaitCancellation()
-                } catch (_: SecurityException) { changes.trySend(Unit) }
+                } catch (_: SecurityException) { changes.trySend(provider.tag) }
                 finally { app.contentResolver.unregisterContentObserver(observer) }
             } else {
                 if (player?.isPlaying != true) chooseAutomaticLine(provider)
@@ -674,11 +682,11 @@ class MusicModel(application: Application) : AndroidViewModel(application), Play
         }
     }
 
-    private suspend fun watch(server: Emby, changes: Channel<Unit>) = coroutineScope {
+    private suspend fun watch(server: Emby, changes: Channel<String>) = coroutineScope {
         var backoff = 2000L
         while (isActive) {
             val done = CompletableDeferred<Unit>()
-            val socket = server.watch({ changes.trySend(Unit) }, { done.complete(Unit) })
+            val socket = server.watch({ changes.trySend(server.tag) }, { done.complete(Unit) })
             try { done.await() } finally { socket.cancel() }
             delay(backoff)
             backoff = (backoff * 2).coerceAtMost(60_000)
@@ -916,7 +924,7 @@ class Collection(val query: Query) {
         private set
     private var scanJob: Job? = null
     private var hasFullIndex = false
-    private var readIndex = false
+    internal val resumable get() = scanSources.values.any { it.pending || !it.finished || it.problem != null }
     private var includeViews = false
     internal fun cancelScan() {
         if (scanning) {
@@ -938,10 +946,18 @@ class Collection(val query: Query) {
         total = offset
     }
 
-    private suspend fun scanAll(model: MusicModel, api: Emby, manual: Boolean): Unit = coroutineScope {
-        if (busy || (!manual && version == model.libraryVersion && hasFullIndex && error == null)) return@coroutineScope
+    internal suspend fun scanAll(model: MusicModel, api: Emby, manual: Boolean, restart: Boolean = false): Unit = coroutineScope {
+        if (busy || (!manual && version == model.libraryVersion && scanSources.isNotEmpty())) return@coroutineScope
         val generation = model.libraryVersion
-        val owner = api.libraryCacheKey
+        val refresh = api.leaves.filter { source ->
+            val prior = scanSources[source.tag]
+            when {
+                restart || manual && !resumable -> true
+                (model.libraryChanges[source.tag] ?: 0) > maxOf(version,0) -> true
+                prior == null -> false
+                else -> prior.pending || !prior.finished || prior.problem != null
+            }
+        }.mapTo(hashSetOf()) { it.tag }
         val request = ++serial
         scanJob = coroutineContext[Job]
         busy = true
@@ -954,25 +970,22 @@ class Collection(val query: Query) {
         scanSources = api.leaves.associate { it.tag to ScanSource() }
         val collected = ArrayList<Entry>()
         try {
-            if (!readIndex) {
-                val cached = model.library.readIndex(owner)
-                if (cached != null) {
-                    publishIndex(api,cached)
-                    hasFullIndex = true
-                    includeViews = true
-                }
-                readIndex = true
-            }
             includeViews = includeViews || manual
             var published = 0
-            api.scanLibrary(includeViews).collect { batch ->
+            api.scanLibrary(includeViews,model.library,refresh,restart).collect { batch ->
                 ensureActive()
                 if (serial != request || api !== model.api) throw CancellationException()
                 val before = scanSources.getValue(batch.tag)
                 scanSources = scanSources + (batch.tag to ScanSource(before.count + batch.rows.size,
-                    batch.finished,batch.problem))
+                    batch.finished,batch.problem,batch.savedAt,batch.pending))
+                if (batch.saveFailed) scanMessage = "部分扫描结果未能保存到设备"
                 if (batch.finished && batch.problem == null) {
                     val source = api.leaves.first { it.tag == batch.tag }
+                    // An acknowledged event must not trigger another scan on
+                    // every switch between the individual and merged views.
+                    val changed = model.libraryChanges[batch.tag]
+                    if (changed != null && changed <= generation && !batch.saveFailed)
+                        model.libraryChanges.remove(batch.tag)
                     model.recordPortalCount(source.account,scanSources.getValue(batch.tag).count)
                 }
                 collected.addAll(batch.rows)
@@ -986,6 +999,7 @@ class Collection(val query: Query) {
                     published = collected.size
                 }
             }
+            version = generation
             val failed = scanSources.values.filter { it.problem != null }
             if (failed.isNotEmpty()) {
                 error = if (scanSources.size == 1) failed.first().problem else "${failed.size} 个来源扫描未完成"
@@ -995,12 +1009,10 @@ class Collection(val query: Query) {
             }
             publishIndex(api,collected)
             hasFullIndex = true
-            version = generation
             loadedRevision = model.revision
             hydrated = true
             model.save(this@Collection)
             model.warmRows(this@Collection)
-            if (!model.library.writeIndex(owner,collected)) scanMessage = "本次曲库未能写入缓存"
         } catch (e: CancellationException) {
             scanMessage = if (hasFullIndex) "已停止，保留完整曲库" else "已停止扫描"
             error = scanMessage
@@ -1047,6 +1059,9 @@ class Collection(val query: Query) {
                     model.warmRows(this)
                 }
             }
+            // Warm the preview from disk only. An indexed open will restore the
+            // provider snapshots or continue missing pages, never race a new page 0.
+            if (query.kind == Kind.ALL) return
             if (favPage) updateFavorites(model,api)
             coroutineScope {
                 val recent = if (!append && query.kind == Kind.RECENT) async {

@@ -34,7 +34,7 @@ class TideApp : Application(), ImageLoaderFactory {
             else -> "other"
         }
     }) { url -> api?.authFor(url) } }
-    val library by lazy { LibraryCache(java.io.File(cacheDir, "shelves"), ::key) }
+    val library by lazy { LibraryCache(java.io.File(cacheDir,"shelves"),java.io.File(noBackupFilesDir,"music-index"),::key) }
     internal val userLists by lazy { UserLists(java.io.File(noBackupFilesDir,"user-lists"), ::key) }
     internal val widgets by lazy { MusicWidgets(this) }
     internal val controls by lazy { PlaybackActions(this).apply { changed = { widgets.refresh() } } }
