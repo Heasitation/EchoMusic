@@ -206,6 +206,56 @@ class ScreenTest {
         }
     }
 
+    @Test fun searchRetriesOnlyFailedSourcesAndRemembersEachFilter() {
+        MockWebServer().use { primary -> MockWebServer().use { secondary ->
+            val rows = (1..32).joinToString(",") {
+                """{"Id":"$it","Name":"A歌曲${it.toString().padStart(2,'0')}","Type":"Audio","Artists":["甲"]}"""
+            }
+            val successfulCalls = java.util.concurrent.atomic.AtomicInteger()
+            val retryCalls = java.util.concurrent.atomic.AtomicInteger()
+            // Album art requests use the same host but aren't additional searches.
+            primary.dispatcher = object : Dispatcher() {
+                override fun dispatch(request: RecordedRequest): MockResponse {
+                    if (request.requestUrl?.queryParameter("SearchTerm") != "歌曲") return MockResponse().setResponseCode(404)
+                    successfulCalls.incrementAndGet()
+                    return MockResponse().setBody("""{"Items":[$rows],"TotalRecordCount":32}""")
+                }
+            }
+            secondary.dispatcher = object : Dispatcher() {
+                override fun dispatch(request: RecordedRequest): MockResponse {
+                    if (request.requestUrl?.queryParameter("SearchTerm") != "歌曲") return MockResponse().setResponseCode(404)
+                    if (retryCalls.incrementAndGet() == 1) return MockResponse().setResponseCode(403)
+                    return MockResponse().setBody("""{"Items":[{"Id":"b","Name":"B歌曲","Type":"Audio","Artists":["乙"]}],"TotalRecordCount":1}""")
+                }
+            }
+            val one = Account(primary.url("/a").toString(),"one","u","test","device")
+            val two = Account(secondary.url("/b").toString(),"two","u","test","device")
+            model.profiles = Profiles(listOf(one,two)).rename(one,"甲库").rename(two,"乙库")
+            model.api = combine(listOf(Emby(one),Emby(two)))
+            compose.setContent { MaterialTheme(colorScheme = theme) {
+                Column(Modifier.fillMaxSize()) { SongSearch(model,"歌曲") {} }
+            } }
+            fun waitFor(text: String) = compose.waitUntil(8000) {
+                Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
+                compose.onAllNodesWithText(text,substring = true).fetchSemanticsNodes().isNotEmpty()
+            }
+            waitFor("暂不可用")
+            waitFor("找到 32 首")
+            compose.onNodeWithText("暂不可用",substring = true).performClick()
+            compose.onNodeWithText("A歌曲01").assertIsDisplayed()
+            waitFor("找到 33 首")
+            compose.onNodeWithText("暂不可用",substring = true).assertDoesNotExist()
+            compose.onNode(hasScrollToIndexAction()).performScrollToIndex(19)
+            compose.onNodeWithText("A歌曲18").assertIsDisplayed()
+            compose.onAllNodesWithText("乙库").onFirst().performClick()
+            waitFor("B歌曲")
+            compose.onNodeWithText("聚合搜索").performClick()
+            compose.onNodeWithText("A歌曲18").assertIsDisplayed()
+            Assert.assertEquals(1,successfulCalls.get())
+            Assert.assertEquals(2,retryCalls.get())
+        } }
+    }
+
     @Test fun homeAndLibrary() {
         val server = MockWebServer()
         val covers = List(6) { File(java.net.URI(cover(it))).readBytes() }
@@ -279,6 +329,8 @@ class ScreenTest {
             compose.onNodeWithText("搜索歌曲").assertIsDisplayed()
             compose.onNodeWithText("本地音乐").assertDoesNotExist()
             compose.onNodeWithText("搜索歌曲").performTextInput("潮汐")
+            compose.onNodeWithText("潮汐").performImeAction()
+            compose.onNodeWithText("潮汐").assertIsNotFocused()
             settle()
             compose.onNodeWithText("聚合搜索").performClick()
             settle()
