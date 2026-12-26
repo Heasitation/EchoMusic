@@ -176,6 +176,16 @@ class Emby(account: Account, private val http: OkHttpClient = Network.api,
         return builder.build()
     }
 
+    // Both callers run on Dispatchers.IO. Keep cancellation registered until
+    // the body is consumed, including while waiting for headers or a slow page.
+    private suspend fun Call.readJson(parse: (Response) -> JSONObject): JSONObject {
+        if (request().method != "GET") return execute().use(parse)
+        return suspendCancellableCoroutine { continuation ->
+            continuation.invokeOnCancellation { cancel() }
+            continuation.resumeWith(runCatching { execute().use(parse) })
+        }
+    }
+
     internal suspend fun request(path: String, args: Map<String, String> = emptyMap(), method: String = "GET",
                                 body: JSONObject? = null): JSONObject = withContext(Dispatchers.IO) {
         val identity = """Client="EchoBay", Device="Android", DeviceId="${account.device}", Version="0.7.6"""" +
@@ -187,7 +197,7 @@ class Emby(account: Account, private val http: OkHttpClient = Network.api,
         if (account.token.isNotBlank()) request.header("X-Emby-Token", account.token)
         if (method == "POST") request.post((body?.toString() ?: "").toRequestBody(jsonType))
         if (method == "DELETE") request.delete()
-        http.newCall(request.build()).execute().use { response ->
+        http.newCall(request.build()).readJson { response ->
             if (!response.isSuccessful) throw ApiFailure(response.code, when (response.code) {
                 401 -> if (account.token.isBlank()) "用户名或密码不正确" else "登录已失效，请重新登录"
                 403 -> "服务商拒绝访问，请确认账号权限"
@@ -196,7 +206,7 @@ class Emby(account: Account, private val http: OkHttpClient = Network.api,
                 429 -> "请求过于频繁，请稍后再试"
                 else -> httpIssue(response.code).hint
             })
-            if (method != "GET" && body?.has("Username") != true) return@withContext JSONObject()
+            if (method != "GET" && body?.has("Username") != true) return@readJson JSONObject()
             val payload = response.body?.string().orEmpty()
             if (path == "Sessions") JSONObject().put("Items", org.json.JSONArray(payload))
             else JSONObject(payload)
@@ -211,7 +221,7 @@ class Emby(account: Account, private val http: OkHttpClient = Network.api,
             params.forEach { (key,value) -> url.addQueryParameter(key,value) }
             val request = Request.Builder().url(url.build()).header("X-Emby-Token",account.token)
                 .header("X-Emby-Device-Id",account.device).header("Accept","application/json").build()
-            http.newCall(request).execute().use {
+            http.newCall(request).readJson {
                 if (!it.isSuccessful) throw ApiFailure(it.code,"音乐目录请求失败（HTTP ${it.code}）")
                 JSONObject(it.body?.string().orEmpty())
             }
