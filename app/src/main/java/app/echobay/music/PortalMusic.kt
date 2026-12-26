@@ -15,7 +15,6 @@ import org.json.JSONObject
 import java.io.IOException
 
 internal fun knownPortal(base: String) = base.toHttpUrlOrNull()?.host == "ccemby.eu.org"
-internal val Account.portalMusic get() = usePortal || knownPortal(base)
 // Keep old route-per-song snapshots out of both individual and mixed libraries.
 internal const val PORTAL_CACHE_SUFFIX = "|portal-tracks-v3"
 internal val Emby.libraryCacheKey get() = if (leaves.any { it.account.portalMusic })

@@ -12,7 +12,11 @@ import org.json.JSONObject
 import java.util.concurrent.TimeUnit
 
 data class Account(val base: String, val name: String, val user: String, val token: String, val device: String,
-                   val lines: ServerLines = ServerLines(), val canTranscodeAudio: Boolean = true, val usePortal: Boolean = false)
+                   val lines: ServerLines = ServerLines(), val canTranscodeAudio: Boolean = true, val usePortal: Boolean = false) {
+    // Immutable per account. Queue construction used to parse the same URL
+    // several times per item before playback could start.
+    internal val portalMusic = usePortal || knownPortal(base)
+}
 data class Entry(
     val id: String, val title: String, val artist: String, val album: String,
     val artwork: String?, val duration: Long, val favorite: Boolean, val format: String,
