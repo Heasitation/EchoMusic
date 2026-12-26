@@ -126,6 +126,95 @@ class AudioTest {
         } finally { source.release() }
     }
 
+    @Test fun transientServiceFailureRetriesTheSameDirectStream() {
+        val app = ApplicationProvider.getApplicationContext<TideApp>()
+        MockWebServer().use { server ->
+            server.start()
+            server.enqueue(MockResponse().setResponseCode(503))
+            server.enqueue(MockResponse().setHeader("Content-Type","audio/wav").setBody(sample(16)))
+            val api = Emby(Account(server.url("/music").toString(),"listener","u","sample","phone"))
+            val data = OkHttpDataSource.Factory(Network.streamClient { api.account })
+            val player = ExoPlayer.Builder(app).setMediaSourceFactory(
+                DefaultMediaSourceFactory(data).setLoadErrorHandlingPolicy(PlaybackRetry())).build()
+            val stats = PlaybackDiagnostics()
+            player.addAnalyticsListener(PlaybackMonitor(stats))
+            try {
+                val track = Entry("a","Test","Tide","",null,3000,false,"WAV","Audio",1)
+                player.setMediaItem(api.media(track,DIRECT_QUALITY))
+                player.prepare()
+                player.play()
+                val main = shadowOf(Looper.getMainLooper())
+                for (tick in 0..500) {
+                    main.idleFor(Duration.ofMillis(20))
+                    if (player.isPlaying || player.playerError != null) break
+                    Thread.sleep(8)
+                }
+                assertNull(player.playerError)
+                assertTrue(player.isPlaying)
+                assertEquals(2,server.requestCount)
+                val first = server.takeRequest()
+                assertEquals("true",first.requestUrl!!.queryParameter("Static"))
+                assertEquals(first.path,server.takeRequest().path)
+                assertEquals(1,stats.summary.value.starts.size)
+                assertEquals(0,stats.summary.value.stalls)
+                assertEquals(0,stats.summary.value.errors)
+            } finally { player.release() }
+        }
+    }
+
+    // Reproducible transport fixture, not a hardware timing assertion. Alternate cold
+    // and warm switches so player/JIT warmup does not always favor the same group.
+    @Test fun measureSwitchToPlayingWithDelayedHeaders() {
+        val app = ApplicationProvider.getApplicationContext<TideApp>()
+        MockWebServer().use { server ->
+            server.start()
+            val cache = QueueCache(app)
+            cache.configure(BufferOptions(16,true))
+            val api = Emby(Account(server.url("/music").toString(),"listener","u","sample","phone"))
+            val player = ExoPlayer.Builder(app).setMediaSourceFactory(
+                DefaultMediaSourceFactory(cache.playback { "bench" })).build()
+            val main = shadowOf(Looper.getMainLooper())
+            val cold = mutableListOf<Long>()
+            val warm = mutableListOf<Long>()
+            val wav = sample(16).readByteString()
+            try {
+                repeat(42) { n ->
+                    val hit = n % 4 in 1..2
+                    val item = api.media(Entry("$n","Test","Tide","",null,3000,false,"WAV","Audio",1),0)
+                    cache.clear(null)
+                    server.enqueue(MockResponse().setHeader("Content-Type","audio/wav")
+                        .setHeadersDelay(80,java.util.concurrent.TimeUnit.MILLISECONDS)
+                        .setBody(Buffer().write(wav)))
+                    if (hit) kotlinx.coroutines.runBlocking {
+                        val next = PendingAudio("s$n",item.localConfiguration!!.uri)
+                        assertEquals(wav.size.toLong(),cache.warm("bench",next,512*1024L))
+                    }
+                    val start = System.nanoTime()
+                    player.setMediaItem(item)
+                    player.prepare()
+                    player.play()
+                    while (!player.isPlaying && player.playerError == null &&
+                        System.nanoTime() - start < 5_000_000_000L) {
+                        main.idleFor(Duration.ofMillis(5))
+                        Thread.sleep(3)
+                    }
+                    val elapsed = (System.nanoTime() - start) / 1_000_000
+                    assertNull(player.playerError)
+                    assertTrue(player.isPlaying)
+                    if (n >= 2) (if (hit) warm else cold).add(elapsed)
+                }
+                assertEquals(42,server.requestCount)
+                assertEquals(20,cold.size)
+                assertEquals(20,warm.size)
+                println("Switch benchmark in ms, header delay 80 ms, n=20 per group: " +
+                    "cold P95=${cold.sorted()[18]}, warm P95=${warm.sorted()[18]}")
+            } finally {
+                player.release()
+                cache.clear(null)
+            }
+        }
+    }
+
     @Test fun nativeUnavailableFallsBackToSystem() = playWav(Engine.AAUDIO)
     @Test fun directUnavailableFallsBackToSystem() = playWav(Engine.DIRECT)
     @Test fun exoplayerBuffersAudioFromUniversalEndpoint() = playWav(Engine.TRACK)

@@ -192,6 +192,57 @@ class QueueCacheTest {
         }
     }
 
+    @Test fun prefetchRequiresHeadroomAndOnlyImmediateNetworkSuccessor() {
+        assertFalse(canWarmNext(true,true,30_000,80_000))
+        assertFalse(canWarmNext(false,false,30_000,80_000))
+        assertFalse(canWarmNext(true,false,8_000,80_000))
+        assertFalse(canWarmNext(true,false,2_000,2_000))
+        assertTrue(canWarmNext(true,false,8_000,8_000))
+        assertTrue(canWarmNext(true,false,12_000,80_000))
+        assertEquals(128 * 1024L,BufferOptions(4096,false).prefixBytes(true))
+        assertEquals(768 * 1024L,BufferOptions(4096,true).prefixBytes(false))
+    }
+
+    @Test fun boundedRangeRejoinsAtExactByteAfterPartialHit() = runBlocking {
+        MockWebServer().use { web ->
+            web.start()
+            val cache = QueueCache(app)
+            cache.configure(BufferOptions(4096,true))
+            val uri = Uri.parse(web.url("/next").toString())
+            val item = PendingAudio("session",uri)
+            web.enqueue(MockResponse().setResponseCode(206).setHeader("Content-Range","bytes 0-3/8").setBody("abcd"))
+            web.enqueue(MockResponse().setResponseCode(206).setHeader("Content-Range","bytes 4-7/8").setBody("efgh"))
+            assertEquals(4L,cache.warm("a",item,4))
+            assertEquals("bytes=0-3",web.takeRequest().getHeader("Range"))
+            val reader = cache.playback { "a" }.createDataSource()
+            try {
+                assertEquals(8L,reader.open(DataSpec(uri)))
+                val data = ByteArray(8)
+                assertEquals(4,reader.read(data,0,8))
+                assertEquals(4,reader.read(data,4,4))
+                assertEquals("abcdefgh",String(data))
+                assertEquals("bytes=4-",web.takeRequest().getHeader("Range"))
+            } finally { reader.close(); cache.clear(null) }
+        }
+    }
+
+    @Test fun cancellingBlockedFetchReleasesQueueForReplacement() = runBlocking {
+        MockWebServer().use { web ->
+            web.start()
+            val cache = QueueCache(app)
+            cache.configure(BufferOptions(16,true))
+            web.enqueue(MockResponse().setSocketPolicy(SocketPolicy.NO_RESPONSE))
+            val uri = Uri.parse(web.url("/slow").toString())
+            val fetch = launch { cache.warm("a",PendingAudio("old",uri),1024) }
+            withTimeout(3000) { while (web.requestCount == 0) delay(10) }
+            withTimeout(2500) { fetch.cancelAndJoin() }
+            assertEquals(0,cache.state.value.bytes)
+            web.enqueue(MockResponse().setBody("new"))
+            val next = PendingAudio("new",Uri.parse(web.url("/new").toString()))
+            assertEquals(3L,cache.warm("a",next,1024))
+        }
+    }
+
     @Test fun onlyNetworkItemsCanBePrefetched() {
         val server = Emby(Account("https://example.org","u","u","sample","d"))
         val phone = localSource(app)
@@ -202,6 +253,7 @@ class QueueCacheTest {
         val player = ExoPlayer.Builder(app).build()
         try {
             player.setMediaItems(listOf(local, local, file, remote))
+            assertTrue(upcoming(player,1).isEmpty())
             assertEquals(listOf(remote.localConfiguration!!.uri), upcoming(player,3).map { it.uri })
             assertFalse(file.isNetworkAudio)
             fun withoutUri(media: androidx.media3.common.MediaItem) =

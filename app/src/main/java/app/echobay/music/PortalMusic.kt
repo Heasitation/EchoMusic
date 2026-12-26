@@ -220,14 +220,15 @@ internal class PortalMusic(private val api: Emby) {
 }
 
 // Resolve only at playback time. Signed gateway URLs must not enter the queue.
-internal fun portalStreams(owner: Account, id: String, client: OkHttpClient): List<HttpUrl> {
+internal fun portalStreams(owner: Account, id: String, client: OkHttpClient, calls: WarmCalls? = null): List<HttpUrl> {
     if (!validId.matches(id)) throw IOException("无效曲目标识")
     val root = owner.base.trimEnd('/') + "/"
     val url = root + "emby/Items/$id/PlaybackInfo?WebPortal=1"
     val request = Request.Builder().url(url).header("X-Emby-Token",owner.token)
         .header("X-Emby-Device-Id",owner.device)
         .post("{}".toRequestBody("application/json".toMediaType())).build()
-    client.newCall(request).execute().use { response ->
+    val call = client.newCall(request)
+    (calls?.track(call) ?: call).execute().use { response ->
         if (!response.isSuccessful) throw ApiFailure(response.code,"音乐播放请求失败（HTTP ${response.code}）")
         val body = try { JSONObject(response.body?.string().orEmpty()) }
             catch (e: org.json.JSONException) { throw IOException("音乐播放信息格式异常",e) }

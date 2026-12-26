@@ -43,6 +43,8 @@ import androidx.compose.foundation.selection.selectable
         Text(if (config.mb > 64) "使用本机存储，按需缓存，保留至少 512 MB 可用空间。"
              else "自动及 64 MB 以下使用运行内存，内存紧张时自动缩减。",
              color = Soft, fontSize = 12.sp, lineHeight = 17.sp)
+        if (config.mb != 0) Text("缓冲充足后仅预取下一首前 ${config.prefixBytes(false)/1024} KiB，计费网络最多 128 KiB。",
+            color = Soft,fontSize = 12.sp,lineHeight = 17.sp)
         Spacer(Modifier.height(10.dp))
         listOf(listOf(0,-1,16,32,64),listOf(256,512,1024,2048,4096)).forEach { sizes ->
             Row(Modifier.fillMaxWidth().padding(vertical = 4.dp),horizontalArrangement = Arrangement.spacedBy(6.dp)) {

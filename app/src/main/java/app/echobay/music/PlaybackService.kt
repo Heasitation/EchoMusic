@@ -138,7 +138,7 @@ class PlaybackService : MediaSessionService(), Player.Listener {
             .build()
         app.widgets.lyricPresenceChanged = ::followLyrics
         app.controls.bind(player)
-        scope.launch { app.buffer.follow(player) }
+        scope.launch { app.buffer.follow(player,network.link) }
         scope.launch {
             // Picks up Android's media output switcher even if both devices
             // stay connected. Ignore unavailable routes while a sink restarts.

@@ -81,7 +81,7 @@ internal object PortalRouting {
             if (chain.call().isCanceled()) throw IOException("取消播放")
             val started = System.nanoTime()
             val addresses = try {
-                portalStreams(owner,route.id,client)
+                portalStreams(owner,route.id,client,request.tag(WarmCalls::class.java))
             } catch (e: IOException) {
                 if (e.tlsFailure() || e.transportStatus() in setOf(401,403,429)) throw e
                 last = e
