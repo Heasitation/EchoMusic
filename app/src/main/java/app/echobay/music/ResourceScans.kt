@@ -44,9 +44,9 @@ internal class ResourceScans(private val model: MusicModel) {
             var network: PlaybackNetwork? = null
             try {
                 if (!refresh && !model.library.journal(server.libraryCacheKey).pending()) {
-                    val cached = model.library.readIndex(server.libraryCacheKey)
+                    val cached = model.library.readIndexCount(server.libraryCacheKey)
                     if (cached != null) {
-                        model.recordScanCount(account,cached.size)
+                        model.recordScanCount(account,cached)
                         return@launch
                     }
                 }
