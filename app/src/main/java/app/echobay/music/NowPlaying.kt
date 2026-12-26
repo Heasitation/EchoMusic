@@ -112,8 +112,8 @@ private enum class PlayerPanel(val title: String) {
     val state = remember(song.id) { LyricState(model) }
     val embedded by model.embedded.collectAsState()
     LaunchedEffect(song.id, embedded, model.onlineLyrics) { model.prepareSong(song) }
-    LaunchedEffect(song.id, model.player, model.audible) {
-        val player = model.player ?: return@LaunchedEffect
+    VisiblePolling(song.id, model.player, model.audible) {
+        val player = model.player ?: return@VisiblePolling
         while (true) {
             val position = player.currentPosition
             val advanced = position != state.position.longValue
@@ -351,8 +351,8 @@ private fun Player?.readTimeline(song: Entry): Timeline {
     val timeline = remember(player, song.id, song.duration, model.trackIndex, model.quality, model.api) {
         mutableStateOf(player.readTimeline(song))
     }
-    LaunchedEffect(timeline, model.audible, model.playing) {
-        if (player == null) return@LaunchedEffect
+    VisiblePolling(timeline, model.audible, model.playing) {
+        if (player == null) return@VisiblePolling
         while (true) {
             timeline.value = player.readTimeline(song)
             delay(if (timeline.value.waiting) 150L else 350L)
@@ -400,8 +400,11 @@ private fun Player?.readTimeline(song: Entry): Timeline {
     if (audio.isVolumeFixed) return
     val max = audio.getStreamMaxVolume(stream).coerceAtLeast(1)
     var level by remember { mutableFloatStateOf(audio.getStreamVolume(stream).toFloat() / max) }
-    LaunchedEffect(Unit) {
-        while (true) { delay(500); level = audio.getStreamVolume(stream).toFloat() / max }
+    VisiblePolling(audio, max) {
+        while (true) {
+            level = audio.getStreamVolume(stream).toFloat() / max
+            delay(500)
+        }
     }
     val change: (Float) -> Unit = {
         val next = (it * max).roundToInt().coerceIn(audio.getStreamMinVolume(stream),max)
@@ -582,11 +585,13 @@ private class QueueGesture : NestedScrollConnection {
 @Composable private fun outputSnapshot(model: MusicModel, id: String): State<OutputInfo> {
     val monitor = (LocalContext.current.applicationContext as TideApp).output
     return key(id,model.trackIndex,model.quality,model.api) {
-        produceState(remember { monitor.snapshot(id) }) {
+        val snapshot = remember { mutableStateOf(monitor.snapshot(id)) }
+        VisiblePolling(monitor) {
             while (true) {
+                snapshot.value = monitor.snapshot(id)
                 delay(800)
-                value = monitor.snapshot(id)
             }
         }
+        snapshot
     }
 }

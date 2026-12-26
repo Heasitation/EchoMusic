@@ -13,6 +13,13 @@ import org.robolectric.Shadows
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.activity.ComponentActivity
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.mutableStateOf
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleOwner
+import androidx.lifecycle.LifecycleRegistry
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import kotlinx.coroutines.awaitCancellation
 import androidx.core.view.drawToBitmap
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
@@ -29,6 +36,41 @@ import java.io.File
 class ScreenTest {
     @get:Rule val compose = createAndroidComposeRule<ComponentActivity>()
     private val model by lazy { MusicModel(ApplicationProvider.getApplicationContext<TideApp>()) }
+
+    @Test fun pollingStopsWhenCoveredOrStoppedAndRestartsOnceWhenVisible() {
+        val owner = object : LifecycleOwner {
+            override val lifecycle = LifecycleRegistry.createUnsafe(this)
+        }
+        val active = mutableStateOf(true)
+        var starts = 0
+        var stops = 0
+        compose.setContent {
+            CompositionLocalProvider(LocalLifecycleOwner provides owner, LocalLayerActive provides active.value) {
+                VisiblePolling(Unit) {
+                    starts++
+                    try { awaitCancellation() } finally { stops++ }
+                }
+            }
+        }
+        fun checkCounts(expectedStarts: Int, expectedStops: Int) = compose.runOnIdle {
+            Assert.assertEquals(expectedStarts, starts)
+            Assert.assertEquals(expectedStops, stops)
+        }
+        checkCounts(0, 0)
+        compose.runOnIdle { owner.lifecycle.currentState = Lifecycle.State.STARTED }
+        checkCounts(1, 0)
+        compose.runOnIdle { active.value = false }
+        checkCounts(1, 1)
+        compose.runOnIdle { owner.lifecycle.currentState = Lifecycle.State.CREATED }
+        compose.runOnIdle { active.value = true }
+        checkCounts(1, 1)
+        compose.runOnIdle { owner.lifecycle.currentState = Lifecycle.State.RESUMED }
+        checkCounts(2, 1)
+        compose.runOnIdle { owner.lifecycle.currentState = Lifecycle.State.CREATED }
+        checkCounts(2, 2)
+        compose.runOnIdle { owner.lifecycle.currentState = Lifecycle.State.STARTED }
+        checkCounts(3, 2)
+    }
 
     private fun capture(name: String) {
         compose.waitForIdle()
