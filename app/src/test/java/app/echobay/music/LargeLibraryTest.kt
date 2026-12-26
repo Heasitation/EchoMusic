@@ -82,6 +82,23 @@ class LargeLibraryTest {
         } finally { actual.release() }
     }
 
+    @Test fun differentShuffleHistoriesCannotCollapseToTheSameCheckpoint() {
+        val player = ExoPlayer.Builder(ApplicationProvider.getApplicationContext<TideApp>()).build()
+        try {
+            player.setMediaItems(rows.take(4).map { api.media(it,DIRECT_QUALITY) },1,12345)
+            player.useMode(QueueMode.RANDOM)
+            fun order(vararg indices: Int) = player.setShuffleOrder(
+                androidx.media3.exoplayer.source.ShuffleOrder.DefaultShuffleOrder(indices,17L))
+            order(0,1,3,2)
+            val before = player.resumeWindow()!!
+            assertEquals(3,player.nextMediaItemIndex)
+            order(2,1,0,3)
+            assertEquals(0,player.nextMediaItemIndex)
+            assertNotEquals(before,player.resumeWindow())
+            assertFalse(player.playWhenReady)
+        } finally { player.release() }
+    }
+
     @Test fun fullEncryptedResumeKeepsAbsoluteCursorAndFallsBackOnMismatchedArchive() = runBlocking {
         val dir = java.nio.file.Files.createTempDirectory("queue-restart").toFile()
         val cache = LibraryCache(dir) { javax.crypto.spec.SecretKeySpec(ByteArray(32) { 7 },"AES") }
