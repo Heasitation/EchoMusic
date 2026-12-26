@@ -4,6 +4,8 @@ import android.graphics.Bitmap
 import android.media.AudioManager
 import android.content.Context
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.Modifier
 import okhttp3.mockwebserver.*
@@ -133,10 +135,14 @@ class ScreenTest {
         Assert.assertEquals(6,audio.getStreamVolume(AudioManager.STREAM_MUSIC))
         compose.onNodeWithContentDescription("提高音量").performClick()
         Assert.assertEquals(7,audio.getStreamVolume(AudioManager.STREAM_MUSIC))
-        compose.onNodeWithContentDescription("查看音频路径").performClick()
+        compose.onNodeWithText("音频详情").assertDoesNotExist()
+        compose.onNodeWithText("队列").assertDoesNotExist()
+        compose.onNodeWithContentDescription("展开播放队列和音频详情").assertHasClickAction().performClick()
+        compose.onNodeWithText("输出参数").performClick()
         compose.onNodeWithText("音频路径").assertIsDisplayed()
-        compose.onNodeWithContentDescription("返回播放页").performClick()
-        settle()
+        compose.onNodeWithContentDescription("返回播放队列").performClick()
+        compose.onNodeWithText("播放队列 · 1").assertIsDisplayed()
+        sheetBack()
         compose.onRoot().performTouchInput { swipeUp() }
         compose.onNodeWithText("播放队列 · 1").assertIsDisplayed()
         val player = compose.runOnIdle {
@@ -167,6 +173,18 @@ class ScreenTest {
         compose.onNodeWithText("输出参数").assertIsDisplayed()
     }
 
+    @Test fun compactPlayerKeepsPullUpTargetAccessible() {
+        val song = Entry("1","很长的曲名".repeat(12),"歌手","",null,180000,false,"FLAC","Audio",1)
+        model.queue = listOf(song)
+        compose.setContent { MaterialTheme(colorScheme = theme) {
+            Box(Modifier.size(320.dp, 420.dp)) { FullPlayer(model, song) }
+        } }
+        compose.onNodeWithContentDescription("展开播放队列和音频详情")
+            .assertIsDisplayed().assertHeightIsAtLeast(48.dp).performClick()
+        compose.onNodeWithText("播放队列 · 1").assertIsDisplayed()
+        compose.onNodeWithText("输出参数").assertIsDisplayed()
+    }
+
     @Test fun queuePreservesCurrentPositionAndUndoesOnlyItsOwnRemoval() {
         val app = ApplicationProvider.getApplicationContext<TideApp>()
         val source = localSource(app)
@@ -186,7 +204,7 @@ class ScreenTest {
             actual.addListener(model)
             model.lyricsCache.put("${source.account.keyId}|11",Lyrics(emptyList(),"测试",true))
             compose.setContent { MaterialTheme(colorScheme = theme) { Surface { FullPlayer(model,song) } } }
-            compose.onNodeWithContentDescription("打开播放队列").performClick()
+            compose.onNodeWithContentDescription("展开播放队列和音频详情").performClick()
             compose.onNode(hasText("队列当前曲") and hasContentDescription("当前曲目")).performClick()
             compose.runOnIdle {
                 Assert.assertTrue(actual.playWhenReady)
@@ -913,6 +931,30 @@ class ScreenTest {
         compose.runOnIdle { player.release() }
     }
 
+    @Test fun aboutShowsInstalledVersionAndOpensRepository() {
+        val activity = compose.activity
+        val version = activity.packageManager.getPackageInfo(activity.packageName, 0).versionName
+        compose.setContent { MaterialTheme(colorScheme = theme) {
+            Column(Modifier.verticalScroll(rememberScrollState())) { Preferences(model) {} }
+        } }
+        compose.onNodeWithText("关于潮音").performScrollTo().performClick()
+        compose.onNodeWithText("潮音").assertIsDisplayed()
+        compose.onNodeWithText(if (version.isNullOrBlank()) "版本未知" else "当前版本 $version").assertIsDisplayed()
+        compose.onNodeWithText("GitHub · Heasitation/EchoMusic").assertHasClickAction().performClick()
+        compose.runOnIdle {
+            val intent = Shadows.shadowOf(activity).nextStartedActivity
+            Assert.assertEquals(android.content.Intent.ACTION_VIEW, intent.action)
+            Assert.assertEquals("https://github.com/Heasitation/EchoMusic", intent.dataString)
+        }
+        compose.onNode(hasText("关闭") and hasAnyAncestor(isDialog())).performClick()
+        compose.onNodeWithText("GitHub · Heasitation/EchoMusic").assertDoesNotExist()
+    }
+
+    @Test fun repositoryLaunchHandlesMissingBrowserOrSystemRestriction() {
+        Assert.assertFalse(openRepository { throw android.content.ActivityNotFoundException() })
+        Assert.assertFalse(openRepository { throw SecurityException() })
+    }
+
     @Test fun themePicker() {
         compose.setContent { MaterialTheme(colorScheme = paletteFor(model.palette).scheme) {
             Surface(Modifier.fillMaxSize(),color = Panel) {
@@ -944,6 +986,36 @@ class ScreenTest {
         compose.onNodeWithText("输入规格").assertDoesNotExist()
         compose.runOnIdle { song.value = base.copy(signal = TrackSignal("ALAC",depth = 16,rate = 44100,channels = 2)) }
         compose.onNodeWithText("CD").assertIsDisplayed()
+        compose.runOnIdle { song.value = base.copy(signal = TrackSignal("FLAC",depth = 24,rate = 48000)) }
+        compose.onNodeWithText("Hi-Fi").assertIsDisplayed()
+        compose.onNodeWithText("CD").assertDoesNotExist()
+        compose.runOnIdle { song.value = base.copy(signal = TrackSignal("EAC3",atmos = true), title = "长标题".repeat(30)) }
+        compose.onNodeWithText("Atmos").assertIsDisplayed()
+        compose.onNodeWithText("Band").assertIsDisplayed()
+        compose.runOnIdle { song.value = base.copy(title = "未知音轨") }
+        AudioGrade.entries.forEach { compose.onNodeWithText(it.badge).assertDoesNotExist() }
+    }
+
+    @Test fun qualityMarksFitLightAndDarkSurfacesWithLargeText() {
+        compose.setContent {
+            val density = androidx.compose.ui.platform.LocalDensity.current
+            androidx.compose.runtime.CompositionLocalProvider(androidx.compose.ui.platform.LocalDensity provides
+                androidx.compose.ui.unit.Density(density.density, 1.5f)) {
+                Column(Modifier.width(320.dp)) {
+                    for (scheme in listOf(theme, androidx.compose.material3.lightColorScheme())) {
+                        MaterialTheme(colorScheme = scheme) {
+                            Surface { Row { AudioGrade.entries.forEach { QualityMark(it) } } }
+                        }
+                    }
+                }
+            }
+        }
+        AudioGrade.entries.forEach { grade ->
+            val marks = compose.onAllNodesWithText(grade.badge)
+            marks.assertCountEquals(2)
+            for (i in 0..1) marks[i].assertIsDisplayed()
+        }
+        capture("quality-marks")
     }
 
     @Test fun sparseAudioPathHidesUnavailableFields() {
@@ -960,13 +1032,15 @@ class ScreenTest {
 
     @Test fun queueParameters() {
         val info = OutputInfo("FLAC · 96 kHz · 2180 kbps",
-            outputDescription(android.media.AudioFormat.ENCODING_PCM_16BIT,48000,2), "蓝牙",96000,96000,48000)
+            outputDescription(android.media.AudioFormat.ENCODING_PCM_16BIT,48000,2), "蓝牙",96000,96000,48000,
+            streamGrade = AudioGrade.HI_RES)
         var clicked = false
         compose.setContent { MaterialTheme(colorScheme = theme) {
             Surface(modifier = Modifier.fillMaxSize(),color = Panel) {
                 Column(Modifier.padding(top = 50.dp)) { QueueOutput(info,"32.50 MB") { clicked = true } }
             }
         } }
+        compose.onNodeWithText("Hi-Res").assertIsDisplayed()
         compose.onNodeWithText("32.50 MB").assertIsDisplayed()
         compose.onNodeWithText("PCM 16 bit · 48 kHz · 立体声").assertIsDisplayed()
         compose.onNodeWithText("蓝牙").assertIsDisplayed()
@@ -1063,7 +1137,7 @@ class ScreenTest {
         sheetBack()
         compose.onNodeWithText("定时停止").assertDoesNotExist()
         compose.onNodeWithContentDescription("更多").assertIsDisplayed()
-        compose.onNodeWithContentDescription("打开播放队列").performClick()
+        compose.onNodeWithContentDescription("展开播放队列和音频详情").performClick()
         compose.onNodeWithText("播放队列 · 40").assertIsDisplayed()
         compose.onNodeWithContentDescription("返回更多").assertDoesNotExist()
     }

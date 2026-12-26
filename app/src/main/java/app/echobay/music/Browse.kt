@@ -526,10 +526,15 @@ private enum class SettingsPage { SERVICES, PREFERENCES }
             phone.inspect(api.raw(song.id))?.let { grade = it.fillFrom(song.signal).grade }
         }
     }
-    grade?.let {
-        Line(it.badge,10,Accent,true,Modifier.padding(end = 6.dp)
-            .border(1.dp,Accent.copy(.4f),RoundedCornerShape(4.dp)).padding(horizontal = 4.dp))
-    }
+    grade?.let { QualityMark(it, Modifier.padding(end = 6.dp)) }
+}
+
+@Composable internal fun QualityMark(grade: AudioGrade, modifier: Modifier = Modifier) {
+    val ink = MaterialTheme.colorScheme.onSurface
+    Text(grade.badge, modifier.background(ink.copy(alpha = .085f), RoundedCornerShape(5.dp))
+        .padding(horizontal = 5.dp, vertical = 1.dp),
+        color = ink.copy(alpha = .74f), fontSize = 11.sp, lineHeight = 14.sp,
+        fontWeight = FontWeight.Medium, letterSpacing = .1.sp, maxLines = 1, softWrap = false)
 }
 
 @Composable fun SongRow(song: Entry, active: Boolean, play: () -> Unit, origin: String? = null, moving: Boolean = false, endInset: Dp = 0.dp, flash: Float = 0f, trailing: @Composable () -> Unit) {

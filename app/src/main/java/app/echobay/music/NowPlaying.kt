@@ -103,7 +103,6 @@ private enum class PlayerPanel(val title: String) {
     val density = LocalDensity.current
     val threshold = with(density) { 64.dp.toPx() }
     val canChooseQuality = model.supportsQuality(song)
-    val output = outputSnapshot(model,song.id)
     LaunchedEffect(song.id,canChooseQuality,active) {
         if (!active) panels.clear()
         if (!canChooseQuality && panels.lastOrNull() == PlayerPanel.QUALITY) up()
@@ -165,7 +164,11 @@ private enum class PlayerPanel(val title: String) {
                 val side = minOf(maxWidth, (maxHeight - lyricHeight - if (compact) 316.dp else 360.dp)
                     .coerceAtLeast(76.dp), 425.dp)
                 val scroll = if (landscape) Modifier.verticalScroll(rememberScrollState()) else Modifier
-                Column(Modifier.fillMaxWidth().then(scroll).height(if (landscape) 580.dp else maxHeight),
+                // Reserve the pull-up target even when large text or a short screen
+                // leaves the other controls in a scrolling viewport.
+                val handleHeight = 48.dp
+                Column(Modifier.fillMaxWidth().padding(bottom = handleHeight).then(scroll)
+                    .height((if (landscape) 580.dp else maxHeight) - handleHeight),
                     horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.SpaceEvenly) {
                     Box(Modifier.fillMaxWidth().height(30.dp).clickable { model.expanded = false }
@@ -211,12 +214,13 @@ private enum class PlayerPanel(val title: String) {
                         Transport(Icons.Rounded.SkipNext, "下一首", 48) { model.skipTrack(true) }
                     }
                     Volume()
-                    PlayerShortcuts(output,{ open(PlayerPanel.PATH) },{ open(PlayerPanel.QUEUE) })
                 }
+                PlayerHandle(Modifier.align(Alignment.BottomCenter).height(handleHeight)) { open(PlayerPanel.QUEUE) }
             }
         }
     }
     if (panels.isNotEmpty() && active) {
+        val output = outputSnapshot(model,song.id)
         val queueState = rememberLazyListState(initialFirstVisibleItemIndex = model.trackIndex.coerceAtLeast(0))
         val moreScroll = rememberScrollState()
         NavigationSheet({ panels.clear() }) { close ->
@@ -302,23 +306,12 @@ private enum class PlayerPanel(val title: String) {
     }
 }
 
-@Composable private fun PlayerShortcuts(output: State<OutputInfo>, path: () -> Unit, queue: () -> Unit) {
-    val info = output.value
-    val label = listOfNotNull(info.streamGrade?.badge,
-        info.streamCodec.takeIf { it.isNotBlank() && info.streamGrade != AudioGrade.ATMOS },rate(info.streamHz))
-        .joinToString(" · ").ifEmpty { "音频详情" }
-    Row(Modifier.fillMaxWidth().height(46.dp),verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.SpaceBetween) {
-        PulseTextButton(path,Modifier.weight(1f,fill = false)) {
-            Icon(Icons.Rounded.GraphicEq,"查看音频路径",Modifier.size(19.dp),tint = White)
-            Spacer(Modifier.width(6.dp))
-            Line(label,13,White.copy(.86f))
-        }
-        PulseTextButton(queue) {
-            Icon(Icons.AutoMirrored.Rounded.QueueMusic,"打开播放队列",Modifier.size(21.dp),tint = White)
-            Spacer(Modifier.width(6.dp))
-            Line("队列",13,White.copy(.86f))
-        }
+@Composable private fun PlayerHandle(modifier: Modifier, open: () -> Unit) {
+    Box(modifier.fillMaxWidth().clip(CircleShape)
+        .clickable(role = Role.Button, onClick = open)
+        .semantics { contentDescription = "展开播放队列和音频详情" },
+        contentAlignment = Alignment.Center) {
+        Icon(Icons.Rounded.KeyboardArrowUp, null, Modifier.size(28.dp), tint = White.copy(.65f))
     }
 }
 
