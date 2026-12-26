@@ -48,6 +48,14 @@ internal fun Player.resumeWindow(): ShelfSnapshot? {
         mode = QueueMode.current(shuffleModeEnabled,repeatMode).name)
 }
 
+// Buffering can last until process death on a weak connection. A pause or
+// subsequent seek while paused must persist even if READY never arrives.
+// Ignore timeline construction so a partial large queue cannot replace its archive.
+internal fun Player.shouldCheckpoint(events: Player.Events): Boolean =
+    playbackState != Player.STATE_BUFFERING || (!playWhenReady &&
+        (events.contains(Player.EVENT_PLAY_WHEN_READY_CHANGED) ||
+            events.contains(Player.EVENT_POSITION_DISCONTINUITY) && !events.contains(Player.EVENT_TIMELINE_CHANGED)))
+
 internal fun Player.transport(action: PlaybackAction): Boolean {
     if (currentMediaItem == null) return action == PlaybackAction.PAUSE
     when (action) {
@@ -126,7 +134,7 @@ internal class PlaybackActions(private val app: TideApp) : Player.Listener {
                 Player.EVENT_REPEAT_MODE_CHANGED,Player.EVENT_SHUFFLE_MODE_ENABLED_CHANGED,
                 Player.EVENT_PLAYBACK_STATE_CHANGED,Player.EVENT_PLAYER_ERROR)) {
             changed()
-            if (player.playbackState != Player.STATE_BUFFERING) checkpoint(player)
+            if (player.shouldCheckpoint(events)) checkpoint(player)
         }
     }
 
