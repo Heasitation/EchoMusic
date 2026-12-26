@@ -103,7 +103,7 @@ tasks.withType(Test).configureEach {
     // Only numeric synthetic index and queue measurements, never general test output.
     onOutput { descriptor, event ->
         def line = event.message.trim()
-        if (line ==~ /(INDEX|QUEUE)_SAMPLE [0-9 ]+/) logger.lifecycle(line)
+        if (line ==~ /(INDEX|QUEUE|RESTORE)_SAMPLE [0-9 ]+/) logger.lifecycle(line)
     }
     systemProperty 'robolectric.dependency.repo.url', 'https://repo.maven.apache.org/maven2'
     ['https.proxyHost', 'https.proxyPort', 'javax.net.ssl.trustStore', 'robolectric.dependency.dir'].each {

@@ -170,8 +170,14 @@ class Emby(account: Account, private val http: OkHttpClient = Network.api,
     fun url(path: String, args: Map<String, String> = emptyMap()): HttpUrl =
         buildUrl(account.endpoint,path,args)
 
+    // Only the immutable account base is reused. Each song still gets a fresh
+    // builder, and API requests to a selected alternate line use its own root.
+    private fun rootUrl(base: String) = (base.trimEnd('/') + "/emby/").toHttpUrlOrNull()!!
+    private val accountRoot by lazy { rootUrl(this.account.base) }
+
     private fun buildUrl(base: String, path: String, args: Map<String,String>): HttpUrl {
-        val builder = (base.trimEnd('/') + "/emby/").toHttpUrlOrNull()!!.newBuilder().addPathSegments(path)
+        val root = if (base == account.base) accountRoot else rootUrl(base)
+        val builder = root.newBuilder().addPathSegments(path)
         args.forEach { (key, value) -> builder.addQueryParameter(key, value) }
         return builder.build()
     }

@@ -27,12 +27,18 @@ internal fun packEntries(items: List<Entry>) = JSONArray().also { rows ->
             .put(JSONArray(s.genres)).put(s.plays).put(s.rating).put(s.signal.pack()).put(s.portalRoutes.packRoutes()))
     }
 }
+// Empty metadata is common in queue snapshots. Share only immutable defaults,
+// never pool server-supplied text, track identifiers or nonempty routes.
+private val emptySignal = TrackSignal()
+
 internal fun unpackEntries(rows: JSONArray) = List(rows.length()) { index ->
     val r = rows.getJSONArray(index)
     Entry(r.getString(0),r.getString(1),r.getString(2),r.getString(3),r.getString(4).ifEmpty { null },
         r.getLong(5),r.getBoolean(6),r.getString(7),r.getString(8),r.getInt(9),r.getString(10),
-        r.getJSONArray(11).let { g -> List(g.length()) { g.getString(it) } },r.getInt(12),r.getDouble(13),
-        TrackSignal.unpack(r.optJSONArray(14)),unpackRoutes(r.optJSONArray(15)))
+        r.getJSONArray(11).let { g -> if (g.length() == 0) emptyList() else List(g.length()) { g.getString(it) } },
+        r.getInt(12),r.getDouble(13),
+        TrackSignal.unpack(r.optJSONArray(14)).let { if (it == emptySignal) emptySignal else it },
+        r.optJSONArray(15)?.takeIf { it.length() > 0 }?.let(::unpackRoutes) ?: emptyList())
 }
 
 class LibraryCache(private val root: File, private val indexes: File = root, private val key: () -> SecretKey) {
