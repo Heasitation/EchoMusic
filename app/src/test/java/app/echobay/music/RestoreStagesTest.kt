@@ -19,6 +19,41 @@ import org.robolectric.annotation.Config
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [35])
 class RestoreStagesTest {
+    @Test fun defaultSharingPreservesNonemptyMetadataAndLegacyRows() {
+        val song = Entry("id","title","artist","album",null,123,false,"FLAC","Audio",1)
+        val rich = song.copy(genres = listOf("Jazz"),signal = TrackSignal("EAC3",rate = 48000,atmos = true),
+            portalRoutes = listOf(PortalRoute("ep_1","线路一"),PortalRoute("ep_2","线路二")))
+        val rows = packEntries(listOf(song,rich,song))
+        rows.getJSONArray(2).apply { remove(15); remove(14) }
+        val decoded = unpackEntries(rows)
+        assertEquals(listOf(song,rich,song),decoded)
+        assertSame(decoded[0].signal,decoded[2].signal)
+        assertSame(decoded[0].genres,decoded[2].genres)
+        assertSame(decoded[0].portalRoutes,decoded[2].portalRoutes)
+    }
+
+    @Test fun reusedRootDoesNotShareSessionsQualityOrLineSelection() {
+        val account = Account("https://fixture.invalid/nested%20path/","demo","u","test","device")
+        val api = Emby(account)
+        val direct = api.stream("12","first",DIRECT_QUALITY)
+        val line = "https://line.invalid/edge"
+        api.applyLines(ServerLines(selected = line,extra = listOf(ServerLine(line,"alternate"))))
+        assertEquals("line.invalid",api.url("Items").host)
+        val auto = api.stream("34","second",AUTO_QUALITY)
+        assertEquals("/nested%20path/emby/Audio/12/stream",direct.encodedPath)
+        assertEquals("true",direct.queryParameter("Static"))
+        assertEquals("first",direct.queryParameter("PlaySessionId"))
+        assertEquals("fixture.invalid",auto.host)
+        assertEquals("/nested%20path/emby/Audio/34/universal",auto.encodedPath)
+        assertNull(auto.queryParameter("Static"))
+        assertEquals("second",auto.queryParameter("PlaySessionId"))
+        api.applyLines(ServerLines())
+        assertEquals("fixture.invalid",api.url("Items").host)
+        val other = Emby(account.copy(base = "https://other.invalid",user = "other"))
+        assertEquals("other",other.stream("12","third",DIRECT_QUALITY).queryParameter("UserId"))
+        assertEquals("other.invalid",other.url("Items").host)
+    }
+
     private val sample = runCatching {
         val bean = Class.forName("java.lang.management.ManagementFactory").getMethod("getThreadMXBean").invoke(null)
         val method = Class.forName("com.sun.management.ThreadMXBean")
