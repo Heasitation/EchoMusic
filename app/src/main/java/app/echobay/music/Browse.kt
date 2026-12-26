@@ -314,7 +314,7 @@ private enum class SettingsPage { SERVICES, PREFERENCES }
                         Icon(Icons.Rounded.ChevronRight, "全部专辑", tint = Soft)
                     }
                     LazyRow(contentPadding = PaddingValues(horizontal = 20.dp), horizontalArrangement = Arrangement.spacedBy(14.dp)) {
-                        items(page.albums) { album -> Tile(album, Modifier.width(152.dp), false) { open(Kind.ALBUM, album) } }
+                        items(page.albums,key = { it.id },contentType = { "album" }) { album -> Tile(album, Modifier.width(152.dp), false) { open(Kind.ALBUM, album) } }
                     }
                     Spacer(Modifier.height(14.dp))
                 }
@@ -351,7 +351,7 @@ private enum class SettingsPage { SERVICES, PREFERENCES }
             }
             val ranges = if (rail) groups else listOf(Section("",0,rows.size,0))
             for (group in ranges) {
-                if (rail) item("letter-" + group.letter) {
+                if (rail) item("letter-" + group.letter,contentType = "letter") {
                     Row(Modifier.fillMaxWidth().padding(start = 20.dp, end = 13.dp + itemInset, top = 9.dp, bottom = 4.dp),
                         verticalAlignment = Alignment.CenterVertically) {
                         Line(group.letter,18,Accent,true)
@@ -360,7 +360,10 @@ private enum class SettingsPage { SERVICES, PREFERENCES }
                     }
                 }
                 if (grid) {
-                    items((group.count + 1) / 2) { row ->
+                    // Rows are re-paired when indexing adds section headers. Don't
+                    // pin the first preview card halfway down the sorted grid.
+                    items((group.count + 1) / 2,key = { "grid-" + group.letter + "-" + rows[group.start + 2*it].id },
+                        contentType = { "grid" }) { row ->
                         Row(Modifier.fillMaxWidth().padding(end = itemInset).padding(horizontal = 20.dp, vertical = 10.dp),
                             horizontalArrangement = Arrangement.spacedBy(16.dp)) {
                             repeat(2) { col ->
@@ -389,7 +392,12 @@ private enum class SettingsPage { SERVICES, PREFERENCES }
                             }
                         }
                     }
-                } else items(group.count) { n ->
+                } else items(group.count,key = {
+                    val position = group.start + it
+                    // Emby playlists may contain the same track multiple times.
+                    if (query.kind == Kind.PLAYLIST) "playlist-$position-${rows[position].id}"
+                    else "track-" + rows[position].id
+                },contentType = { "track" }) { n ->
                     val index = group.start + n
                     val song = rows[index]
                     val versions = page.variants[song.id]

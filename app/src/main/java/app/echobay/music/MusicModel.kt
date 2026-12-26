@@ -435,6 +435,7 @@ class MusicModel(application: Application) : AndroidViewModel(application), Play
     private var timer: Job? = null
     private var previousRetry = ""
     private var queueBuild: Job? = null
+    private var searchPlay: Job? = null
     internal val libraryChanges = mutableMapOf<String,Int>()
     internal var libraryVersion = 0
         private set
@@ -719,7 +720,39 @@ class MusicModel(application: Application) : AndroidViewModel(application), Play
         if (server.origin(song.id).local != null) revision++
     }
 
+    internal fun playSearch(songs: List<Entry>, row: Entry, choice: Entry, shuffle: Boolean) {
+        val active = api ?: return
+        searchPlay?.cancel()
+        searchPlay = viewModelScope.launch {
+            val (index,mixed) = withContext(Dispatchers.Default) {
+                val i = songs.indexOfFirst { it.id == row.id }
+                i to songs.indices.any { n ->
+                    val tag = (if (i == n) choice else songs[n]).id.substringBefore(':')
+                    if (active.sources.isEmpty()) tag != active.tag else tag !in active.routes
+                }
+            }
+            if (index < 0 || active !== api) return@launch
+            if (mixed) {
+                selectMode(SourceMode.ALL)
+                if (api?.sources.isNullOrEmpty()) return@launch
+                toast("已切换到聚合播放")
+            }
+            val server = api ?: return@launch
+            val resolved = withContext(Dispatchers.Default) {
+                songs.mapIndexed { n, entry ->
+                    ensureActive()
+                    server.forPlayback(if (n == index) choice else entry) ?: return@withContext null
+                }
+            } ?: return@launch
+            if (server !== api) return@launch
+            searchPlay = null
+            play(resolved,index,shuffle)
+            expanded = true
+        }
+    }
+
     fun play(items: List<Entry>, index: Int, shuffle: Boolean = false) {
+        searchPlay?.cancel()
         val server = api ?: return
         val p = player ?: run { attach(); toast("正在连接播放器，请稍后点播"); return }
         if (index !in items.indices || items[index].type != "Audio") return
@@ -908,7 +941,7 @@ class MusicModel(application: Application) : AndroidViewModel(application), Play
 @Stable
 class Collection(val query: Query) {
     var locateRequest by mutableIntStateOf(0)
-    var items by mutableStateOf<List<Entry>>(emptyList())
+    var items by mutableStateOf<List<Entry>>(emptyList(),referentialEqualityPolicy())
     var variants by mutableStateOf<Map<String,List<Entry>>>(emptyMap())
         private set
     var albums by mutableStateOf<List<Entry>>(emptyList())
@@ -1004,6 +1037,14 @@ class Collection(val query: Query) {
         scanSources = api.leaves.associate { it.tag to ScanSource() }
         val collected = ArrayList<Entry>()
         try {
+            if (items.isEmpty() && !hydrated && !manual) {
+                val preview = model.library.read(api.libraryCacheKey,query)
+                if (serial != request || api !== model.api) throw CancellationException()
+                if (preview != null) {
+                    items = preview.items
+                    total = preview.total
+                }
+            }
             includeViews = includeViews || manual
             var published = 0
             api.scanLibrary(includeViews,model.library,refresh,restart,model.getApplication<TideApp>()::awaitPlaybackHeadroom).collect { batch ->
@@ -1027,7 +1068,9 @@ class Collection(val query: Query) {
                 // Expose useful batches immediately without re-sorting the entire library per request.
                 if (!hasFullIndex && collected.size > items.size &&
                     (published == 0 || collected.size - published >= 800)) {
-                    items = collected.toList()
+                    val snapshot = withContext(Dispatchers.Default) { collected.toList() }
+                    if (serial != request || api !== model.api) throw CancellationException()
+                    items = snapshot
                     letters = null
                     variants = emptyMap()
                     published = collected.size

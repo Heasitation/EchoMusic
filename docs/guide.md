@@ -12,6 +12,29 @@
 - 扫描期间曲库排序或内容有较大变化时，打开扫描详情，点「从头扫描所有来源」。服务端没有提供一致的快照时，分页边界校验无法发现所有变更。
 - D04 表示服务端分页重复，D05 表示服务端在报告的总条数之前已返回空页。先重试或切换线路，再对照各来源的扫描详情。
 
+### 大曲库与队列恢复
+
+- 打开「全部歌曲」时有近期缓存就先显示最多 50 首，完整索引读取后再更新。扫描进度和曲库内容独立保存。播放网络歌曲需要缓冲时，延后下一批远程扫描和列表缩略图请求。
+- 一次点播 500 首及以上时，先把所选位置附近的 32 首交给播放器，再在后台补齐前后的歌曲。补齐期间，队列只显示已加入播放器的曲目。刷新或筛选曲库不会改写已在播放的顺序。
+- 队列变更后分块加密保存。使用系统快捷操作恢复播放时，按当前账号重建播放地址，恢复歌曲列表、当前位置、进度和播放模式。随机模式会重新生成后续顺序。最近的播放记录保留 7 天，完整队列未保存成功或校验失败时，尝试恢复附近最多 50 首。
+
+### 性能复测
+
+运行 `./gradlew :app:testDebugUnitTest --tests '*LargeLibraryTest' --tests '*ScreenTest.largeLibraryFirstLayoutAndRefreshKeepQueueSnapshot'`，查看测试报告中的 `LIB20K`。数据集包含 2 万条合成曲目，单来源，无封面。下表为云端 Robolectric 单次对照，基线使用 9927212。测试环境的预热和垃圾回收会影响结果。
+
+| 测量项 | 基线 | 调整后 |
+| --- | ---: | ---: |
+| 首次提交给播放器前构建播放项 | 全部约 2,309 ms | 首批 32 首约 97 ms |
+| 提交后构建剩余项 | 无 | 约 3,596 ms |
+| 从时间轴解析界面数据 | 全部约 901 ms | 首屏 20 行约 15 ms |
+| 单来源搜索结果整理 | 约 2,445 ms | 约 762 ms |
+| 按首字母排序 | 约 3,197 ms | 约 2,785 ms |
+| 每 5 ms 采样的 JVM 已用堆峰值 | 276 MiB | 184 MiB |
+
+本次缩短了交给播放器之前的等待，完整队列构建总耗时增加。以上计时不含网络、Media3 实际入队或出声。另一次随全套测试运行时，50 行预览的 Compose 测试耗时约 144 ms，换成完整列表约 27 ms，JVM 堆峰值达到 315 MiB。堆采样包含测试进程的其他对象，无法据此推算手机内存降幅。三星设备的首帧、滑动帧耗时、实际起播及峰值内存需要另测。
+
+实现参考 [Android Compose 性能建议](https://developer.android.com/develop/ui/compose/performance/bestpractices)、[Paging 概览](https://developer.android.com/topic/libraries/architecture/paging/v3-overview)、[Now in Android 的列表](https://github.com/android/nowinandroid/blob/main/core/ui/src/main/kotlin/com/google/samples/apps/nowinandroid/core/ui/NewsFeed.kt) 和 [Macrobenchmark 指标](https://developer.android.com/topic/performance/benchmarking/macrobenchmark-metrics)。保留现有分来源分页和断点索引。
+
 ## 音源规格与全景声
 
 曲目列表显示原音轨的规格。手机文件在列表停稳后按需读取，Emby 使用服务端返回的音轨信息。点播放页下方的音频参数可查看当前播放输入和输出。转码时两处可能不同。

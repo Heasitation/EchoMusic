@@ -30,6 +30,12 @@ private suspend fun searchRows(source: Emby, term: String): List<Entry> {
 }
 
 internal fun searchIndex(songs: List<Entry>, localTag: String?, alphabetic: Boolean = false): Pair<LetterIndex,Map<String,List<Entry>>> {
+    if (songs.isEmpty()) return LetterIndex(emptyList(),emptyList()) to emptyMap()
+    val tag = songs.first().id.substringBefore(':')
+    if (songs.all { it.id.substringBefore(':') == tag }) {
+        val unique = songs.distinctBy { it.id }
+        return letterIndex(unique,false) to emptyMap()
+    }
     val grouped = recordings(songs)
     val versions = mutableMapOf<String,List<Entry>>()
     val preferred = grouped.songs.map { row ->
@@ -154,19 +160,8 @@ private class SearchView {
         var selected by remember { mutableStateOf<Entry?>(null) }
         var choosing by remember { mutableStateOf<Entry?>(null) }
         fun play(row: Entry, choice: Entry = row, shuffle: Boolean = false) {
-            val i = songs.indexOfFirst { it.id == row.id }
-            if (i < 0) return
             focus.clearFocus()
-            val queue = songs.toMutableList().apply { set(i,choice) }
-            if (queue.any { active.forPlayback(it) == null }) {
-                model.selectMode(SourceMode.ALL)
-                if (model.api?.sources.isNullOrEmpty()) return
-                model.toast("已切换到聚合播放")
-            }
-            val server = model.api ?: return
-            val resolved = queue.map { server.forPlayback(it) ?: return }
-            model.play(resolved,i,shuffle)
-            model.expanded = true
+            model.playSearch(songs,row,choice,shuffle)
         }
         if (loading) LinearProgressIndicator(Modifier.fillMaxWidth().height(2.dp),color = Accent)
         if (failed.isNotEmpty()) PulseTextButton({
@@ -194,7 +189,7 @@ private class SearchView {
                         Line(if (group.letter == "本") "手机本地 · ${group.count} 首" else group.letter,
                             16,Accent,true,Modifier.padding(start = 20.dp,top = 8.dp,bottom = 4.dp))
                     }
-                    items(group.count,key = { songs[group.start + it].id }) { offset ->
+                    items(group.count,key = { "track-" + songs[group.start + it].id },contentType = { "track" }) { offset ->
                         val song = songs[group.start + offset]
                         val src = sources.first { it.tag == song.id.substringBefore(':') }
                         val options = variants[song.id]

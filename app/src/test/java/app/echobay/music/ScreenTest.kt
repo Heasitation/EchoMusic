@@ -432,7 +432,13 @@ class ScreenTest {
                 model.page(Query(Kind.FAVORITES)).scroll.requestScrollToItem(0)
             }
             compose.onNodeWithText("收藏歌单").performClick()
+            val saved = model.page(Query(Kind.SAVED_PLAYLISTS))
+            compose.waitUntil(10000) {
+                Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
+                saved.letters != null && !saved.busy
+            }
             settle()
+            Assert.assertEquals(0,saved.scroll.firstVisibleItemIndex)
             compose.onAllNodesWithContentDescription("取消收藏歌单").onFirst().assertIsDisplayed()
         } finally { server.shutdown() }
     }
@@ -707,6 +713,28 @@ class ScreenTest {
             scan()
             Assert.assertNull(page.error)
         }
+    }
+
+    @Test fun largeLibraryFirstLayoutAndRefreshKeepQueueSnapshot() {
+        val seed = Entry("0","Song 0","artist","album",null,180000,false,"FLAC","Audio",1)
+        val all = List(20_000) { seed.copy(id = "$it",title = "Song $it") }
+        val view = androidx.compose.runtime.mutableStateOf(all.take(50))
+        model.queue = all
+        model.trackIndex = 15783
+        val start = System.nanoTime()
+        compose.setContent { MaterialTheme(colorScheme = theme) {
+            IndexedSongList(view.value,null,null) { song -> SongRow(song,false,{}) {} }
+        } }
+        compose.onNodeWithText("Song 0").assertIsDisplayed()
+        println("LIB20K composePreview us=${(System.nanoTime()-start)/1000}")
+        val refresh = System.nanoTime()
+        compose.runOnIdle { view.value = all }
+        compose.onNodeWithText("Song 0").assertIsDisplayed()
+        println("LIB20K composeFull us=${(System.nanoTime()-refresh)/1000}")
+        compose.runOnIdle { view.value = all.filter { it.id.toInt() % 2 == 1 } }
+        compose.onNodeWithText("Song 1").assertIsDisplayed()
+        Assert.assertEquals("15783",model.queue[model.trackIndex].id)
+        Assert.assertEquals(20000,model.queue.size)
     }
 
     @Test fun dragToFInFullLibrary() {
