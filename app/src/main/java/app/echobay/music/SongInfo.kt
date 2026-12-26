@@ -91,7 +91,7 @@ class SongInfo(val item: JSONObject = JSONObject(), val artist: JSONObject? = nu
         }
     }
     val label = if (known == "未知") fetched ?: known else known
-    Line("文件大小　$label",14,Soft,modifier = Modifier.padding(horizontal = 24.dp,vertical = 4.dp))
+    if (label != "未知") Line("文件大小　$label",14,Soft,modifier = Modifier.padding(horizontal = 24.dp,vertical = 4.dp))
 }
 
 @Composable fun SongDetails(model: MusicModel, song: Entry) {
@@ -109,7 +109,7 @@ class SongInfo(val item: JSONObject = JSONObject(), val artist: JSONObject? = nu
         model.api?.takeIf { it.sources.isNotEmpty() }?.let {
             Line("来源　" + it.label(song.id), 14, Accent)
         }
-        info.rows(song, lyrics).forEach { (label,value) ->
+        info.rows(song, lyrics).filterNot { it.key == "文件大小" && it.value == "未知" }.forEach { (label,value) ->
             Row(Modifier.fillMaxWidth()) {
                 Line(label, 14, Soft, modifier = Modifier.width(86.dp))
                 Text(value, color = White, fontSize = 15.sp)

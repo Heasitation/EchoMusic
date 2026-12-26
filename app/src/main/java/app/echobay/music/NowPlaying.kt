@@ -69,9 +69,9 @@ import kotlin.math.*
                 }
             }
         }
-        Glyph(Icons.Rounded.FastRewind,"上一首",size = 27) { model.skipTrack(false) }
+        Glyph(Icons.Rounded.SkipPrevious,"上一首",size = 27) { model.skipTrack(false) }
         PlayToggle(model.playing,true,model::toggle)
-        Glyph(Icons.Rounded.FastForward,"下一首",size = 27) { model.skipTrack(true) }
+        Glyph(Icons.Rounded.SkipNext,"下一首",size = 27) { model.skipTrack(true) }
     }
 }
 
@@ -103,6 +103,7 @@ private enum class PlayerPanel(val title: String) {
     val density = LocalDensity.current
     val threshold = with(density) { 64.dp.toPx() }
     val canChooseQuality = model.supportsQuality(song)
+    val output = outputSnapshot(model,song.id)
     LaunchedEffect(song.id,canChooseQuality,active) {
         if (!active) panels.clear()
         if (!canChooseQuality && panels.lastOrNull() == PlayerPanel.QUALITY) up()
@@ -139,7 +140,6 @@ private enum class PlayerPanel(val title: String) {
             clip = offset > 0f
             shape = if (clip) RoundedCornerShape(topStart = radius,topEnd = radius) else RectangleShape
         }.background(CanvasColor)
-        .semantics { if (!words) customActions = listOf(CustomAccessibilityAction("打开播放队列") { open(PlayerPanel.QUEUE); true }) }
         .pointerInput(words,active,panels.isEmpty()) {
             if (words || !active || panels.isNotEmpty()) return@pointerInput
             detectVerticalDragGestures(onDragCancel = { drag = 0f },
@@ -162,7 +162,7 @@ private enum class PlayerPanel(val title: String) {
                 val compact = maxHeight < 690.dp
                 val landscape = maxHeight < 460.dp
                 val lyricHeight = if (compact) 120.dp else 146.dp
-                val side = minOf(maxWidth, (maxHeight - lyricHeight - if (compact) 294.dp else 338.dp)
+                val side = minOf(maxWidth, (maxHeight - lyricHeight - if (compact) 316.dp else 360.dp)
                     .coerceAtLeast(76.dp), 425.dp)
                 val scroll = if (landscape) Modifier.verticalScroll(rememberScrollState()) else Modifier
                 Column(Modifier.fillMaxWidth().then(scroll).height(if (landscape) 580.dp else maxHeight),
@@ -189,9 +189,9 @@ private enum class PlayerPanel(val title: String) {
                             }
                         }
                         val liked = model.favorite(song)
-                        Glyph(if (liked) Icons.Rounded.Star else Icons.Rounded.StarOutline,
+                        Glyph(if (liked) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder,
                             if (liked) "取消收藏" else "收藏", if (liked) Accent else White, 28) { model.toggleFavorite(song) }
-                        PulseIconButton({ open(PlayerPanel.MORE) }, Modifier.size(40.dp)) {
+                        PulseIconButton({ open(PlayerPanel.MORE) }, Modifier.size(48.dp)) {
                             Icon(Icons.Rounded.MoreHoriz, "更多", Modifier.size(29.dp).glass(base = White.copy(.11f))
                                 .padding(4.dp), tint = White)
                         }
@@ -205,13 +205,12 @@ private enum class PlayerPanel(val title: String) {
                     Progress(model, song)
                     Row(Modifier.fillMaxWidth(.90f).height(if (compact) 62.dp else 84.dp),
                         horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                        Transport(Icons.Rounded.FastRewind, "上一首", 48) { model.skipTrack(false) }
+                        Transport(Icons.Rounded.SkipPrevious, "上一首", 48) { model.skipTrack(false) }
                         PlayToggle(model.playing,false,model::toggle)
-                        Transport(Icons.Rounded.FastForward, "下一首", 48) { model.skipTrack(true) }
+                        Transport(Icons.Rounded.SkipNext, "下一首", 48) { model.skipTrack(true) }
                     }
                     Volume()
-                    Icon(Icons.Rounded.KeyboardArrowUp, null, Modifier.size(22.dp), tint = White.copy(.5f))
-                    Spacer(Modifier.height(2.dp))
+                    PlayerShortcuts(output,{ open(PlayerPanel.PATH) },{ open(PlayerPanel.QUEUE) })
                 }
             }
         }
@@ -234,11 +233,12 @@ private enum class PlayerPanel(val title: String) {
                     }
                     when (page) {
                         PlayerPanel.LISTS -> ListPages(model,remember { listOf(song) },close,up = back)
-                        PlayerPanel.QUEUE -> Queue(model,queueState,canChooseQuality,if (path.size > 1) back else null,{ open(PlayerPanel.PATH) }) { open(PlayerPanel.QUALITY) }
+                        PlayerPanel.QUEUE -> Queue(model,queueState,output,canChooseQuality,if (path.size > 1) back else null,{ open(PlayerPanel.PATH) }) { open(PlayerPanel.QUALITY) }
                         PlayerPanel.PATH -> {
-                            val info = outputSnapshot(model)
+                            val info = output.value
                             val source = model.infoFor(song)
-                            AudioPath(info,source.rows(song,null)["原曲音频"],source.sizeLabel(song)) { back() }
+                            val parent = if (path.size > 1) "返回播放队列" else "返回播放页"
+                            AudioPath(info,source.original(song),source.sizeLabel(song),parent,back)
                         }
                         PlayerPanel.DETAILS -> SongDetails(model, song)
                         PlayerPanel.ROUTES -> Column(Modifier.verticalScroll(rememberScrollState())) {
@@ -297,6 +297,25 @@ private enum class PlayerPanel(val title: String) {
                     }
                 }
             }
+        }
+    }
+}
+
+@Composable private fun PlayerShortcuts(output: State<OutputInfo>, path: () -> Unit, queue: () -> Unit) {
+    val info = output.value
+    val label = listOfNotNull(info.streamCodec.takeIf { it.isNotBlank() },rate(info.streamHz))
+        .joinToString(" · ").ifEmpty { "音频详情" }
+    Row(Modifier.fillMaxWidth().height(46.dp),verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween) {
+        PulseTextButton(path,Modifier.weight(1f,fill = false)) {
+            Icon(Icons.Rounded.GraphicEq,"查看音频路径",Modifier.size(19.dp),tint = White)
+            Spacer(Modifier.width(6.dp))
+            Line(label,13,White.copy(.86f))
+        }
+        PulseTextButton(queue) {
+            Icon(Icons.AutoMirrored.Rounded.QueueMusic,"打开播放队列",Modifier.size(21.dp),tint = White)
+            Spacer(Modifier.width(6.dp))
+            Line("队列",13,White.copy(.86f))
         }
     }
 }
@@ -375,16 +394,25 @@ private fun Player?.readTimeline(song: Entry): Timeline {
     val context = LocalContext.current
     val audio = remember { context.getSystemService(Context.AUDIO_SERVICE) as AudioManager }
     val stream = AudioManager.STREAM_MUSIC
+    if (audio.isVolumeFixed) return
     val max = audio.getStreamMaxVolume(stream).coerceAtLeast(1)
     var level by remember { mutableFloatStateOf(audio.getStreamVolume(stream).toFloat() / max) }
     LaunchedEffect(Unit) {
         while (true) { delay(500); level = audio.getStreamVolume(stream).toFloat() / max }
     }
-    val change: (Float) -> Unit = { level = it; audio.setStreamVolume(stream, (it * max).roundToInt(), 0) }
+    val change: (Float) -> Unit = {
+        val next = (it * max).roundToInt().coerceIn(audio.getStreamMinVolume(stream),max)
+        if (next != audio.getStreamVolume(stream)) audio.setStreamVolume(stream,next,0)
+        level = audio.getStreamVolume(stream).toFloat() / max
+    }
     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-        Icon(Icons.AutoMirrored.Rounded.VolumeMute, null, Modifier.size(21.dp), tint = White.copy(.75f))
-        Track("媒体音量", level, Modifier.weight(1f).padding(horizontal = 10.dp), change, change)
-        Icon(Icons.AutoMirrored.Rounded.VolumeUp, null, Modifier.size(21.dp), tint = White.copy(.75f))
+        PulseIconButton({ change((audio.getStreamVolume(stream)-1f)/max) },Modifier.size(42.dp)) {
+            Icon(Icons.AutoMirrored.Rounded.VolumeDown,"降低音量",Modifier.size(22.dp),tint = White.copy(.78f))
+        }
+        Track("媒体音量",level,Modifier.weight(1f),change,change)
+        PulseIconButton({ change((audio.getStreamVolume(stream)+1f)/max) },Modifier.size(42.dp)) {
+            Icon(Icons.AutoMirrored.Rounded.VolumeUp,"提高音量",Modifier.size(22.dp),tint = White.copy(.78f))
+        }
     }
 }
 
@@ -426,26 +454,6 @@ private fun DrawScope.drawTrack(h: Float, played: Float, buffered: Float, held: 
     }
 }
 
-@Composable internal fun QueueOutput(info: OutputInfo, sizeLabel: String = "未知", quality: () -> Unit) {
-    Column(Modifier.fillMaxWidth().padding(horizontal = 18.dp, vertical = 6.dp)
-        .glass(RoundedCornerShape(18.dp), White.copy(.045f), .09f)
-        .clickable(onClickLabel = "查看音频路径", onClick = quality)
-        .padding(horizontal = 15.dp, vertical = 11.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Icon(Icons.Rounded.GraphicEq, null, Modifier.size(18.dp), tint = Accent)
-            Line("输出参数", 14, bold = true, modifier = Modifier.weight(1f).padding(start = 6.dp))
-            if (info.device.isNotEmpty()) Line(info.device, 13, Accent)
-            Icon(Icons.Rounded.ChevronRight,null,Modifier.size(18.dp),tint = Soft)
-        }
-        if (info.engine.isNotBlank()) Line("引擎　　" + info.engine,13,White)
-        Line("原文件大小　$sizeLabel",13,Soft)
-        if (info.stream.isNotBlank()) Text("音频流　" + info.stream, fontSize = 13.sp, color = Soft)
-        if (info.output.isNotBlank()) Text("输出　　" + info.output, fontSize = 13.sp, color = White)
-        else Line("等待音频输出", 13, Soft)
-        Line("重采样　" + info.conversion,13,Accent)
-    }
-}
-
 // Once a drag starts partway down the queue, even an overshooting fling belongs
 // to the list. A new downward drag at the top can dismiss the sheet normally.
 private class QueueGesture : NestedScrollConnection {
@@ -456,7 +464,7 @@ private class QueueGesture : NestedScrollConnection {
         if (startedInside && available.y > 0f) Velocity(0f, available.y) else Velocity.Zero
 }
 
-@Composable private fun Queue(model: MusicModel, list: LazyListState, canChooseQuality: Boolean,
+@Composable private fun Queue(model: MusicModel, list: LazyListState, output: State<OutputInfo>, canChooseQuality: Boolean,
                               back: (() -> Unit)?, path: () -> Unit, quality: () -> Unit) {
     val gesture = remember(list) { QueueGesture() }
     val scope = rememberCoroutineScope()
@@ -468,7 +476,7 @@ private class QueueGesture : NestedScrollConnection {
             if (model.trackIndex in model.queue.indices) Glyph(Icons.Rounded.MyLocation,"定位当前歌曲",Accent,21) {
                 scope.launch { list.animateScrollToItem(model.trackIndex) }
             }
-            if (canChooseQuality) Glyph(Icons.Rounded.GraphicEq, "播放音质", White) { quality() }
+            if (canChooseQuality) Glyph(Icons.Rounded.Tune, "播放音质", White) { quality() }
         }
         val active = QueueMode.current(model.shuffled, model.repeat)
         Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 5.dp)
@@ -493,8 +501,12 @@ private class QueueGesture : NestedScrollConnection {
         }
         BoxWithConstraints(Modifier.weight(1f).fillMaxWidth()) {
             Column(Modifier.fillMaxSize()) {
-                if (this@BoxWithConstraints.maxHeight > 290.dp) QueueOutput(outputSnapshot(model),
-                    model.current?.let { model.infoFor(it).sizeLabel(it) } ?: "未知",path)
+                if (this@BoxWithConstraints.maxHeight > 290.dp) {
+                    val song = model.current
+                    val source = song?.let { model.infoFor(it) }
+                    QueueOutput(output.value,if (song != null) source?.sizeLabel(song).orEmpty() else "",
+                        song?.let { source?.original(it) },path)
+                }
                 else SheetAction("输出参数", Icons.Rounded.GraphicEq, path)
                 LazyColumn(Modifier.fillMaxWidth().weight(1f).nestedScroll(gesture)
                     .pointerInput(list) {
@@ -518,7 +530,9 @@ private class QueueGesture : NestedScrollConnection {
                             }
                             if (index != model.trackIndex) Glyph(Icons.Rounded.RemoveCircleOutline, "移出队列", Soft, 20) {
                                 model.player?.removeMediaItem(index)
-                            } else Spacer(Modifier.width(48.dp))
+                            } else if (song.duration > 0) {
+                                Line(durationString(song.duration),12,Soft,modifier = Modifier.padding(horizontal = 10.dp))
+                            }
                         }
                     }
                 }
@@ -527,53 +541,14 @@ private class QueueGesture : NestedScrollConnection {
     }
 }
 
-@Composable private fun outputSnapshot(model: MusicModel): OutputInfo {
+@Composable private fun outputSnapshot(model: MusicModel, id: String): State<OutputInfo> {
     val monitor = (LocalContext.current.applicationContext as TideApp).output
-    val info by produceState(monitor.snapshot(), model.current?.id, model.quality) {
-        while (true) {
-            value = monitor.snapshot()
-            delay(800)
-        }
-    }
-    return info
-}
-
-@Composable internal fun AudioPath(info: OutputInfo, original: String?, sizeLabel: String = "未知", back: () -> Unit) {
-    Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal = 18.dp),
-        verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Glyph(Icons.AutoMirrored.Rounded.KeyboardArrowLeft,"返回播放队列",Accent) { back() }
-            Line("音频路径",22,bold = true,modifier = Modifier.weight(1f))
-            Line(info.device,13,Accent)
-        }
-        val steps = listOf(
-            Triple("音频输入",info.stream.ifBlank { "等待音频流" },
-                listOfNotNull("原文件大小　$sizeLabel",original?.let { "原曲　$it" },if (info.bitrate.isBlank()) "流比特率未提供" else null)),
-            Triple("解码",info.decoded.ifBlank { "格式未提供" },listOf(info.decoder)),
-            Triple("Android 输出",info.output.ifBlank { "等待音频输出" },
-                listOfNotNull(info.engine.takeIf { it.isNotBlank() }?.let { "生效引擎　$it" },
-                    info.fallback.takeIf { it.isNotBlank() }?.let { "已回退　$it" },
-                    info.profileName.takeIf { it.isNotBlank() }?.let { "输出配置　$it · ${info.levelDb} dB" },
-                    "重采样　" + info.conversion,
-                    info.pcmBitrate.takeIf { it.isNotBlank() }?.let { "PCM 数据率　$it" },
-                    info.buffer.takeIf { it.isNotBlank() }?.let { "缓冲区　$it" },
-                    info.underruns?.let { "缓冲欠载　$it 次" })),
-            Triple("输出设备",info.product.ifBlank { info.device.ifBlank { "等待设备连接" } },emptyList())
-        )
-        steps.forEachIndexed { i,(title,value,notes) ->
-            Row(Modifier.fillMaxWidth().glass(Round,if (i == 2) Accent.copy(.11f) else White.copy(.025f))
-                .padding(14.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                Box(Modifier.size(28.dp).background(Accent.copy(.16f),CircleShape),contentAlignment = Alignment.Center) {
-                    Line("0${i+1}",12,Accent,true)
-                }
-                Column(Modifier.weight(1f),verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    Line(title,13,Accent,true)
-                    Text(value,color = White,fontSize = 15.sp,lineHeight = 20.sp)
-                    for (note in notes) if (note.isNotBlank()) Text(note,color = Soft,fontSize = 12.sp,lineHeight = 17.sp)
-                }
+    return key(id,model.trackIndex,model.quality,model.api) {
+        produceState(remember { monitor.snapshot(id) }) {
+            while (true) {
+                delay(800)
+                value = monitor.snapshot(id)
             }
         }
-        Text("重采样仅比较收到的音频流、解码和输出引擎的采样率。后续系统混音、蓝牙编码及硬件转换无法确认。",
-            color = Soft,fontSize = 12.sp,lineHeight = 18.sp,modifier = Modifier.padding(horizontal = 5.dp))
     }
 }

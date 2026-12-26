@@ -22,7 +22,7 @@ internal data class OutputInfo(
     val pcmBitrate: String = "", val buffer: String = "", val product: String = "",
     val engine: String = "", val fallback: String = "",
     val profileName: String = "", val levelDb: Int = 0, val underruns: Int? = null,
-    val streamBytes: Long = 0L
+    val streamBytes: Long = 0L, val streamCodec: String = ""
 ) {
     val conversion: String get() {
         if (streamHz <= 0 || outputHz <= 0) return "待检测"
@@ -155,7 +155,7 @@ internal class AudioOutput {
         val input = OutputInfo(stream = complete.description,streamHz = complete.hz,
             decoder = decoder,decodedHz = pcm?.sampleRate ?: 0,
             decoded = pcm?.let { outputDescription(it.pcmEncoding,it.sampleRate,it.channelCount) }.orEmpty(),
-            bitrate = complete.bitrate,streamBytes = bytes)
+            bitrate = complete.bitrate,streamBytes = bytes,streamCodec = codecName(format.sampleMimeType).orEmpty())
         val native = status?.usingNative == true
         val track = observed.get()?.takeIf { !native && it.state == AudioTrack.STATE_INITIALIZED }
         if (!native && track == null) return input

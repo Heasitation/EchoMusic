@@ -129,6 +129,14 @@ class ScreenTest {
         compose.onNodeWithText("定时停止").assertDoesNotExist()
         settle()
         capture("player")
+        compose.onNodeWithContentDescription("降低音量").performClick()
+        Assert.assertEquals(6,audio.getStreamVolume(AudioManager.STREAM_MUSIC))
+        compose.onNodeWithContentDescription("提高音量").performClick()
+        Assert.assertEquals(7,audio.getStreamVolume(AudioManager.STREAM_MUSIC))
+        compose.onNodeWithContentDescription("查看音频路径").performClick()
+        compose.onNodeWithText("音频路径").assertIsDisplayed()
+        compose.onNodeWithContentDescription("返回播放页").performClick()
+        settle()
         compose.onRoot().performTouchInput { swipeUp() }
         compose.onNodeWithText("播放队列 · 1").assertIsDisplayed()
         val player = compose.runOnIdle {
@@ -795,6 +803,18 @@ class ScreenTest {
         capture("preferences")
     }
 
+    @Test fun sparseAudioPathHidesUnavailableFields() {
+        compose.setContent { MaterialTheme(colorScheme = theme) {
+            Surface(Modifier.fillMaxSize(),color = Panel) {
+                AudioPath(OutputInfo(stream = "AAC · 48 kHz",streamHz = 48000),null) {}
+            }
+        } }
+        compose.onNodeWithText("AAC · 48 kHz").assertIsDisplayed()
+        for (hidden in listOf("未知","等待音频输出","待检测","重采样","输出引擎","PCM 数据率","文件大小","原文件","解码器")) {
+            compose.onNodeWithText(hidden,substring = true).assertDoesNotExist()
+        }
+    }
+
     @Test fun queueParameters() {
         val info = OutputInfo("FLAC · 96 kHz · 2180 kbps",
             outputDescription(android.media.AudioFormat.ENCODING_PCM_16BIT,48000,2), "蓝牙",96000,96000,48000)
@@ -804,10 +824,10 @@ class ScreenTest {
                 Column(Modifier.padding(top = 50.dp)) { QueueOutput(info,"32.50 MB") { clicked = true } }
             }
         } }
-        compose.onNodeWithText("原文件大小　32.50 MB").assertIsDisplayed()
-        compose.onNodeWithText("输出　　PCM 16 bit · 48 kHz · 立体声").assertIsDisplayed()
+        compose.onNodeWithText("32.50 MB").assertIsDisplayed()
+        compose.onNodeWithText("PCM 16 bit · 48 kHz · 立体声").assertIsDisplayed()
         compose.onNodeWithText("蓝牙").assertIsDisplayed()
-        compose.onNodeWithText("重采样　有 · 96 kHz → 48 kHz").assertIsDisplayed()
+        compose.onNodeWithText("重采样  96 kHz → 48 kHz").assertIsDisplayed()
         compose.onNodeWithText("输出参数").performClick()
         Assert.assertTrue(clicked)
         capture("outputs")
@@ -900,6 +920,9 @@ class ScreenTest {
         sheetBack()
         compose.onNodeWithText("定时停止").assertDoesNotExist()
         compose.onNodeWithContentDescription("更多").assertIsDisplayed()
+        compose.onNodeWithContentDescription("打开播放队列").performClick()
+        compose.onNodeWithText("播放队列 · 40").assertIsDisplayed()
+        compose.onNodeWithContentDescription("返回更多").assertDoesNotExist()
     }
 
     @Test fun localTrackHidesRemoteQualityAcrossSheets() {
@@ -1212,12 +1235,16 @@ class ScreenTest {
                 Column(Modifier.padding(top = 42.dp)) { AudioPath(info,"FLAC · 24 bit · 96 kHz · 2180 kbps","56.25 MB") {} }
             }
         } }
-        compose.onNodeWithText("重采样　有 · 96 kHz → 48 kHz").assertIsDisplayed()
-        compose.onNodeWithText("原文件大小　56.25 MB").assertIsDisplayed()
-        compose.onNodeWithText("PCM 数据率　1536 kbps").assertIsDisplayed()
-        compose.onNodeWithText("生效引擎　AudioTrack").assertIsDisplayed()
-        compose.onNodeWithText("已回退　Direct PCM · 设备未授予独占输出").assertIsDisplayed()
+        compose.onNodeWithText("96 kHz → 48 kHz").assertIsDisplayed()
+        compose.onNodeWithText("重采样").assertIsDisplayed()
+        compose.onNodeWithText("56.25 MB").assertIsDisplayed()
+        compose.onNodeWithText("实际输入").assertIsDisplayed()
+        compose.onNodeWithText(info.stream).assertIsDisplayed()
+        compose.onNodeWithText(info.decoded).assertIsDisplayed()
         capture("audio-path")
+        for (value in listOf("生效引擎","AudioTrack","已回退",info.fallback,"PCM 数据率","1536 kbps")) {
+            compose.onNodeWithText(value).performScrollTo().assertIsDisplayed()
+        }
     }
 
     @Test fun reversingAnUnfinishedTransitionOnlyExposesTheTopLayer() {
