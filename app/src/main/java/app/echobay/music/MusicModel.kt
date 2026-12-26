@@ -428,7 +428,7 @@ class MusicModel(application: Application) : AndroidViewModel(application), Play
     var shuffled by mutableStateOf(false)
     var repeat by mutableIntStateOf(0)
     var trackIndex by mutableIntStateOf(0)
-    var queue by mutableStateOf<List<Entry>>(emptyList())
+    var queue by mutableStateOf<List<Entry>>(emptyList(),referentialEqualityPolicy())
     var failure by mutableStateOf<String?>(null)
     var expanded by mutableStateOf(false)
     var sleepUntil by mutableLongStateOf(0)
@@ -722,23 +722,33 @@ class MusicModel(application: Application) : AndroidViewModel(application), Play
     fun play(items: List<Entry>, index: Int, shuffle: Boolean = false) {
         val server = api ?: return
         val p = player ?: run { attach(); toast("正在连接播放器，请稍后点播"); return }
-        if (index !in items.indices || items.any { it.type != "Audio" }) return
+        if (index !in items.indices || items[index].type != "Audio") return
         previousRetry = ""
         failure = null
-        app.art.warm(items[index].artwork)
         queueBuild?.cancel()
         val bitrate = quality
-        queueBuild = pageScope.launch {
-            val media = if (items.size < 100) items.map { server.media(it,bitrate) }
+        val target = if (p is MediaController) app.controls.player ?: p else p
+        val mode = when {
+            shuffle -> QueueMode.RANDOM
+            p.shuffleModeEnabled -> QueueMode.ORDER
+            else -> QueueMode.current(false,p.repeatMode)
+        }
+        // Once the service has started playing, closing the activity must not
+        // cancel the remaining rows. Source switches still cancel queueBuild.
+        val serviceBuild = items.size >= LARGE_QUEUE && target !== p
+        val scope = if (serviceBuild) app.work else pageScope
+        queueBuild = scope.launch {
+            val rows = if (items.size < 100) items.takeIf { list -> list.all { it.type == "Audio" } }
                 else withContext(Dispatchers.Default) {
-                    items.map { ensureActive(); server.media(it,bitrate) }
+                    items.toList().takeIf { list -> list.all { it.type == "Audio" } }
                 }
-            if (server !== api || player !== p) return@launch
-            if (shuffle) p.useMode(QueueMode.RANDOM)
-            else if (p.shuffleModeEnabled) p.useMode(QueueMode.ORDER)
-            p.setMediaItems(media, index, 0)
-            p.prepare()
-            p.play()
+            if (rows == null) return@launch
+            var handedOff = false
+            target.startQueue(server,rows,index,bitrate,mode,started = { handedOff = true }) {
+                if (serviceBuild) app.api === server && target === app.controls.player &&
+                    (handedOff || (viewModelScope.isActive && player === p))
+                else server === api && player === p && (target === p || target === app.controls.player)
+            }
         }
     }
 
@@ -796,6 +806,14 @@ class MusicModel(application: Application) : AndroidViewModel(application), Play
     fun changeQuality(value: Int) {
         if (!supportsQuality() || (value != AUTO_QUALITY && value != DIRECT_QUALITY &&
                 (value !in aacRates || !canTranscode()))) return
+        val building = queueBuild
+        if (building?.isActive == true) {
+            pageScope.launch {
+                building.join()
+                if (queueBuild === building && !building.isCancelled) changeQuality(value)
+            }
+            return
+        }
         if (quality == value && player?.playerError == null) return
         quality = value
         app.prefs.edit().putInt("quality", value).apply()
@@ -833,13 +851,14 @@ class MusicModel(application: Application) : AndroidViewModel(application), Play
 
     private fun sync(p: Player, rebuild: Boolean) {
         if (api == null) return
-        if (rebuild) queue = List(p.mediaItemCount) { p.getMediaItemAt(it).entry() }
+        if (rebuild) queue = QueueRows(p.currentTimeline)
         val song = p.currentMediaItem?.entry()
         if (song?.id != current?.id) {
             if (song != null) prepareSong(song) else resetSong()
         }
         current = song
-        if (p.hasNextMediaItem()) app.art.warm(queue.getOrNull(p.nextMediaItemIndex)?.artwork)
+        if (p.isPlaying && !p.isLoading && p.hasNextMediaItem())
+            app.art.warm(queue.getOrNull(p.nextMediaItemIndex)?.artwork)
         trackIndex = p.currentMediaItemIndex
         audible = p.isPlaying
         playing = p.playWhenReady && p.playbackState != Player.STATE_ENDED && p.playerError == null

@@ -16,7 +16,8 @@ internal fun digest(value: String) = MessageDigest.getInstance("SHA-256")
 
 data class ShelfSnapshot(val items: List<Entry>, val albums: List<Entry>, val total: Int,
                          val discovery: Discovery? = null, val chartTime: Long = 0,
-                         val cursor: Int = 0, val positionMs: Long = 0, val mode: String = "")
+                         val cursor: Int = 0, val positionMs: Long = 0, val mode: String = "",
+                         val queueStamp: String = "", val queueCursor: Int = 0)
 
 internal fun packEntries(items: List<Entry>) = JSONArray().also { rows ->
     items.forEach { s ->
@@ -46,6 +47,7 @@ class LibraryCache(private val root: File, private val indexes: File = root, pri
                 val obj = JSONObject().put("items",packEntries(snapshot.items.take(50))).put("albums",packEntries(snapshot.albums))
                     .put("total",snapshot.total).put("time",snapshot.chartTime)
                     .put("cursor",snapshot.cursor).put("positionMs",snapshot.positionMs).put("mode",snapshot.mode)
+                    .put("queueStamp",snapshot.queueStamp).put("queueCursor",snapshot.queueCursor)
                 snapshot.discovery?.let { d ->
                     obj.put("daily",packEntries(d.daily)).put("picks",packEntries(d.picks)).put("live",packEntries(d.live))
                         .put("history",packEntries(d.history)).put("source",d.liveLabel).put("reason",d.reason)
@@ -77,7 +79,8 @@ class LibraryCache(private val root: File, private val indexes: File = root, pri
                 val discovery = if (data.has("daily")) Discovery(items("daily"),items("picks"),
                     items("history"),items("live"),data.getString("source"),data.getString("reason")) else null
                 ShelfSnapshot(items("items"),items("albums"),data.getInt("total"),discovery,data.optLong("time"),
-                    data.optInt("cursor"),data.optLong("positionMs"),data.optString("mode"))
+                    data.optInt("cursor"),data.optLong("positionMs"),data.optString("mode"),
+                    data.optString("queueStamp"),data.optInt("queueCursor"))
             }.getOrNull()
         }
     }
@@ -109,14 +112,15 @@ class LibraryCache(private val root: File, private val indexes: File = root, pri
         mutex.withLock { indexFile(owner).delete() }
     }
 
-    internal suspend fun writeIndex(owner: String, rows: List<Entry>, time: Long? = null): Boolean = withContext(Dispatchers.IO) {
+    internal suspend fun writeIndex(owner: String, rows: List<Entry>, time: Long? = null,
+                                    stamp: String? = null): Boolean = withContext(Dispatchers.IO) {
         mutex.withLock {
             val file = indexFile(owner)
             val tmp = File(file.parentFile, file.name + ".tmp")
             try {
                 file.parentFile?.mkdirs()
                 val secret = key()
-                val id = java.util.UUID.randomUUID().toString()
+                val id = stamp ?: java.util.UUID.randomUUID().toString()
                 java.io.DataOutputStream(tmp.outputStream().buffered()).use { out ->
                     out.writeUTF(id)
                     out.writeInt(rows.size)
@@ -143,7 +147,7 @@ class LibraryCache(private val root: File, private val indexes: File = root, pri
         }
     }
 
-    internal suspend fun readIndex(owner: String): List<Entry>? = withContext(Dispatchers.IO) {
+    internal suspend fun readIndex(owner: String, stamp: String? = null): List<Entry>? = withContext(Dispatchers.IO) {
         mutex.withLock {
             val file = indexFile(owner)
             // Migrate the original encrypted snapshot without changing its timestamp.
@@ -159,6 +163,7 @@ class LibraryCache(private val root: File, private val indexes: File = root, pri
                 val secret = key()
                 java.io.DataInputStream(file.inputStream().buffered()).use { input ->
                     val id = input.readUTF()
+                    if (stamp != null && stamp != id) return@withLock null
                     val count = input.readInt()
                     require(count >= 0)
                     val rows = ArrayList<Entry>()
@@ -185,6 +190,7 @@ class LibraryCache(private val root: File, private val indexes: File = root, pri
 
     suspend fun discard(owner: String) = withContext(Dispatchers.IO) {
         mutex.withLock {
+            indexDir(resumeOwner(owner)).deleteRecursively()
             folder(owner).deleteRecursively()
             if (indexes != root) indexDir(owner).deleteRecursively()
         }

@@ -530,7 +530,9 @@ private class QueueGesture : NestedScrollConnection {
                             gesture.startedInside = list.canScrollBackward
                         }
                     }, state = list) {
-                    itemsIndexed(model.queue) { index, song ->
+                    val rows = model.queue
+                    itemsIndexed(rows,key = { index,_ -> (rows as? QueueRows)?.key(index) ?: "queue-$index" },
+                        contentType = { _,_ -> "track" }) { index, song ->
                         SongRow(song, index == model.trackIndex, {
                             if (model.queue.getOrNull(index) === song) {
                                 if (index == model.trackIndex && model.playing) close() else model.choose(index)
