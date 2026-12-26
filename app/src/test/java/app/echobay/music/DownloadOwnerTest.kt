@@ -16,14 +16,16 @@ class DownloadOwnerTest {
     @Test fun removedAccountCannotDownloadThroughLatePickerResult() = verifyOwner(false)
     @Test fun renewedSessionRejectsOldDownloadEvenWithSameSourceTag() = verifyOwner(true)
 
-    private fun verifyOwner(renewed: Boolean) {
+    @Test fun switchedAwayFromSavedAccountRejectsLateDownload() = verifyOwner(false,true)
+
+    private fun verifyOwner(renewed: Boolean, keepOld: Boolean = false) {
         MockWebServer().use { web ->
             val model = MusicModel(ApplicationProvider.getApplicationContext<TideApp>())
             val old = Account(web.url("/").toString().trimEnd('/'),"test","a","obsolete","device")
             val live = old.copy(user = if (renewed) "a" else "b",token = "current")
             val row = Entry("song","One","Singer","Album",null,30000,false,"FLAC","Audio",1)
             val pending = DownloadSong(Emby(old),row)
-            model.profiles = Profiles(listOf(live))
+            model.profiles = Profiles(if (keepOld) listOf(live,old) else listOf(live))
             val source = Emby(live)
             model.api = combine(listOf(source))
             web.enqueue(MockResponse().setResponseCode(403))
