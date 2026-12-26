@@ -20,16 +20,22 @@ import coil.compose.AsyncImage
 import java.time.LocalDate
 import kotlin.math.abs
 
+@Composable private fun ShelfPlay(title: String, play: () -> Unit) {
+    PulseIconButton(play) {
+        Icon(Icons.Rounded.PlayArrow,"播放$title",tint = Accent,
+            modifier = Modifier.size(36.dp).glass(base = Accent.copy(.12f)).padding(6.dp))
+    }
+}
+
 @Composable fun Daily(model: MusicModel, songs: List<Entry>) {
     if (songs.isEmpty()) return
     val date = LocalDate.now()
-    Row(Modifier.fillMaxWidth().padding(start = 20.dp, end = 16.dp, bottom = 10.dp),
+    Row(Modifier.fillMaxWidth().padding(start = 20.dp, end = 14.dp, bottom = 6.dp),
         verticalAlignment = Alignment.CenterVertically) {
         Line("今日推荐", 21, bold = true)
         Spacer(Modifier.width(10.dp))
         Line("${date.monthValue} 月 ${date.dayOfMonth} 日", 12, Soft, modifier = Modifier.weight(1f))
-        Icon(Icons.Rounded.PlayArrow, "播放今日推荐", tint = Accent,
-            modifier = Modifier.size(36.dp).glass(base = Accent.copy(.12f)).clickable { model.play(songs,0) }.padding(6.dp))
+        ShelfPlay("今日推荐") { model.play(songs,0) }
     }
     LazyRow(horizontalArrangement = Arrangement.spacedBy(14.dp),
         contentPadding = PaddingValues(horizontal = 20.dp)) {
@@ -60,10 +66,7 @@ import kotlin.math.abs
             Line(title, 21, bold = true)
             if (note.isNotEmpty()) Line(note, 12, Soft, modifier = Modifier.padding(top = 2.dp))
         }
-        if (play != null) PulseIconButton(play) {
-            Icon(Icons.Rounded.PlayArrow, "播放$title", tint = Accent,
-                modifier = Modifier.size(35.dp).glass(base = Accent.copy(.12f)).padding(6.dp))
-        }
+        if (play != null) ShelfPlay(title,play)
     }
 }
 

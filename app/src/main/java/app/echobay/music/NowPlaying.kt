@@ -64,8 +64,8 @@ import kotlin.math.*
             Row(Modifier.fillMaxWidth(),verticalAlignment = Alignment.CenterVertically) {
                 Cover(row, Modifier.size(45.dp), 9)
                 Column(Modifier.weight(1f).padding(start = 10.dp,end = 3.dp)) {
-                    Line(row.title, 15, bold = true)
-                    Line(row.artist, 12, Soft)
+                    Line(row.title,15,bold = true,modifier = if (model.expanded) Modifier else Modifier.basicMarquee(iterations = 2))
+                    Line(row.artist.ifBlank { row.album.ifBlank { "未知艺人" } },12,Soft)
                 }
             }
         }
@@ -184,8 +184,9 @@ private enum class PlayerPanel(val title: String) {
                     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                         SongChange(model,song,Modifier.weight(1f).trackSwipe(model,song.id)) { row ->
                             Column(Modifier.fillMaxWidth()) {
-                                Line(row.title, 23, bold = true)
-                                Line(row.artist.ifBlank { "未知艺人" }, 18, White.copy(.70f))
+                                Line(row.title,23,bold = true,modifier = Modifier.basicMarquee(iterations = 2))
+                                Line(row.artist.ifBlank { row.album.ifBlank { "未知艺人" } },18,White.copy(.70f),
+                                    modifier = Modifier.basicMarquee(iterations = 2,initialDelayMillis = 2600))
                             }
                         }
                         val liked = model.favorite(song)
