@@ -17,6 +17,46 @@ import org.robolectric.annotation.Config
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [35])
 class QueueRetentionTest {
+    @Test fun duplicateSelectionSurvivesTraversalButNotPlaylistReplacement() {
+        val app = ApplicationProvider.getApplicationContext<TideApp>()
+        val model = MusicModel(app)
+        val player = ExoPlayer.Builder(app).build()
+        try {
+            val media = List(600) { api.media(song(it),DIRECT_QUALITY) }
+            player.setMediaItems(media,300,3210)
+            player.useMode(QueueMode.RANDOM)
+            model.api = api
+            model.player = player
+            val rows = QueueRows(player.currentTimeline)
+            model.queue = rows
+            val chosen = rows[301]
+            assertEquals(rows[300].id,chosen.id)
+            assertNotSame(rows[300],chosen)
+            rows.forEach { it.title }
+            System.gc()
+            assertSame(chosen,rows[301])
+            assertNull(model.removeFromQueue(301,rows[300]))
+            val undo = checkNotNull(model.removeFromQueue(301,chosen))
+            assertEquals(599,player.mediaItemCount)
+            assertTrue(undo.restore(model))
+            model.queue = QueueRows(player.currentTimeline)
+            assertNull(model.removeFromQueue(301,chosen))
+            assertEquals(media.map { it.mediaId },model.queue.map { it.id })
+            assertEquals(300,player.currentMediaItemIndex)
+            assertEquals(3210L,player.currentPosition)
+            assertTrue(player.shuffleModeEnabled)
+            assertFalse(player.playWhenReady)
+            player.addMediaItem(0,api.media(song(900),DIRECT_QUALITY))
+            assertEquals(301,player.currentMediaItemIndex)
+            player.removeMediaItem(0)
+            assertEquals(300,player.currentMediaItemIndex)
+            assertFalse(player.playWhenReady)
+        } finally {
+            model.player = null
+            player.release()
+        }
+    }
+
     private val api = Emby(Account("https://example.invalid","test","user","test","device"))
     private fun song(i: Int) = Entry("${i/2}","Track ${i/2}","artist","",null,180000,false,"FLAC","Audio",1)
 
@@ -58,11 +98,16 @@ class QueueRetentionTest {
             }
             try {
                 val probes = visit(rows)
+                val control = WeakReference(Any())
                 System.gc()
                 val retained = probes.count { it.get() != null }
+                // Only assert reclamation when the host actually ran a GC.
+                if (control.get() == null) assertTrue("retained=$retained",retained < n/10)
                 assertSame(held,rows[100])
                 val cursor = n-51
-                val archive = QueueRows(timeline,cache = false)
+                val archive = rows.uncached()
+                assertNotSame(held,archive[100])
+                assertEquals(held,archive[100])
                 assertTrue(cache.writeIndex(resumeOwner(owner),archive,stamp = "fixture"))
                 val preview = List(50) { archive[cursor-10+it] }
                 cache.write(owner,resumeQuery,ShelfSnapshot(preview,emptyList(),50,cursor = 10,
