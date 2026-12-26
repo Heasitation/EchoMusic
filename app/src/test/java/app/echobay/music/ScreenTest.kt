@@ -4,6 +4,8 @@ import android.graphics.Bitmap
 import android.media.AudioManager
 import android.content.Context
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.Modifier
 import okhttp3.mockwebserver.*
@@ -915,6 +917,30 @@ class ScreenTest {
         Assert.assertEquals(sentence.length,full.getLineEnd(full.lineCount-1))
         capture("wrap")
         compose.runOnIdle { player.release() }
+    }
+
+    @Test fun aboutShowsInstalledVersionAndOpensRepository() {
+        val activity = compose.activity
+        val version = activity.packageManager.getPackageInfo(activity.packageName, 0).versionName
+        compose.setContent { MaterialTheme(colorScheme = theme) {
+            Column(Modifier.verticalScroll(rememberScrollState())) { Preferences(model) {} }
+        } }
+        compose.onNodeWithText("关于潮音").performScrollTo().performClick()
+        compose.onNodeWithText("潮音").assertIsDisplayed()
+        compose.onNodeWithText(if (version.isNullOrBlank()) "版本未知" else "当前版本 $version").assertIsDisplayed()
+        compose.onNodeWithText("GitHub · Heasitation/EchoMusic").assertHasClickAction().performClick()
+        compose.runOnIdle {
+            val intent = Shadows.shadowOf(activity).nextStartedActivity
+            Assert.assertEquals(android.content.Intent.ACTION_VIEW, intent.action)
+            Assert.assertEquals("https://github.com/Heasitation/EchoMusic", intent.dataString)
+        }
+        compose.onNodeWithText("关闭").performClick()
+        compose.onNodeWithText("GitHub · Heasitation/EchoMusic").assertDoesNotExist()
+    }
+
+    @Test fun repositoryLaunchHandlesMissingBrowserOrSystemRestriction() {
+        Assert.assertFalse(openRepository { throw android.content.ActivityNotFoundException() })
+        Assert.assertFalse(openRepository { throw SecurityException() })
     }
 
     @Test fun themePicker() {
