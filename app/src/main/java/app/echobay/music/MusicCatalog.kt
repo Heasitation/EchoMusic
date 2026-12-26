@@ -120,7 +120,6 @@ internal class MusicCatalog(private val api: Emby) {
             catch (e: CancellationException) { throw e }
             catch (e: Exception) {
                 if (e is ApiFailure && e.status in setOf(401,429)) throw e
-        onProblem(kind,e.userMessage())
                 problem = e
             }
         }
