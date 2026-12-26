@@ -950,7 +950,7 @@ class Collection(val query: Query) {
     var notice by mutableStateOf<String?>(null)
     var total by mutableIntStateOf(0)
     private var offset = 0
-    private var cursor: Map<String,SourceOffset>? = null
+    private var cursor by mutableStateOf<Map<String,SourceOffset>?>(null)
     internal var letters by mutableStateOf<LetterIndex?>(null)
         private set
     var indexedCount by mutableIntStateOf(0)
@@ -1102,6 +1102,38 @@ class Collection(val query: Query) {
             busy = false
             scanning = false
             indexedCount = 0
+        }
+    }
+
+    internal val hasFailedSources get() = query.kind == Kind.RECENT &&
+        cursor?.values?.any { it.error != null } == true
+
+    // Preserve every healthy cursor, including sources with further pages. A
+    // failed append resumes at its own offset without replaying earlier tracks.
+    internal suspend fun retrySources(model: MusicModel) {
+        val server = model.api ?: return
+        if (busy || !hasFailedSources) return
+        val request = ++serial
+        busy = true
+        error = null
+        try {
+            val result = server.merged(query,0,50,cursor,retryFailed = true)
+            if (serial != request || model.api !== server) return
+            cursor = result.cursor
+            notice = result.notice
+            total = result.total
+            offset += result.items.size
+            if (result.items.isNotEmpty()) {
+                val added = model.favorites.overlay(server,query.kind,result.items)
+                items = (items + added).distinctBy { it.id }
+                model.save(this)
+                model.warmRows(this)
+            }
+        } catch (e: CancellationException) { throw e }
+        catch (e: Exception) {
+            if (serial == request && server === model.api) error = e.userMessage()
+        } finally {
+            if (serial == request) busy = false
         }
     }
 

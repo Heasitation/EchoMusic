@@ -61,13 +61,16 @@ internal fun Emby.authFor(url: HttpUrl): Account? {
 data class SourceOffset(val next: Int, val total: Int, val error: String? = null)
 
 internal suspend fun Emby.merged(query: Query, offset: Int, limit: Int,
-                                 cursor: Map<String,SourceOffset>?): Page = coroutineScope {
+                                 cursor: Map<String,SourceOffset>?, retryFailed: Boolean = false): Page = coroutineScope {
     if (query.kind in listOf(Kind.ALBUM, Kind.ARTIST, Kind.PLAYLIST)) {
         val src = origin(query.key)
         val page = src.load(query.copy(key = raw(query.key)), offset, limit)
         return@coroutineScope page.copy(items = page.items.map(src::scoped))
     }
-    val pending = sources.filter { src -> cursor?.get(src.tag)?.let { it.next < it.total } ?: true }
+    val pending = sources.filter { src ->
+        val state = cursor?.get(src.tag)
+        if (retryFailed) state?.error != null else state == null || state.next < state.total
+    }
     val size = (limit + pending.size - 1) / pending.size.coerceAtLeast(1)
     val next = cursor.orEmpty().toMutableMap()
     val batches = pending.map { src ->
@@ -80,7 +83,9 @@ internal suspend fun Emby.merged(query: Query, offset: Int, limit: Int,
                 Triple(src.tag, SourceOffset(end, count), page.items.map(src::scoped))
             } catch (e: CancellationException) { throw e }
             catch (e: Exception) {
-                Triple(src.tag, SourceOffset(start, start, label(src.tag) + "（" + e.issue().code + "）"), emptyList())
+                val problem = e.issue()
+                val reason = if (problem.code == "N02") "连接或读取超时，请换线路或稍后重试" else problem.hint
+                Triple(src.tag, SourceOffset(start,start,"${label(src.tag)}（${problem.code}）$reason"), emptyList())
             }
         }
     }.awaitAll()
@@ -92,6 +97,6 @@ internal suspend fun Emby.merged(query: Query, offset: Int, limit: Int,
             batches.forEach { (_, _, items) -> items.getOrNull(i)?.let { add(it) } }
     }
     Page(rows, next.values.sumOf { it.total },
-        if (errors.isEmpty()) null else "${errors.joinToString("、")} 暂时不可用，下拉重试",
+        if (errors.isEmpty()) null else errors.joinToString("\n"),
         errors.isEmpty(), next)
 }
