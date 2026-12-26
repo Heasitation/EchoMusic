@@ -27,6 +27,48 @@ import java.io.File
 @Config(sdk = [35], qualifiers = "zh-rCN-w384dp-h832dp-xxhdpi")
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
 class ScreenTest {
+    @Test fun replacingSearchCancelsBlockedCallAndKeepsNewResults() {
+        val entered = java.util.concurrent.CountDownLatch(1)
+        val release = java.util.concurrent.CountDownLatch(1)
+        val blocked = java.util.concurrent.atomic.AtomicReference<okhttp3.Call>()
+        val client = okhttp3.OkHttpClient.Builder().addInterceptor { chain ->
+            if (chain.request().url.queryParameter("SearchTerm") == "旧") blocked.set(chain.call())
+            chain.proceed(chain.request())
+        }.build()
+        MockWebServer().use { web ->
+            web.dispatcher = object : Dispatcher() {
+                override fun dispatch(request: RecordedRequest): MockResponse {
+                    val term = request.requestUrl?.queryParameter("SearchTerm") ?: return MockResponse().setResponseCode(404)
+                    if (term == "旧") {
+                        entered.countDown()
+                        release.await(15,java.util.concurrent.TimeUnit.SECONDS)
+                    }
+                    return MockResponse().setBody("""{"Items":[{"Id":"1","Name":"$term-result","Type":"Audio"}],"TotalRecordCount":1}""")
+                }
+            }
+            val one = Account(web.url("/a").toString(),"one","u","test","device")
+            model.profiles = Profiles(listOf(one))
+            model.api = Emby(one,client)
+            val term = androidx.compose.runtime.mutableStateOf("旧")
+            try {
+                compose.setContent { MaterialTheme(colorScheme = theme) {
+                    Column(Modifier.fillMaxSize()) { SongSearch(model,term.value) {} }
+                } }
+                compose.waitUntil(8000) {
+                    Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
+                    entered.count == 0L
+                }
+                compose.runOnIdle { term.value = "新" }
+                compose.waitUntil(8000) {
+                    Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
+                    compose.onAllNodesWithText("新-result").fetchSemanticsNodes().isNotEmpty()
+                }
+                compose.onNodeWithText("旧-result").assertDoesNotExist()
+                Assert.assertTrue("Superseded search still occupies a connection",blocked.get().isCanceled())
+            } finally { release.countDown() }
+        }
+    }
+
     @get:Rule val compose = createAndroidComposeRule<ComponentActivity>()
     private val model by lazy { MusicModel(ApplicationProvider.getApplicationContext<TideApp>()) }
 
