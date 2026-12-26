@@ -5,6 +5,12 @@ import androidx.media3.common.Player
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.test.core.app.ApplicationProvider
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.launch
+import okhttp3.mockwebserver.MockWebServer
+import okhttp3.mockwebserver.MockResponse
+import okhttp3.mockwebserver.RecordedRequest
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 import org.junit.Assert.*
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -107,6 +113,53 @@ class PlaybackActionsTest {
                 assertNull(store.read("other",resumeQuery))
             }
         } finally { p.release();folder.deleteRecursively() }
+    }
+
+    @Test fun sessionPauseWinsOverDelayedFavoritesRequest() {
+        MockWebServer().use { server ->
+            val release = CountDownLatch(1)
+            server.dispatcher = object : okhttp3.mockwebserver.Dispatcher() {
+                override fun dispatch(request: RecordedRequest): MockResponse {
+                    release.await(5,TimeUnit.SECONDS)
+                    return MockResponse().setBody("""{"Items":[{"Id":"2","Type":"Audio","Name":"Other"}]}""")
+                }
+            }
+            server.start()
+            val api = Emby(Account(server.url("/").toString(),"demo","one","test","device"))
+            val prior = app.api
+            val player = ExoPlayer.Builder(app).build()
+            val controls = PlaybackActions(app)
+            try {
+                app.store(app.profiles,api)
+                player.setMediaItem(api.media(song,DIRECT_QUALITY),12000L)
+                player.playWhenReady = true
+                controls.bind(player)
+                val request = app.work.launch { controls.execute(PlaybackAction.FAVORITES) }
+                assertNotNull(server.takeRequest(4,TimeUnit.SECONDS))
+                // MediaSession sends pause to the player, not to the shortcut dispatcher.
+                player.pause()
+                release.countDown()
+                val looper = org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper())
+                val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(4)
+                while (!request.isCompleted && System.nanoTime() < deadline) {
+                    looper.idle()
+                    Thread.sleep(5)
+                }
+                assertTrue(request.isCancelled)
+                assertFalse(player.playWhenReady)
+                assertEquals("1",player.currentMediaItem?.mediaId)
+                assertEquals(12000L,player.currentPosition)
+                assertEquals(DIRECT_QUALITY,player.currentMediaItem?.mediaMetadata?.extras?.getInt("quality"))
+                player.playWhenReady = true
+                runBlocking { assertTrue(controls.execute(PlaybackAction.PAUSE)) }
+                assertFalse(player.playWhenReady)
+            } finally {
+                release.countDown()
+                controls.bind(null)
+                player.release()
+                app.store(app.profiles,prior)
+            }
+        }
     }
 
     @Test fun samsungProviderAndRegisteredActionsMatch() {
