@@ -48,9 +48,26 @@ class AudioTest {
         java.nio.ByteBuffer.wrap(header).putInt(18,(96000 shl 12) or (1 shl 9) or (23 shl 4))
         val flac = androidx.media3.common.Format.Builder().setSampleMimeType("audio/flac")
             .setInitializationData(listOf(header)).build()
+        assertEquals(AudioGrade.HI_RES,streamSignal(flac,0,0).grade)
+        assertNull(streamSignal(aac,0,0).grade)
         assertEquals("FLAC · 24 bit · 96 kHz · 立体声",streamDescription(flac))
         assertEquals("FLAC",streamDescription(flac.buildUpon().setInitializationData(listOf(ByteArray(4))).build()))
     }
+
+    @Test fun atmosPathRequiresRealStreamAndTrackEvidence() {
+        fun input(mime: String) = streamSignal(androidx.media3.common.Format.Builder()
+            .setSampleMimeType(mime).setChannelCount(8).setSampleRate(48000).build(),0,0)
+        val joc = input("audio/eac3-joc")
+        assertEquals(AudioGrade.ATMOS,joc.grade)
+        assertNull(input("audio/eac3").grade)
+        assertNull(input("audio/true-hd").grade)
+        assertTrue(atmosPath(joc.grade,android.media.AudioFormat.ENCODING_PCM_FLOAT).contains("无法确认"))
+        assertTrue(atmosPath(null,android.media.AudioFormat.ENCODING_PCM_FLOAT).isEmpty())
+        assertTrue(atmosPath(joc.grade,android.media.AudioFormat.ENCODING_E_AC3).contains("兼容"))
+        assertEquals("E-AC-3 JOC · 48 kHz · 6 声道",outputDescription(android.media.AudioFormat.ENCODING_E_AC3_JOC,48000,6))
+        assertNull(pcmRate(android.media.AudioFormat.ENCODING_E_AC3_JOC,48000,6))
+    }
+
 
     @Test fun sampleRateChangesAndUnknowns() {
         assertEquals("待检测",OutputInfo(streamHz = 48000).conversion)
@@ -137,6 +154,7 @@ class AudioTest {
             val info = app.output.snapshot()
             val inputHz = if (bits == 24) 96000 else 44100
             assertTrue(info.toString(), info.stream.contains(if (bits == 24) "96 kHz" else "44.1 kHz"))
+            if (bits == 24) assertEquals(AudioGrade.HI_RES,info.streamGrade)
             val floating = bits == 24 && rate == 0
             assertEquals(when {
                 floating -> "PCM 32 bit 浮点 · 96 kHz · 单声道"

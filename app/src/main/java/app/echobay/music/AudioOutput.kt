@@ -22,7 +22,8 @@ internal data class OutputInfo(
     val pcmBitrate: String = "", val buffer: String = "", val product: String = "",
     val engine: String = "", val fallback: String = "",
     val profileName: String = "", val levelDb: Int = 0, val underruns: Int? = null,
-    val streamBytes: Long = 0L, val streamCodec: String = ""
+    val streamBytes: Long = 0L, val streamCodec: String = "",
+    val streamGrade: AudioGrade? = null, val spatial: String = "", val atmosPath: String = ""
 ) {
     val conversion: String get() {
         if (streamHz <= 0 || outputHz <= 0) return "待检测"
@@ -148,6 +149,20 @@ internal class AudioOutput {
         return runCatching { audio?.isBluetoothA2dpOn == true }.getOrDefault(false)
     }
 
+    private fun spatialStatus(track: AudioTrack?): String {
+        if (Build.VERSION.SDK_INT < 33 || track == null || track.channelCount <= 2 ||
+            pcmDepth(track.audioFormat) == null) return ""
+        return runCatching {
+            val spatializer = audio?.spatializer ?: return ""
+            when {
+                !spatializer.isAvailable -> "当前设备不可用"
+                !spatializer.isEnabled -> "系统已关闭"
+                spatializer.canBeSpatialized(mediaAttributes,track.format) -> "系统支持当前多声道格式"
+                else -> "当前格式不可用"
+            }
+        }.getOrDefault("")
+    }
+
     fun snapshot(expectedId: String? = null): OutputInfo {
         val player = source.get() ?: return OutputInfo()
         val item = player.currentMediaItem ?: return OutputInfo()
@@ -164,7 +179,8 @@ internal class AudioOutput {
         val input = OutputInfo(stream = complete.description,streamHz = complete.hz,
             decoder = decoder,decodedHz = pcm?.sampleRate ?: 0,
             decoded = pcm?.let { outputDescription(it.pcmEncoding,it.sampleRate,it.channelCount) }.orEmpty(),
-            bitrate = complete.bitrate,streamBytes = bytes,streamCodec = codecName(format.sampleMimeType).orEmpty())
+            bitrate = complete.bitrate,streamBytes = bytes,streamCodec = codecName(format.sampleMimeType).orEmpty(),
+            streamGrade = complete.grade)
         val native = status?.usingNative == true
         val track = observed.get()?.takeIf { !native && it.state == AudioTrack.STATE_INITIALIZED }
         if (!native && track == null) return input
@@ -183,17 +199,19 @@ internal class AudioOutput {
         val actual = when {
             native -> status!!.requested.title
             offload -> "Direct · 硬件卸载"
+            encodedName(encoding) != null -> "AudioTrack · 压缩直通"
             else -> "AudioTrack"
         }
         val reason = if (status?.requested == Engine.DIRECT && !offload) "Direct · 当前格式或设备未启用硬件卸载"
             else status?.reason?.takeIf { it.isNotEmpty() }?.let { status.requested.title + " · " + it }.orEmpty()
         return input.copy(output = outputDescription(encoding,hz,channels), device = device, outputHz = hz,
+            spatial = spatialStatus(track), atmosPath = atmosPath(complete.grade,encoding),
             engine = actual, fallback = if (rejected == null) reason else "O01 · 设备拒绝输出，已切换兼容模式",
             profileName = appliedRoute.title, levelDb = profile.levelDb,
             underruns = if (track != null && !offload) runCatching { track.underrunCount }.getOrNull() else null,
             product = routed?.productName?.toString().orEmpty(),
             pcmBitrate = pcmRate(encoding,hz,channels).orEmpty(),
-            buffer = if (frames > 0 && hz > 0 && !offload) "$frames 帧 · ${frames*1000L/hz} ms" else "")
+            buffer = if (frames > 0 && hz > 0 && !offload && pcmDepth(encoding) != null) "$frames 帧 · ${frames*1000L/hz} ms" else "")
     }
 }
 
@@ -203,21 +221,28 @@ internal fun rate(hz: Int): String? = when {
     else -> "${hz/1000.0} kHz"
 }
 
-internal fun pcmRate(encoding: Int, hz: Int, channels: Int): String? {
-    if (hz <= 0 || channels <= 0) return null
-    val bits = when (encoding) {
+internal fun pcmDepth(encoding: Int): Int? = when (encoding) {
         AudioFormat.ENCODING_PCM_8BIT -> 8
         AudioFormat.ENCODING_PCM_16BIT -> 16
         AudioFormat.ENCODING_PCM_24BIT_PACKED -> 24
         AudioFormat.ENCODING_PCM_32BIT, AudioFormat.ENCODING_PCM_FLOAT -> 32
-        else -> return null
-    }
+        else -> null
+}
+
+internal fun pcmRate(encoding: Int, hz: Int, channels: Int): String? {
+    if (hz <= 0 || channels <= 0) return null
+    val bits = pcmDepth(encoding) ?: return null
     return "${bits.toLong() * hz * channels / 1000} kbps"
 }
 
 internal fun codecName(mime: String?): String? = when (mime) {
     "audio/mp4a-latm","audio/aac" -> "AAC"
     "audio/mpeg" -> "MP3"
+    "audio/eac3-joc" -> "E-AC-3 JOC"
+    "audio/eac3" -> "E-AC-3"
+    "audio/ac3" -> "AC-3"
+    "audio/ac4" -> "AC-4"
+    "audio/true-hd" -> "TrueHD"
     "audio/raw" -> "PCM"
     "audio/x-flac" -> "FLAC"
     "audio/x-alac" -> "ALAC"
@@ -232,7 +257,7 @@ internal fun channelLabel(channels: Int) = when (channels) {
     else -> null
 }
 
-internal data class StreamSignal(val description: String, val hz: Int, val bitrate: String)
+internal data class StreamSignal(val description: String, val hz: Int, val bitrate: String, val grade: AudioGrade?)
 
 internal fun streamSignal(format: Format, bytes: Long, durationMs: Long): StreamSignal {
     val codec = codecName(format.sampleMimeType)
@@ -242,6 +267,16 @@ internal fun streamSignal(format: Format, bytes: Long, durationMs: Long): Stream
     }?.let { androidx.media3.extractor.FlacStreamMetadata(it,8) }
     val rateHz = format.sampleRate.takeIf { it > 0 } ?: flac?.sampleRate ?: 0
     val channels = format.channelCount.takeIf { it > 0 } ?: flac?.channels ?: 0
+    val depth = when (codec) {
+        "PCM" -> pcmDepth(format.pcmEncoding)
+        "FLAC" -> flac?.bitsPerSample?.takeIf { it in 4..32 }
+        // ALACSpecificConfig is 24 bytes, with bitDepth at byte 5.
+        "ALAC" -> format.initializationData.firstOrNull()?.takeIf { it.size == 24 }
+            ?.get(5)?.toInt()?.takeIf { it in setOf(16,20,24,32) }
+        else -> null
+    }
+    val grade = TrackSignal(codec.orEmpty(),depth = depth ?: 0,rate = rateHz,channels = channels,
+        atmos = codec == "E-AC-3" && format.codecs.equals("ec+3",true)).grade
     val mean = averageBits(bytes,durationMs)
     val bitrate = when {
         format.averageBitrate >= 1000 -> "${format.averageBitrate / 1000} kbps"
@@ -252,13 +287,31 @@ internal fun streamSignal(format: Format, bytes: Long, durationMs: Long): Stream
     }
     val description = if (codec == "PCM") {
         outputDescription(format.pcmEncoding,rateHz,channels).ifBlank { "PCM" }
-    } else listOfNotNull(codec,flac?.bitsPerSample?.takeIf { it in 4..32 }?.let { "$it bit" },
+    } else listOfNotNull(codec,depth?.let { "$it bit" },
         rate(rateHz),channelLabel(channels)).joinToString(" · ")
     return StreamSignal(listOfNotNull(description.takeIf { it.isNotEmpty() },bitrate).joinToString(" · "),
-        rateHz,bitrate.orEmpty())
+        rateHz,bitrate.orEmpty(),grade)
 }
 
 internal fun streamDescription(format: Format?) = format?.let { streamSignal(it,0,0).description }.orEmpty()
+
+private fun encodedName(encoding: Int) = when (encoding) {
+    AudioFormat.ENCODING_E_AC3_JOC -> "E-AC-3 JOC"
+    AudioFormat.ENCODING_E_AC3 -> "Dolby Digital Plus"
+    AudioFormat.ENCODING_AC3 -> "Dolby Digital"
+    AudioFormat.ENCODING_DOLBY_TRUEHD -> "Dolby TrueHD"
+    AudioFormat.ENCODING_DOLBY_MAT -> "Dolby MAT"
+    AudioFormat.ENCODING_AC4 -> "AC-4"
+    else -> null
+}
+
+internal fun atmosPath(input: AudioGrade?, encoding: Int): String = when {
+    encoding == AudioFormat.ENCODING_E_AC3_JOC -> "JOC 压缩音轨已交给 Android"
+    input != AudioGrade.ATMOS -> ""
+    encoding == AudioFormat.ENCODING_E_AC3 -> "以 E-AC-3 兼容格式输出"
+    pcmDepth(encoding) != null -> "已解码为 PCM，无法确认全景声渲染"
+    else -> ""
+}
 
 // This is Android's playback track, upstream of any system mixer or Bluetooth codec.
 internal fun outputDescription(encoding: Int, hz: Int, channels: Int): String {
@@ -271,5 +324,5 @@ internal fun outputDescription(encoding: Int, hz: Int, channels: Int): String {
         else -> null
     }
     val layout = channelLabel(channels)
-    return listOfNotNull(pcm,rate(hz),layout).joinToString(" · ")
+    return listOfNotNull(pcm ?: encodedName(encoding),rate(hz),layout).joinToString(" · ")
 }

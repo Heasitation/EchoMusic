@@ -11,7 +11,7 @@ internal enum class AudioGrade(val badge: String, val description: String) {
 }
 
 internal fun hasAtmos(codec: String?, profile: String = ""): Boolean {
-    val name = codec.orEmpty().uppercase().replace("-", "").replace("_", "")
+    val name = codec.orEmpty().uppercase().replace("-", "").replace("_", "").replace(" ", "")
     return name in setOf("EAC3JOC", "EC+3") ||
         (name in setOf("EAC3", "EC3", "TRUEHD", "MLP") &&
             profile.trim().uppercase() in setOf("JOC", "ATMOS", "DOLBY ATMOS",

@@ -901,6 +901,23 @@ class ScreenTest {
         capture("preferences")
     }
 
+    @Test fun songGradeFollowsTheAudioTrackAndHidesForLossyFiles() {
+        val base = Entry("42","Atmos","Band","Album",null,240000,false,"M4A","Audio",1)
+        val song = androidx.compose.runtime.mutableStateOf(base.copy(
+            signal = TrackSignal("ALAC",depth = 24,rate = 96000,channels = 2)))
+        compose.setContent { MaterialTheme(colorScheme = theme) {
+            SongRow(song.value,false,{},origin = "音乐库") {}
+        } }
+        compose.onNodeWithText("Hi-Res").assertIsDisplayed()
+        compose.onNodeWithText("Band").assertIsDisplayed()
+        compose.runOnIdle { song.value = base.copy(signal = TrackSignal("AAC",bitrate = 320000)) }
+        compose.onNodeWithText("Hi-Res").assertDoesNotExist()
+        compose.onNodeWithText("无损").assertDoesNotExist()
+        compose.onNodeWithText("输入规格").assertDoesNotExist()
+        compose.runOnIdle { song.value = base.copy(signal = TrackSignal("ALAC",depth = 16,rate = 44100,channels = 2)) }
+        compose.onNodeWithText("CD").assertIsDisplayed()
+    }
+
     @Test fun sparseAudioPathHidesUnavailableFields() {
         compose.setContent { MaterialTheme(colorScheme = theme) {
             Surface(Modifier.fillMaxSize(),color = Panel) {

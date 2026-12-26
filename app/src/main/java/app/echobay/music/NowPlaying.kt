@@ -304,7 +304,8 @@ private enum class PlayerPanel(val title: String) {
 
 @Composable private fun PlayerShortcuts(output: State<OutputInfo>, path: () -> Unit, queue: () -> Unit) {
     val info = output.value
-    val label = listOfNotNull(info.streamCodec.takeIf { it.isNotBlank() },rate(info.streamHz))
+    val label = listOfNotNull(info.streamGrade?.badge,
+        info.streamCodec.takeIf { it.isNotBlank() && info.streamGrade != AudioGrade.ATMOS },rate(info.streamHz))
         .joinToString(" · ").ifEmpty { "音频详情" }
     Row(Modifier.fillMaxWidth().height(46.dp),verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.SpaceBetween) {
