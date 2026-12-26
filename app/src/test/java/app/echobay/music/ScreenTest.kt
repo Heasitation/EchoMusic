@@ -1167,6 +1167,27 @@ class ScreenTest {
         capture("audio-path")
     }
 
+    @Test fun tabPathsAndBackAreIndependent() {
+        val app = ApplicationProvider.getApplicationContext<TideApp>()
+        Shadows.shadowOf(app).grantPermissions(audioPermission)
+        model.api = localSource(app)
+        compose.setContent { MaterialTheme(colorScheme = theme) { Browse(model) } }
+        compose.onNodeWithText("音乐库").performClick()
+        compose.onNodeWithText("本地音乐").performClick()
+        compose.onNodeWithText("我的").performClick()
+        compose.onNodeWithText("播放历史").performClick()
+        compose.onNodeWithText("音乐库").performClick()
+        compose.onNodeWithContentDescription("返回").assertIsDisplayed()
+        compose.onNodeWithText("搜索歌曲").assertDoesNotExist()
+        compose.runOnIdle { compose.activity.onBackPressedDispatcher.onBackPressed() }
+        compose.onNodeWithText("搜索歌曲").assertIsDisplayed()
+        compose.onNodeWithText("我的").performClick()
+        compose.onNodeWithText("播放历史").assertIsDisplayed()
+        compose.onNodeWithContentDescription("返回").performClick()
+        compose.onNodeWithText("我喜欢的音乐").assertIsDisplayed()
+        compose.onNodeWithContentDescription("返回").assertDoesNotExist()
+    }
+
     @Test fun libraryLocalShortcut() {
         val app = ApplicationProvider.getApplicationContext<TideApp>()
         Shadows.shadowOf(app).grantPermissions(audioPermission)

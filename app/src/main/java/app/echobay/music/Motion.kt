@@ -147,22 +147,3 @@ private class PulseNode(private val source: InteractionSource) : Modifier.Node()
             }
         }
 }
-
-// Keep premeasured lists mounted. Only animate their graphics layer, never the list layout.
-@Composable internal fun Modifier.destinationMotion(tab: Int, depth: Int): Modifier {
-    val position = tab * 1000 + depth
-    val last = remember { intArrayOf(position) }
-    val direction = remember(position) { position.compareTo(last[0]) }
-    SideEffect { last[0] = position }
-    val progress = remember(position) { Animatable(if (direction == 0) 1f else 0f) }
-    LaunchedEffect(progress) {
-        if (direction != 0) progress.animateTo(1f,tween(245,easing = LinearOutSlowInEasing))
-    }
-    return graphicsLayer {
-        val remaining = 1f - progress.value
-        translationX = direction * 24.dp.toPx() * remaining
-        alpha = 1f - .48f * remaining
-        scaleX = 1f - .014f * remaining
-        scaleY = scaleX
-    }
-}
