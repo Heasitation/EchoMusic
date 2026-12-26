@@ -61,6 +61,33 @@ class PlaybackActionsTest {
         } finally { p.release() }
     }
 
+    @Test fun pauseAndSeekWhileBufferingKeepResumePositionWithoutStartingPlayback() {
+        val actual = ExoPlayer.Builder(app).build()
+        val player = object : androidx.media3.common.ForwardingPlayer(actual) {
+            override fun getPlaybackState() = Player.STATE_BUFFERING
+        }
+        fun events(vararg flags: Int): Player.Events {
+            val builder = androidx.media3.common.FlagSet.Builder()
+            flags.forEach { builder.add(it) }
+            return Player.Events(builder.build())
+        }
+        try {
+            actual.setMediaItem(localSource(app).media(song,0),12000L)
+            actual.playWhenReady = true
+            val changed = events(Player.EVENT_PLAY_WHEN_READY_CHANGED)
+            assertFalse(player.shouldCheckpoint(changed))
+            assertTrue(player.transport(PlaybackAction.PAUSE))
+            assertTrue(player.shouldCheckpoint(changed))
+            assertEquals(12000L,player.resumeWindow()!!.positionMs)
+            actual.seekTo(42000L)
+            assertTrue(player.shouldCheckpoint(events(Player.EVENT_POSITION_DISCONTINUITY)))
+            assertEquals(42000L,player.resumeWindow()!!.positionMs)
+            assertFalse(player.shouldCheckpoint(events(Player.EVENT_TIMELINE_CHANGED,Player.EVENT_POSITION_DISCONTINUITY)))
+            assertFalse(player.shouldCheckpoint(events(Player.EVENT_PLAYBACK_STATE_CHANGED)))
+            assertFalse(actual.playWhenReady)
+        } finally { actual.release() }
+    }
+
     @Test fun encryptedResumeWindowHasNoStreamCredentialsAndIsScoped() {
         val p = ExoPlayer.Builder(app).build()
         val folder = Files.createTempDirectory("resume").toFile()
