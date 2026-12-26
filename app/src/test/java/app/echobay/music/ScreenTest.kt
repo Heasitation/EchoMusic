@@ -726,7 +726,7 @@ class ScreenTest {
             Assert.assertNotNull(page.error)
             compose.onNodeWithText("扫描未完成，保留上次完整曲库").performClick()
             compose.onNodeWithText("HTTP 503",substring = true).assertIsDisplayed()
-            compose.onNodeWithText("关闭").performClick()
+            compose.onNode(hasText("关闭") and hasAnyAncestor(isDialog())).performClick()
             failed.set(false)
             scan()
             Assert.assertNull(page.error)
@@ -946,7 +946,7 @@ class ScreenTest {
             Assert.assertEquals(android.content.Intent.ACTION_VIEW, intent.action)
             Assert.assertEquals("https://github.com/Heasitation/EchoMusic", intent.dataString)
         }
-        compose.onNodeWithText("关闭").performClick()
+        compose.onNode(hasText("关闭") and hasAnyAncestor(isDialog())).performClick()
         compose.onNodeWithText("GitHub · Heasitation/EchoMusic").assertDoesNotExist()
     }
 
