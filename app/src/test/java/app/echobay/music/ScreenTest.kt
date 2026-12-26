@@ -1020,13 +1020,15 @@ class ScreenTest {
 
     @Test fun queueParameters() {
         val info = OutputInfo("FLAC · 96 kHz · 2180 kbps",
-            outputDescription(android.media.AudioFormat.ENCODING_PCM_16BIT,48000,2), "蓝牙",96000,96000,48000)
+            outputDescription(android.media.AudioFormat.ENCODING_PCM_16BIT,48000,2), "蓝牙",96000,96000,48000,
+            streamGrade = AudioGrade.HI_RES)
         var clicked = false
         compose.setContent { MaterialTheme(colorScheme = theme) {
             Surface(modifier = Modifier.fillMaxSize(),color = Panel) {
                 Column(Modifier.padding(top = 50.dp)) { QueueOutput(info,"32.50 MB") { clicked = true } }
             }
         } }
+        compose.onNodeWithText("Hi-Res").assertIsDisplayed()
         compose.onNodeWithText("32.50 MB").assertIsDisplayed()
         compose.onNodeWithText("PCM 16 bit · 48 kHz · 立体声").assertIsDisplayed()
         compose.onNodeWithText("蓝牙").assertIsDisplayed()
