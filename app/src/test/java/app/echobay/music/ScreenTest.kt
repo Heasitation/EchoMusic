@@ -557,6 +557,55 @@ class ScreenTest {
         actual.release()
     }
 
+    @Test fun recentTimeoutRetriesOnlyMissingSourceByButtonAndPull() {
+        MockWebServer().use { web ->
+            val good = java.util.concurrent.atomic.AtomicInteger()
+            val slow = java.util.concurrent.atomic.AtomicInteger()
+            web.dispatcher = object : Dispatcher() {
+                override fun dispatch(request: RecordedRequest): MockResponse {
+                    val id = if (request.path!!.contains("/good/")) "good" else "slow"
+                    return MockResponse().setBody("""{"Items":[{"Type":"Audio","Id":"$id","Name":"$id"}],"TotalRecordCount":1}""")
+                }
+            }
+            web.start()
+            fun source(id: String): Emby {
+                val client = okhttp3.OkHttpClient.Builder().addInterceptor { chain ->
+                    val url = chain.request().url
+                    if (url.queryParameter("IncludeItemTypes") == "Audio" &&
+                        url.queryParameter("SortBy") == "DateCreated,SortName") {
+                        if (id == "good") good.incrementAndGet()
+                        else if (slow.incrementAndGet() < 3) throw java.net.SocketTimeoutException()
+                    }
+                    chain.proceed(chain.request())
+                }.build()
+                return Emby(Account(web.url("/$id").toString(),id,id,"test","device"),client)
+            }
+            model.api = combine(listOf(source("good"),source("slow")))
+            val query = Query(Kind.RECENT)
+            val page = model.page(query)
+            compose.setContent { MaterialTheme(colorScheme = theme) { Songs(model,query,null) { _,_ -> } } }
+            fun await(attempt: Int) = compose.waitUntil(15000) {
+                Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
+                slow.get() >= attempt && !page.busy
+            }
+            await(1)
+            compose.onNodeWithText("N02",substring = true).assertIsDisplayed()
+            val original = page.items.single()
+            compose.runOnIdle { model.current = original }
+            compose.onAllNodesWithText("重试").onFirst().performClick()
+            await(2)
+            compose.onNodeWithText("连接或读取超时",substring = true).assertIsDisplayed()
+            Assert.assertEquals(original,page.items.single())
+            compose.onRoot().performTouchInput { swipeDown() }
+            await(3)
+            compose.onNodeWithText("N02",substring = true).assertDoesNotExist()
+            Assert.assertEquals(1,good.get())
+            Assert.assertEquals(3,slow.get())
+            Assert.assertEquals(original,model.current)
+            Assert.assertEquals(2,page.items.distinctBy { it.id }.size)
+        }
+    }
+
     @Test fun countsForEachService() {
         val server = MockWebServer()
         server.dispatcher = object : Dispatcher() {
