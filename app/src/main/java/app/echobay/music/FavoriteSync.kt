@@ -63,15 +63,15 @@ internal class FavoriteSync(private val prefs: SharedPreferences) {
 
     // Each upload pass uses the live profile, never credentials from the journal.
     // An in-flight response must not erase a newer toggle, even when values repeat.
-    suspend fun flush(sources: List<Emby>): Int {
+    suspend fun flush(sources: List<Emby>, current: (Account) -> Boolean = { true }): Int {
         var completed = 0
         for ((key,change) in changes.toMap()) {
             val api = sources.firstOrNull { it.tag == change.owner && it.local == null } ?: continue
-            if (changes[key] !== change) continue
+            if (changes[key] !== change || !current(api.account)) continue
             try {
                 api.favorite(change.entry.id,change.entry.favorite)
                 currentCoroutineContext().ensureActive()
-                if (changes[key] === change) {
+                if (changes[key] === change && current(api.account)) {
                     errors.remove(key)
                     changes.remove(key)
                     sent[key] = change
@@ -80,7 +80,7 @@ internal class FavoriteSync(private val prefs: SharedPreferences) {
                 }
             } catch (e: CancellationException) { throw e }
             catch (e: Exception) {
-                if (changes[key] === change) errors[key] = e.issue(Issue("S04","收藏同步失败")).code
+                if (changes[key] === change && current(api.account)) errors[key] = e.issue(Issue("S04","收藏同步失败")).code
             }
         }
         return completed
