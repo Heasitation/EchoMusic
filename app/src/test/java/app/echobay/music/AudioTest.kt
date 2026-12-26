@@ -4,6 +4,7 @@ import android.os.Looper
 import androidx.media3.common.Player
 import androidx.media3.datasource.okhttp.OkHttpDataSource
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.analytics.AnalyticsListener
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.test.core.app.ApplicationProvider
 import okhttp3.mockwebserver.MockResponse
@@ -21,14 +22,18 @@ import kotlin.math.sin
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [35])
 class AudioTest {
-    private fun sample(): Buffer {
-        val rate = 44100
+    private fun sample(bits: Int): Buffer {
+        val stride = bits / 8
+        val rate = if (bits == 24) 96000 else 44100
         val frames = rate * 3
-        val wav = Buffer().writeUtf8("RIFF").writeIntLe(36 + frames * 2).writeUtf8("WAVE")
+        val wav = Buffer().writeUtf8("RIFF").writeIntLe(36 + frames * stride).writeUtf8("WAVE")
             .writeUtf8("fmt ").writeIntLe(16).writeShortLe(1).writeShortLe(1)
-            .writeIntLe(rate).writeIntLe(rate * 2).writeShortLe(2).writeShortLe(16)
-            .writeUtf8("data").writeIntLe(frames * 2)
-        repeat(frames) { frame -> wav.writeShortLe((600 * sin(frame * 2 * Math.PI * 440 / rate)).toInt()) }
+            .writeIntLe(rate).writeIntLe(rate * stride).writeShortLe(stride).writeShortLe(bits)
+            .writeUtf8("data").writeIntLe(frames * stride)
+        repeat(frames) { frame ->
+            if (bits == 24) wav.writeByte(1)
+            wav.writeShortLe((600 * sin(frame * 2 * Math.PI * 440 / rate)).toInt())
+        }
         return wav
     }
 
@@ -44,8 +49,40 @@ class AudioTest {
         java.nio.ByteBuffer.wrap(header).putInt(18,(96000 shl 12) or (1 shl 9) or (23 shl 4))
         val flac = androidx.media3.common.Format.Builder().setSampleMimeType("audio/flac")
             .setInitializationData(listOf(header)).build()
+        assertEquals(AudioGrade.HI_RES,streamSignal(flac,0,0).grade)
+        assertNull(streamSignal(aac,0,0).grade)
         assertEquals("FLAC · 24 bit · 96 kHz · 立体声",streamDescription(flac))
         assertEquals("FLAC",streamDescription(flac.buildUpon().setInitializationData(listOf(ByteArray(4))).build()))
+    }
+
+    @Test fun atmosPathRequiresRealStreamAndTrackEvidence() {
+        fun input(mime: String) = streamSignal(androidx.media3.common.Format.Builder()
+            .setSampleMimeType(mime).setChannelCount(8).setSampleRate(48000).build(),0,0)
+        val joc = input("audio/eac3-joc")
+        assertEquals(AudioGrade.ATMOS,joc.grade)
+        assertNull(input("audio/eac3").grade)
+        assertNull(input("audio/true-hd").grade)
+        assertTrue(atmosPath(joc.grade,android.media.AudioFormat.ENCODING_PCM_FLOAT).contains("无法确认"))
+        assertTrue(atmosPath(null,android.media.AudioFormat.ENCODING_PCM_FLOAT).isEmpty())
+        assertTrue(atmosPath(joc.grade,android.media.AudioFormat.ENCODING_E_AC3).contains("兼容"))
+        assertEquals("E-AC-3 JOC · 48 kHz · 6 声道",outputDescription(android.media.AudioFormat.ENCODING_E_AC3_JOC,48000,6))
+        assertNull(pcmRate(android.media.AudioFormat.ENCODING_E_AC3_JOC,48000,6))
+    }
+
+    @Test fun automaticOriginalKeepsSpatialAndHighResolutionMusic() {
+        val api = Emby(Account("https://music.example.org","River","2","other","device"))
+        val song = Entry("id","Test","Tide","",null,3000L,false,"M4A","Audio",1,
+            signal = TrackSignal("EAC3",channels = 6,atmos = true))
+        val item = api.media(song,AUTO_QUALITY)
+        assertEquals("true",item.localConfiguration!!.uri.getQueryParameter("Static"))
+        assertTrue(item.mediaMetadata.extras!!.getBoolean("autoOriginal"))
+        assertFalse(api.media(song,DIRECT_QUALITY).mediaMetadata.extras!!.getBoolean("autoOriginal"))
+        assertEquals("320000",api.media(song,320000).localConfiguration!!.uri.getQueryParameter("AudioBitRate"))
+        assertEquals(AudioGrade.ATMOS,item.entry().signal.grade)
+        assertTrue(song.copy(format = "FLAC",signal = TrackSignal("FLAC",depth = 24,rate = 96000)).preferOriginal())
+        assertFalse(song.copy(format = "STRM").preferOriginal())
+        assertFalse(song.copy(signal = TrackSignal("AAC")).preferOriginal())
+        assertEquals(AUTO_QUALITY,api.account.copy(usePortal = true).playbackQuality(320000))
     }
 
     @Test fun sampleRateChangesAndUnknowns() {
@@ -90,14 +127,117 @@ class AudioTest {
         } finally { source.release() }
     }
 
+    @Test fun transientServiceFailureRetriesTheSameDirectStream() {
+        val app = ApplicationProvider.getApplicationContext<TideApp>()
+        MockWebServer().use { server ->
+            server.start()
+            server.enqueue(MockResponse().setResponseCode(503))
+            server.enqueue(MockResponse().setHeader("Content-Type","audio/wav").setBody(sample(16)))
+            val api = Emby(Account(server.url("/music").toString(),"listener","u","sample","phone"))
+            val data = OkHttpDataSource.Factory(Network.streamClient { api.account })
+            val player = ExoPlayer.Builder(app).setMediaSourceFactory(
+                DefaultMediaSourceFactory(data).setLoadErrorHandlingPolicy(PlaybackRetry())).build()
+            val stats = PlaybackDiagnostics()
+            // A single Robolectric idleFor can process PLAYING, BUFFERING and
+            // PLAYING again. Assert on the exact batch that finished the retry.
+            val monitor = PlaybackMonitor(stats)
+            var firstStart: PlaybackSummary? = null
+            player.addAnalyticsListener(object : AnalyticsListener by monitor {
+                override fun onEvents(player: Player, events: AnalyticsListener.Events) {
+                    monitor.onEvents(player,events)
+                    if (firstStart == null && player.isPlaying) firstStart = stats.summary.value
+                }
+            })
+            try {
+                val track = Entry("a","Test","Tide","",null,3000,false,"WAV","Audio",1)
+                player.setMediaItem(api.media(track,DIRECT_QUALITY))
+                player.prepare()
+                player.play()
+                val main = shadowOf(Looper.getMainLooper())
+                for (tick in 0..500) {
+                    main.idleFor(Duration.ofMillis(20))
+                    if (player.isPlaying || player.playerError != null) break
+                    Thread.sleep(8)
+                }
+                assertNull(player.playerError)
+                assertTrue(player.isPlaying)
+                assertEquals(2,server.requestCount)
+                val first = server.takeRequest()
+                assertEquals("true",first.requestUrl!!.queryParameter("Static"))
+                assertEquals(first.path,server.takeRequest().path)
+                val atStart = checkNotNull(firstStart)
+                assertEquals(1,atStart.starts.size)
+                assertEquals(0,atStart.stalls)
+                assertEquals(0,atStart.errors)
+                assertEquals(0,stats.summary.value.errors)
+            } finally { player.release() }
+        }
+    }
+
+    // Reproducible transport fixture, not a hardware timing assertion. Alternate cold
+    // and warm switches so player/JIT warmup does not always favor the same group.
+    @Test fun measureSwitchToPlayingWithDelayedHeaders() {
+        val app = ApplicationProvider.getApplicationContext<TideApp>()
+        MockWebServer().use { server ->
+            server.start()
+            val cache = QueueCache(app)
+            cache.configure(BufferOptions(16,true))
+            val api = Emby(Account(server.url("/music").toString(),"listener","u","sample","phone"))
+            val player = ExoPlayer.Builder(app).setMediaSourceFactory(
+                DefaultMediaSourceFactory(cache.playback { "bench" })).build()
+            val main = shadowOf(Looper.getMainLooper())
+            val cold = mutableListOf<Long>()
+            val warm = mutableListOf<Long>()
+            val wav = sample(16).readByteString()
+            try {
+                repeat(42) { n ->
+                    val hit = n % 4 in 1..2
+                    val item = api.media(Entry("$n","Test","Tide","",null,3000,false,"WAV","Audio",1),0)
+                    cache.clear(null)
+                    server.enqueue(MockResponse().setHeader("Content-Type","audio/wav")
+                        .setHeadersDelay(80,java.util.concurrent.TimeUnit.MILLISECONDS)
+                        .setBody(Buffer().write(wav)))
+                    if (hit) kotlinx.coroutines.runBlocking {
+                        val next = PendingAudio("s$n",item.localConfiguration!!.uri)
+                        assertEquals(wav.size.toLong(),cache.warm("bench",next,512*1024L))
+                    }
+                    val start = System.nanoTime()
+                    player.setMediaItem(item)
+                    player.prepare()
+                    player.play()
+                    while (!player.isPlaying && player.playerError == null &&
+                        System.nanoTime() - start < 5_000_000_000L) {
+                        main.idleFor(Duration.ofMillis(5))
+                        Thread.sleep(3)
+                    }
+                    val elapsed = (System.nanoTime() - start) / 1_000_000
+                    assertNull(player.playerError)
+                    assertTrue(player.isPlaying)
+                    if (n >= 2) (if (hit) warm else cold).add(elapsed)
+                }
+                assertEquals(42,server.requestCount)
+                assertEquals(20,cold.size)
+                assertEquals(20,warm.size)
+                println("Switch benchmark in ms, header delay 80 ms, n=20 per group: " +
+                    "cold P95=${cold.sorted()[18]}, warm P95=${warm.sorted()[18]}")
+            } finally {
+                player.release()
+                cache.clear(null)
+            }
+        }
+    }
+
     @Test fun nativeUnavailableFallsBackToSystem() = playWav(Engine.AAUDIO)
     @Test fun directUnavailableFallsBackToSystem() = playWav(Engine.DIRECT)
     @Test fun exoplayerBuffersAudioFromUniversalEndpoint() = playWav(Engine.TRACK)
     @Test fun fixedRateWavReachesAudioTrack() = playWav(Engine.TRACK,48000)
 
-    private fun playWav(engine: Engine, rate: Int = 0) {
+    @Test fun packed24ReachesFloatOutput() = playWav(Engine.TRACK,bits = 24)
+    @Test fun fixedRateStillResamples24BitAudio() = playWav(Engine.TRACK,48000,24)
+
+    private fun playWav(engine: Engine, rate: Int = 0, bits: Int = 16) {
         val server = MockWebServer()
-        server.enqueue(MockResponse().setHeader("Content-Type", "audio/wav").setBody(sample()))
+        server.enqueue(MockResponse().setHeader("Content-Type", "audio/wav").setBody(sample(bits)))
         server.start()
         val api = Emby(Account(server.url("/music").toString(), "listener", "u", "sample", "phone"))
         val data = OkHttpDataSource.Factory(Network.streamClient { api.account })
@@ -128,12 +268,19 @@ class AudioTest {
             }
             assertTrue(app.output.snapshot("different-track").output.isEmpty())
             val info = app.output.snapshot()
-            assertTrue(info.toString(), info.stream.contains("44.1 kHz"))
-            assertEquals(if (rate == 0) "PCM 16 bit · 44.1 kHz · 单声道" else "PCM 16 bit · 48 kHz · 单声道",info.output)
-            assertEquals(44100,info.decodedHz)
-            assertEquals(if (rate == 0) 44100 else rate,info.outputHz)
-            assertEquals(if (rate == 0) "705 kbps" else "768 kbps",info.pcmBitrate)
-            if (rate != 0) assertEquals("有 · 44.1 kHz → 48 kHz",info.conversion)
+            val inputHz = if (bits == 24) 96000 else 44100
+            assertTrue(info.toString(), info.stream.contains(if (bits == 24) "96 kHz" else "44.1 kHz"))
+            if (bits == 24) assertEquals(AudioGrade.HI_RES,info.streamGrade)
+            val floating = bits == 24 && rate == 0
+            assertEquals(when {
+                floating -> "PCM 32 bit 浮点 · 96 kHz · 单声道"
+                rate == 0 -> "PCM 16 bit · 44.1 kHz · 单声道"
+                else -> "PCM 16 bit · 48 kHz · 单声道"
+            },info.output)
+            assertEquals(inputHz,info.decodedHz)
+            assertEquals(if (rate == 0) inputHz else rate,info.outputHz)
+            assertEquals(if (floating) "3072 kbps" else if (rate == 0) "705 kbps" else "768 kbps",info.pcmBitrate)
+            if (rate != 0) assertEquals(if (bits == 24) "有 · 96 kHz → 48 kHz" else "有 · 44.1 kHz → 48 kHz",info.conversion)
             assertEquals("AudioTrack",info.engine)
             assertEquals(engine != Engine.TRACK,info.fallback.isNotEmpty())
             player.pause()

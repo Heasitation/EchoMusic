@@ -2,8 +2,8 @@
 package app.echobay.music
 
 import android.content.Context
-import android.net.ConnectivityManager
-import android.net.NetworkCapabilities
+import kotlinx.coroutines.channels.awaitClose
+import okhttp3.Call
 import android.net.Uri
 import androidx.media3.common.*
 import androidx.media3.common.util.UriUtil
@@ -42,6 +42,45 @@ internal fun upcoming(player: Player, count: Int): List<PendingAudio> {
     return result
 }
 
+// Auto prefetch uses only a prefix. Even a large disk budget must not imply a
+// multi-gigabyte speculative transfer. Metered routes have a separate hard cap.
+internal fun BufferOptions.prefixBytes(metered: Boolean): Long {
+    val kib = when (mb) {
+        0 -> 0
+        16 -> 128
+        32 -> 256
+        64 -> 384
+        256 -> 448
+        512 -> 512
+        1024 -> 576
+        2048 -> 640
+        4096 -> 768
+        else -> 256
+    }
+    return (if (metered) minOf(kib,128) else kib) * 1024L
+}
+
+internal fun canWarmNext(playing: Boolean, loading: Boolean, buffered: Long, remaining: Long): Boolean =
+    playing && !loading && (remaining < 0 || remaining > 3000) &&
+        (buffered >= 12000 || remaining > 3000 && buffered >= remaining)
+
+// Include manifest and nested portal lookups in the same cancellation boundary.
+internal class WarmCalls(private val client: OkHttpClient) : Call.Factory {
+    private var stopped = false
+    private val calls = mutableListOf<Call>()
+    override fun newCall(request: Request) = track(client.newCall(
+        request.newBuilder().tag(WarmCalls::class.java,this).build()))
+    @Synchronized fun track(call: Call): Call {
+        if (stopped) call.cancel() else calls.add(call)
+        return call
+    }
+    @Synchronized fun cancel() {
+        stopped = true
+        calls.forEach { it.cancel() }
+        calls.clear()
+    }
+}
+
 internal class QueueCache(private val app: TideApp, private val client: OkHttpClient = app.client) {
     private val previous = app.prefs.getInt("aheadMB",-1)
     private val wifi = app.prefs.getBoolean("wifiOnly",true)
@@ -66,6 +105,8 @@ internal class QueueCache(private val app: TideApp, private val client: OkHttpCl
     private data class Slot(val session: String, val audio: AudioPrefix)
     private val blocks = linkedMapOf<Pair<String,Uri>,Slot>()
     @Volatile private var generation = 0L
+    @Volatile private var warming: WarmCalls? = null
+    private val changes = MutableStateFlow(0L)
     private var pausedFor: String? = null
     private var lowUntil = 0L
 
@@ -81,12 +122,6 @@ internal class QueueCache(private val app: TideApp, private val client: OkHttpCl
         MemoryAudioSource(network.createDataSource(),app.output::rememberSize) { uri ->
             synchronized(blocks) { blocks[account to uri]?.audio }
         }
-    }
-
-    private fun allowed(): Boolean {
-        if (!options.value.wifiOnly) return true
-        val cm = app.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
-        return cm.getNetworkCapabilities(cm.activeNetwork)?.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) == true
     }
 
     private fun used() = blocks.values.sumOf { it.audio.size }
@@ -129,6 +164,7 @@ internal class QueueCache(private val app: TideApp, private val client: OkHttpCl
     }
 
     fun pressure() {
+        warming?.cancel()
         lowUntil = android.os.SystemClock.elapsedRealtime() + 30_000
         if (options.value.mb <= 64) {
             clear(null)
@@ -137,33 +173,35 @@ internal class QueueCache(private val app: TideApp, private val client: OkHttpCl
     }
 
     fun clear(session: String?) {
+        warming?.cancel()
         synchronized(blocks) {
             generation++
             pausedFor = session
             discard()
             status.value = BufferState(limitMb = status.value.limitMb)
+            changes.value = generation
         }
     }
 
-    private fun manifest(uri: Uri): HlsPlaylist? {
+    private fun manifest(uri: Uri, calls: WarmCalls?): HlsPlaylist? {
         val req = Request.Builder().url(uri.toString()).build()
-        return background.newCall(req).execute().use { response ->
+        return (calls ?: background).newCall(req).execute().use { response ->
             val body = response.body ?: return@use null
-            if (!response.isSuccessful || body.source().request(512001)) return@use null
+            if (!response.isSuccessful || body.source().request(if (calls == null) 512001L else 65537L)) return@use null
             HlsPlaylistParser().parse(uri, body.byteStream())
         }
     }
 
-    private fun parts(uri: Uri): List<Uri> {
+    private fun parts(uri: Uri, calls: WarmCalls?): List<Uri> {
         if (uri.lastPathSegment?.endsWith(".m3u8",true) != true) return listOf(uri)
         fun local(other: Uri) = other.scheme == uri.scheme && other.authority == uri.authority
-        val first = manifest(uri)
+        val first = manifest(uri,calls)
         val list = if (first is HlsMultivariantPlaylist) {
             val variant = first.variants.firstOrNull()?.url?.takeIf(::local) ?: return emptyList()
-            manifest(variant)
+            manifest(variant,calls)
         } else first
         if (list !is HlsMediaPlaylist) return emptyList()
-        return list.segments.take(3).flatMap { listOfNotNull(it.initializationSegment,it) }
+        return list.segments.take(if (calls == null) 3 else 1).flatMap { listOfNotNull(it.initializationSegment,it) }
             .filter { !it.hasGapTag && it.byteRangeOffset == 0L && it.fullSegmentEncryptionKeyUri == null }
             .map { UriUtil.resolveToUri(list.baseUri,it.url) }.filter(::local).distinct()
     }
@@ -215,7 +253,8 @@ internal class QueueCache(private val app: TideApp, private val client: OkHttpCl
 
     internal suspend fun buffer(owner: String, uri: Uri, session: String = uri.toString(),
                                 capacity: Long = state.value.limitMb * MB,
-                                epoch: Long = generation): Long = withContext(Dispatchers.IO) {
+                                epoch: Long = generation, calls: WarmCalls? = null,
+                                prefixLimit: Long = Long.MAX_VALUE): Long = withContext(Dispatchers.IO) {
         if (!uri.isNetworkAudio) return@withContext 0L
         lock.withLock {
             var loaded = 0L
@@ -228,8 +267,8 @@ internal class QueueCache(private val app: TideApp, private val client: OkHttpCl
                 else bound-occupied
             if (disk) status.update { it.copy(spaceLimited = available < MB && bound-occupied >= MB) }
             if (available <= 0) return@withLock 0L
-            val allowance = minOf(available, bound/2)
-            for (part in parts(uri)) {
+            val allowance = minOf(available, bound/2, prefixLimit)
+            for (part in parts(uri,calls)) {
                 ensureActive()
                 if (loaded >= allowance || epoch != generation) break
                 val key = owner to part
@@ -238,10 +277,15 @@ internal class QueueCache(private val app: TideApp, private val client: OkHttpCl
                     loaded += saved.audio.size
                     continue
                 }
-                val source = (if (disk) diskFetch else fetch).createDataSource()
+                val source = (if (calls != null) OkHttpDataSource.Factory(calls)
+                    else if (disk) diskFetch else fetch).createDataSource()
                 try {
-                    val spec = DataSpec(part)
+                    val spec = if (calls == null) DataSpec(part) else DataSpec.Builder().setUri(part)
+                        .setHttpRequestHeaders(mapOf("Range" to "bytes=0-${allowance-loaded-1}")).build()
                     val length = source.open(spec)
+                    val range = source.responseHeaders.entries.firstOrNull { it.key.equals("Content-Range",true) }
+                        ?.value?.firstOrNull()
+                    if (range != null && !range.startsWith("bytes 0-",true)) break
                     val mime = source.responseHeaders.entries.firstOrNull { it.key.equals("Content-Type",true) }
                         ?.value?.firstOrNull().orEmpty()
                     if (mime.startsWith("text/") || mime.contains("json") || mime.contains("mpegurl",true)) break
@@ -262,48 +306,78 @@ internal class QueueCache(private val app: TideApp, private val client: OkHttpCl
         }
     }
 
-    private data class Plan(val owner: String, val current: String?, val entries: List<PendingAudio>, val generation: Long)
-    suspend fun follow(player: Player) {
-        flow {
-            var tick = 0
-            while (currentCoroutineContext().isActive) {
-                if (tick++ % 5 == 0) measure()
-                val account = app.api?.account
-                val current = player.currentMediaItem?.mediaMetadata?.extras?.getString("session")
-                val canLoad = account != null && current != null && current != pausedFor && player.isPlaying &&
-                    player.playbackState == Player.STATE_READY && state.value.limitMb > 0 &&
-                    android.os.SystemClock.elapsedRealtime() >= lowUntil && allowed()
-                val lookAhead = if (options.value.mb > 64) 1024 else 128
-                val entries = if (canLoad) upcoming(player, minOf(player.mediaItemCount,lookAhead)) else emptyList()
-                emit(Plan(account?.keyId.orEmpty(),current,entries,generation))
-                delay(800)
+    internal suspend fun warm(owner: String, item: PendingAudio, limit: Long, epoch: Long = generation): Long =
+        coroutineScope {
+            val calls = WarmCalls(background)
+            warming = calls
+            // Coroutine cancellation alone cannot interrupt OkHttp's blocking body read.
+            val guard = launch(start = CoroutineStart.UNDISPATCHED) {
+                try { awaitCancellation() } finally { calls.cancel() }
             }
+            try {
+                buffer(owner,item.uri,item.session,epoch = epoch,calls = calls,prefixLimit = limit)
+            } catch (failure: java.io.IOException) {
+                // OkHttp reports Call.cancel() as an IOException. Propagating it
+                // as a load failure would also cancel the replacement plan.
+                currentCoroutineContext().ensureActive()
+                throw failure
+            } finally {
+                guard.cancel()
+                if (warming === calls) warming = null
+            }
+        }
+
+    private data class Plan(val owner: String, val current: String?, val next: PendingAudio?,
+                            val link: LinkState, val generation: Long, val allowed: Boolean)
+
+    // Keep Media3 in charge of active loading. Reuse the same prefix that will
+    // satisfy playback and seeks, with no second parallel playlist preloader.
+    suspend fun follow(player: Player, links: StateFlow<LinkState>) {
+        val events = callbackFlow {
+            val listener = object : Player.Listener {
+                override fun onEvents(player: Player, events: Player.Events) { trySend(Unit) }
+            }
+            player.addListener(listener)
+            val poll = launch {
+                var tick = 0
+                while (isActive) {
+                    if (tick++ % 8 == 0) measure()
+                    trySend(Unit)
+                    delay(500)
+                }
+            }
+            awaitClose { poll.cancel(); player.removeListener(listener) }
+        }.conflate()
+        var failed: Plan? = null
+        combine(events,links,changes) { _,link,_ ->
+            val current = player.currentMediaItem?.mediaMetadata?.extras?.getString("session")
+            val account = app.api?.account
+            val allowed = current != null && account != null && current != pausedFor &&
+                state.value.limitMb > 0 && android.os.SystemClock.elapsedRealtime() >= lowUntil &&
+                link.permits(options.value.wifiOnly) && canWarmNext(player.isPlaying,player.isLoading,
+                    player.bufferedPosition - player.currentPosition,player.duration - player.currentPosition)
+            val next = if (current == null) null else upcoming(player,1).singleOrNull()
+            Plan(account?.keyId.orEmpty(),current,next,link,generation,allowed)
         }.distinctUntilChanged().collectLatest { plan ->
-            if (plan.current == null) {
-                synchronized(blocks) { discard(); publish() }
-                return@collectLatest
-            }
-            if (plan.entries.isEmpty()) return@collectLatest
-            delay(600)
-            val keep = plan.entries.map { it.session }.toSet() + plan.current
             synchronized(blocks) {
-                discard(keep)
+                discard(setOfNotNull(plan.current,plan.next?.session))
                 publish()
             }
-            for (item in plan.entries) {
-                if (item.session in status.value.ready) continue
-                if (status.value.bytes >= status.value.limitMb * MB) break
-                if (generation != plan.generation || plan.owner != app.api?.account?.keyId || !allowed()) break
-                status.update { it.copy(loading = item.session) }
-                try {
-                    val bytes = buffer(plan.owner,item.uri,item.session,epoch = plan.generation)
-                    if (bytes > 0 && generation == plan.generation)
-                        status.update { it.copy(ready = it.ready + item.session) }
-                } catch (e: CancellationException) { throw e }
-                catch (_: Exception) { /* Playback falls back to the normal network request. */ }
-                finally { status.update { it.copy(loading = null) } }
-                if (status.value.spaceLimited) break
-            }
+            val next = plan.next ?: return@collectLatest
+            if (!plan.allowed || plan == failed || next.session in status.value.ready) return@collectLatest
+            delay(350)
+            if (generation != plan.generation || plan.owner != app.api?.account?.keyId ||
+                plan.link != links.value || !player.isPlaying || player.isLoading ||
+                next != upcoming(player,1).singleOrNull()) return@collectLatest
+            status.update { it.copy(loading = next.session) }
+            try {
+                val bytes = warm(plan.owner,next,options.value.prefixBytes(plan.link.metered),plan.generation)
+                if (bytes > 0 && generation == plan.generation)
+                    status.update { it.copy(ready = it.ready + next.session) }
+                else failed = plan
+            } catch (e: CancellationException) { throw e }
+            catch (_: Exception) { failed = plan }
+            finally { status.update { it.copy(loading = null) } }
         }
     }
 }

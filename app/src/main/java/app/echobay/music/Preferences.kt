@@ -43,6 +43,8 @@ import androidx.compose.foundation.selection.selectable
         Text(if (config.mb > 64) "使用本机存储，按需缓存，保留至少 512 MB 可用空间。"
              else "自动及 64 MB 以下使用运行内存，内存紧张时自动缩减。",
              color = Soft, fontSize = 12.sp, lineHeight = 17.sp)
+        if (config.mb != 0) Text("缓冲充足后仅预取下一首前 ${config.prefixBytes(false)/1024} KiB，计费网络最多 128 KiB。",
+            color = Soft,fontSize = 12.sp,lineHeight = 17.sp)
         Spacer(Modifier.height(10.dp))
         listOf(listOf(0,-1,16,32,64),listOf(256,512,1024,2048,4096)).forEach { sizes ->
             Row(Modifier.fillMaxWidth().padding(vertical = 4.dp),horizontalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -74,6 +76,18 @@ import androidx.compose.foundation.selection.selectable
     ToggleSetting("左右滑动切歌","在迷你播放器的封面和歌名区域，或播放页的封面、歌名和歌手上左滑下一首，右滑上一首。",model.swipeTracks,model::enableSwipe)
     ToggleSetting("在线歌词","缺少同步歌词时用歌名、艺人、专辑和时长查询 LRCLIB。未命中会继续搜索，可在播放页的更多菜单中重试。",model.onlineLyrics, model::allowOnline)
     DesktopLyricSettings()
+    val metrics by model.getApplication<TideApp>().diagnostics.summary.collectAsState()
+    Column(Modifier.fillMaxWidth().padding(horizontal = 20.dp,vertical = 12.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        Line("本次运行 · 播放诊断",17,bold = true)
+        val recovery = if (metrics.errors == 0) "暂无错误" else
+            "错误 ${metrics.errors} 次 · 恢复 ${metrics.recovered * 100 / metrics.errors}% · 最近 P${metrics.lastCode}"
+        Text(listOf(metrics.latency("起播",metrics.starts),metrics.latency("切歌",metrics.switches),
+            "播放卡顿　${metrics.stalls} 次 · 已累计 ${metrics.stalledMs} ms",recovery).joinToString("\n"),
+            color = White,fontSize = 13.sp,lineHeight = 21.sp)
+        Text("仅本机内存统计。耗时截至播放器进入播放状态，满 20 次后显示最近最多 100 次的 P95。卡顿时长在结束后计入。",
+            color = Soft,fontSize = 12.sp,lineHeight = 17.sp)
+    }
     if (model.supportsQuality()) {
         HorizontalDivider(Modifier.padding(18.dp),color = White.copy(.1f))
         Line("播放音质",17,bold = true,modifier = Modifier.padding(horizontal = 20.dp))

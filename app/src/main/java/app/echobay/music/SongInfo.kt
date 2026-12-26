@@ -33,6 +33,8 @@ class SongInfo(val item: JSONObject = JSONObject(), val artist: JSONObject? = nu
         return fileSize(signal.bytes.takeIf { it > 0 } ?: song.signal.bytes).ifBlank { "未知" }
     }
 
+    internal fun grade(song: Entry) = signal.fillFrom(song.signal).grade
+
     fun original(song: Entry): String {
         val data = signal.fillFrom(song.signal)
         val estimate = if (pointer(song)) 0 else averageBits(data.bytes,song.duration)
@@ -53,6 +55,7 @@ class SongInfo(val item: JSONObject = JSONObject(), val artist: JSONObject? = nu
             "时长" to song.duration.takeIf { it > 0 }?.let { durationString(it) }.orEmpty(),
             "文件大小" to sizeLabel(song),
             "流派" to item.names("Genres").ifEmpty { song.genres }.joinToString(" / "),
+            "音源规格" to grade(song)?.description.orEmpty(),
             "原曲音频" to original(song),
             "听过" to (item.optJSONObject("UserData")?.optInt("PlayCount") ?: song.plays).takeIf { it > 0 }?.let { "$it 次" }.orEmpty())
         val credits = mutableMapOf<String,MutableSet<String>>()

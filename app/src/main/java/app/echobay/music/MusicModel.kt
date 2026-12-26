@@ -337,7 +337,7 @@ class MusicModel(application: Application) : AndroidViewModel(application), Play
             launch {
                 if (provider.local != null) {
                     if (details.get(key) == null) {
-                        val local = readLocalSignal(app,id) ?: return@launch
+                        val local = provider.local.inspect(id) ?: return@launch
                         ensureActive()
                         info = SongInfo(local = local)
                         details.put(key,info)
@@ -420,21 +420,22 @@ class MusicModel(application: Application) : AndroidViewModel(application), Play
 
     fun supportsQuality(song: Entry? = current): Boolean {
         val server = api ?: return false
-        if (song == null) return server.leaves.any { it.local == null }
+        if (song == null) return server.leaves.any { it.local == null && !it.account.portalMusic }
         val source = if (server.sources.isEmpty()) server else server.routes[song.id.substringBefore(':')] ?: return false
-        return source.local == null
+        return source.local == null && !source.account.portalMusic
     }
 
     var shuffled by mutableStateOf(false)
     var repeat by mutableIntStateOf(0)
     var trackIndex by mutableIntStateOf(0)
-    var queue by mutableStateOf<List<Entry>>(emptyList())
+    var queue by mutableStateOf<List<Entry>>(emptyList(),referentialEqualityPolicy())
     var failure by mutableStateOf<String?>(null)
     var expanded by mutableStateOf(false)
     var sleepUntil by mutableLongStateOf(0)
     private var timer: Job? = null
     private var previousRetry = ""
     private var queueBuild: Job? = null
+    private var searchPlay: Job? = null
     internal val libraryChanges = mutableMapOf<String,Int>()
     internal var libraryVersion = 0
         private set
@@ -719,26 +720,68 @@ class MusicModel(application: Application) : AndroidViewModel(application), Play
         if (server.origin(song.id).local != null) revision++
     }
 
+    internal fun playSearch(songs: List<Entry>, row: Entry, choice: Entry, shuffle: Boolean) {
+        val active = api ?: return
+        searchPlay?.cancel()
+        searchPlay = viewModelScope.launch {
+            val (index,mixed) = withContext(Dispatchers.Default) {
+                val i = songs.indexOfFirst { it.id == row.id }
+                i to songs.indices.any { n ->
+                    val tag = (if (i == n) choice else songs[n]).id.substringBefore(':')
+                    if (active.sources.isEmpty()) tag != active.tag else tag !in active.routes
+                }
+            }
+            if (index < 0 || active !== api) return@launch
+            if (mixed) {
+                selectMode(SourceMode.ALL)
+                if (api?.sources.isNullOrEmpty()) return@launch
+                toast("已切换到聚合播放")
+            }
+            val server = api ?: return@launch
+            val resolved = withContext(Dispatchers.Default) {
+                songs.mapIndexed { n, entry ->
+                    ensureActive()
+                    server.forPlayback(if (n == index) choice else entry) ?: return@withContext null
+                }
+            } ?: return@launch
+            if (server !== api) return@launch
+            searchPlay = null
+            play(resolved,index,shuffle)
+            expanded = true
+        }
+    }
+
     fun play(items: List<Entry>, index: Int, shuffle: Boolean = false) {
+        searchPlay?.cancel()
         val server = api ?: return
         val p = player ?: run { attach(); toast("正在连接播放器，请稍后点播"); return }
-        if (index !in items.indices || items.any { it.type != "Audio" }) return
+        if (index !in items.indices || items[index].type != "Audio") return
         previousRetry = ""
         failure = null
-        app.art.warm(items[index].artwork)
         queueBuild?.cancel()
         val bitrate = quality
-        queueBuild = pageScope.launch {
-            val media = if (items.size < 100) items.map { server.media(it,bitrate) }
+        val target = if (p is MediaController) app.controls.player ?: p else p
+        val mode = when {
+            shuffle -> QueueMode.RANDOM
+            p.shuffleModeEnabled -> QueueMode.ORDER
+            else -> QueueMode.current(false,p.repeatMode)
+        }
+        // Once the service has started playing, closing the activity must not
+        // cancel the remaining rows. Source switches still cancel queueBuild.
+        val serviceBuild = items.size >= LARGE_QUEUE && target !== p
+        val scope = if (serviceBuild) app.work else pageScope
+        queueBuild = scope.launch {
+            val rows = if (items.size < 100) items.takeIf { list -> list.all { it.type == "Audio" } }
                 else withContext(Dispatchers.Default) {
-                    items.map { ensureActive(); server.media(it,bitrate) }
+                    items.toList().takeIf { list -> list.all { it.type == "Audio" } }
                 }
-            if (server !== api || player !== p) return@launch
-            if (shuffle) p.useMode(QueueMode.RANDOM)
-            else if (p.shuffleModeEnabled) p.useMode(QueueMode.ORDER)
-            p.setMediaItems(media, index, 0)
-            p.prepare()
-            p.play()
+            if (rows == null) return@launch
+            var handedOff = false
+            target.startQueue(server,rows,index,bitrate,mode,started = { handedOff = true }) {
+                if (serviceBuild) app.api === server && target === app.controls.player &&
+                    (handedOff || (viewModelScope.isActive && player === p))
+                else server === api && player === p && (target === p || target === app.controls.player)
+            }
         }
     }
 
@@ -774,7 +817,7 @@ class MusicModel(application: Application) : AndroidViewModel(application), Play
 
     fun canTranscode(): Boolean {
         val source = api ?: return false
-        val song = current ?: return source.leaves.any { it.local == null && it.account.canTranscodeAudio }
+        val song = current ?: return source.leaves.any { it.local == null && !it.account.portalMusic && it.account.canTranscodeAudio }
         return supportsQuality(song) && source.origin(song.id).account.canTranscodeAudio
     }
 
@@ -796,6 +839,14 @@ class MusicModel(application: Application) : AndroidViewModel(application), Play
     fun changeQuality(value: Int) {
         if (!supportsQuality() || (value != AUTO_QUALITY && value != DIRECT_QUALITY &&
                 (value !in aacRates || !canTranscode()))) return
+        val building = queueBuild
+        if (building?.isActive == true) {
+            pageScope.launch {
+                building.join()
+                if (queueBuild === building && !building.isCancelled) changeQuality(value)
+            }
+            return
+        }
         if (quality == value && player?.playerError == null) return
         quality = value
         app.prefs.edit().putInt("quality", value).apply()
@@ -833,13 +884,14 @@ class MusicModel(application: Application) : AndroidViewModel(application), Play
 
     private fun sync(p: Player, rebuild: Boolean) {
         if (api == null) return
-        if (rebuild) queue = List(p.mediaItemCount) { p.getMediaItemAt(it).entry() }
+        if (rebuild) queue = QueueRows(p.currentTimeline)
         val song = p.currentMediaItem?.entry()
         if (song?.id != current?.id) {
             if (song != null) prepareSong(song) else resetSong()
         }
         current = song
-        if (p.hasNextMediaItem()) app.art.warm(queue.getOrNull(p.nextMediaItemIndex)?.artwork)
+        if (p.isPlaying && !p.isLoading && p.hasNextMediaItem())
+            app.art.warm(queue.getOrNull(p.nextMediaItemIndex)?.artwork)
         trackIndex = p.currentMediaItemIndex
         audible = p.isPlaying
         playing = p.playWhenReady && p.playbackState != Player.STATE_ENDED && p.playerError == null
@@ -863,21 +915,24 @@ class MusicModel(application: Application) : AndroidViewModel(application), Play
             }
             return
         }
-        if (key != previousRetry && error.errorCode in listOf(
-                PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED,
+        val original = app.output.playbackError(key)?.takeIf { it.errorCode == error.errorCode } ?: error
+        if (key != previousRetry && original.connectionFailure() &&
+            original.errorCode in listOf(PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED,
                 PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_TIMEOUT)) {
             previousRetry = key
             viewModelScope.launch {
                 delay(2000)
                 if (p.playerError != null && p.currentMediaItem?.mediaMetadata?.extras?.getString("session") == key) {
                     val provider = current?.let { api?.origin(it.id) }
-                    if (provider != null && chooseAutomaticLine(provider,key)) return@launch
-                    if (p.playerError != null && p.currentMediaItem?.mediaMetadata?.extras?.getString("session") == key) p.prepare()
+                    if (provider != null && p.playWhenReady && chooseAutomaticLine(provider,key)) return@launch
+                    if (p.playerError != null && p.currentMediaItem?.mediaMetadata?.extras?.getString("session") == key) {
+                        failure = original.playbackMessage(supportsQuality())
+                        expanded = true
+                    }
                 }
             }
         } else {
-            val original = app.output.playbackError(key)?.takeIf { it.errorCode == error.errorCode }
-            failure = (original ?: error).playbackMessage(supportsQuality())
+            failure = original.playbackMessage(supportsQuality())
             expanded = true
         }
     }
@@ -886,7 +941,7 @@ class MusicModel(application: Application) : AndroidViewModel(application), Play
 @Stable
 class Collection(val query: Query) {
     var locateRequest by mutableIntStateOf(0)
-    var items by mutableStateOf<List<Entry>>(emptyList())
+    var items by mutableStateOf<List<Entry>>(emptyList(),referentialEqualityPolicy())
     var variants by mutableStateOf<Map<String,List<Entry>>>(emptyMap())
         private set
     var albums by mutableStateOf<List<Entry>>(emptyList())
@@ -982,9 +1037,17 @@ class Collection(val query: Query) {
         scanSources = api.leaves.associate { it.tag to ScanSource() }
         val collected = ArrayList<Entry>()
         try {
+            if (items.isEmpty() && !hydrated && !manual) {
+                val preview = model.library.read(api.libraryCacheKey,query)
+                if (serial != request || api !== model.api) throw CancellationException()
+                if (preview != null) {
+                    items = preview.items
+                    total = preview.total
+                }
+            }
             includeViews = includeViews || manual
             var published = 0
-            api.scanLibrary(includeViews,model.library,refresh,restart).collect { batch ->
+            api.scanLibrary(includeViews,model.library,refresh,restart,model.getApplication<TideApp>()::awaitPlaybackHeadroom).collect { batch ->
                 ensureActive()
                 if (serial != request || api !== model.api) throw CancellationException()
                 val before = scanSources.getValue(batch.tag)
@@ -1005,7 +1068,9 @@ class Collection(val query: Query) {
                 // Expose useful batches immediately without re-sorting the entire library per request.
                 if (!hasFullIndex && collected.size > items.size &&
                     (published == 0 || collected.size - published >= 800)) {
-                    items = collected.toList()
+                    val snapshot = withContext(Dispatchers.Default) { collected.toList() }
+                    if (serial != request || api !== model.api) throw CancellationException()
+                    items = snapshot
                     letters = null
                     variants = emptyMap()
                     published = collected.size

@@ -109,7 +109,10 @@ private val OutputInfo.resampling: String? get() = when {
                 Spec("文件大小",size)
             }
             if (hasPlayback) AudioGroup("播放与解码") {
+                Spec("输入规格",info.streamGrade?.description)
                 Spec("实际输入",stream)
+                Spec("全景声路径",info.atmosPath)
+                Spec("空间音频",info.spatial)
                 if (info.streamBytes > 0 && fileSize(info.streamBytes) != size)
                     Spec("流大小",fileSize(info.streamBytes))
                 Spec("解码输出",info.decoded)

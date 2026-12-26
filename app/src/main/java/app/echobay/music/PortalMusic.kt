@@ -15,7 +15,6 @@ import org.json.JSONObject
 import java.io.IOException
 
 internal fun knownPortal(base: String) = base.toHttpUrlOrNull()?.host == "ccemby.eu.org"
-internal val Account.portalMusic get() = usePortal || knownPortal(base)
 // Keep old route-per-song snapshots out of both individual and mixed libraries.
 internal const val PORTAL_CACHE_SUFFIX = "|portal-tracks-v3"
 internal val Emby.libraryCacheKey get() = if (leaves.any { it.account.portalMusic })
@@ -120,12 +119,13 @@ internal class PortalMusic(private val api: Emby) {
 
     // A scan owns its own cursor. Browsing, resource counts and searches must
     // never reset the pending collections or count a collection as one song.
-    suspend fun scan(journal: ScanJournal?, emit: suspend (List<Entry>) -> Unit) {
+    suspend fun scan(journal: ScanJournal?, headroom: suspend () -> Unit = {}, emit: suspend (List<Entry>) -> Unit) {
         val result = Results()
         var expected = 0
         var consumed = 0
         val previous = journal?.restore("portal").orEmpty()
         if (previous.isNotEmpty()) {
+            headroom()
             val response = catalog(previous.size)
             val ids = response.rows("items").map { it.text("id") }
             if (ids == previous.last().ids) {
@@ -144,6 +144,7 @@ internal class PortalMusic(private val api: Emby) {
         }
         while (true) {
             currentCoroutineContext().ensureActive()
+            headroom()
             val response = catalog(result.page++)
             val data = response.optJSONArray("items") ?: throw ApiFailure(502,"音乐目录返回格式异常")
             expected = maxOf(expected,response.optInt("totalCount",-1))
@@ -163,6 +164,7 @@ internal class PortalMusic(private val api: Emby) {
             // The list sometimes embeds tracks, sometimes needs one call per
             // collection. Bound concurrent requests and merge in server order.
             for (group in pending.chunked(4)) {
+                headroom()
                 currentCoroutineContext().ensureActive()
                 val items = coroutineScope { group.map { async { detail(it) } }.awaitAll() }
                 group.forEachIndexed { index,row -> append(row,items[index],result) }
@@ -221,14 +223,15 @@ internal class PortalMusic(private val api: Emby) {
 }
 
 // Resolve only at playback time. Signed gateway URLs must not enter the queue.
-internal fun portalStreams(owner: Account, id: String, client: OkHttpClient): List<HttpUrl> {
+internal fun portalStreams(owner: Account, id: String, client: OkHttpClient, calls: WarmCalls? = null): List<HttpUrl> {
     if (!validId.matches(id)) throw IOException("无效曲目标识")
     val root = owner.base.trimEnd('/') + "/"
     val url = root + "emby/Items/$id/PlaybackInfo?WebPortal=1"
     val request = Request.Builder().url(url).header("X-Emby-Token",owner.token)
         .header("X-Emby-Device-Id",owner.device)
         .post("{}".toRequestBody("application/json".toMediaType())).build()
-    client.newCall(request).execute().use { response ->
+    val call = client.newCall(request)
+    (calls?.track(call) ?: call).execute().use { response ->
         if (!response.isSuccessful) throw ApiFailure(response.code,"音乐播放请求失败（HTTP ${response.code}）")
         val body = try { JSONObject(response.body?.string().orEmpty()) }
             catch (e: org.json.JSONException) { throw IOException("音乐播放信息格式异常",e) }

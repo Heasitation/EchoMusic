@@ -36,6 +36,7 @@ internal data class LetterIndex(val songs: List<Entry>, val groups: List<Section
 // Android's Chinese ICU collation buckets group Han and Latin titles together.
 // Only build these on the worker dispatcher, never during a drag or recomposition.
 internal fun letterIndex(entries: List<Entry>, grid: Boolean): LetterIndex {
+    if (entries.isEmpty()) return LetterIndex(emptyList(),emptyList())
     val buckets = AlphabeticIndex<Unit>(Locale.SIMPLIFIED_CHINESE).addLabels(Locale.ENGLISH)
         .buildImmutableIndex()
     val collator = java.text.Collator.getInstance(Locale.SIMPLIFIED_CHINESE)
@@ -55,7 +56,12 @@ internal fun letterIndex(entries: List<Entry>, grid: Boolean): LetterIndex {
         val songs = groups.getValue(label)
         val section = Section(label, sorted.size, songs.size, row)
         row += 1 + if (grid) (songs.size+1)/2 else songs.size
-        sorted.addAll(songs.sortedWith { a,b -> collator.compare(a.title,b.title) })
+        if (songs.size < 128) sorted.addAll(songs.sortedWith { a,b -> collator.compare(a.title,b.title) })
+        else {
+            // Compute each ICU key once, retaining at most one bucket of keys.
+            val keyed = songs.map { collator.getCollationKey(it.title) to it }
+            keyed.sortedBy { it.first }.mapTo(sorted) { it.second }
+        }
         section
     }
     return LetterIndex(sorted,sections)
@@ -86,7 +92,7 @@ internal fun letterIndex(entries: List<Entry>, grid: Boolean): LetterIndex {
                 if (rail) item("section-" + section.letter) {
                     Line(section.letter,16,Accent,true,Modifier.padding(start = 20.dp,top = 8.dp,bottom = 4.dp))
                 }
-                items(section.count,key = { "track-" + songs[section.start + it].id }) {
+                items(section.count,key = { "track-" + songs[section.start + it].id },contentType = { "track" }) {
                     row(songs[section.start + it])
                 }
             }

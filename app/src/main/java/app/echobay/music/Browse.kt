@@ -314,7 +314,7 @@ private enum class SettingsPage { SERVICES, PREFERENCES }
                         Icon(Icons.Rounded.ChevronRight, "全部专辑", tint = Soft)
                     }
                     LazyRow(contentPadding = PaddingValues(horizontal = 20.dp), horizontalArrangement = Arrangement.spacedBy(14.dp)) {
-                        items(page.albums) { album -> Tile(album, Modifier.width(152.dp), false) { open(Kind.ALBUM, album) } }
+                        items(page.albums,key = { it.id },contentType = { "album" }) { album -> Tile(album, Modifier.width(152.dp), false) { open(Kind.ALBUM, album) } }
                     }
                     Spacer(Modifier.height(14.dp))
                 }
@@ -351,7 +351,7 @@ private enum class SettingsPage { SERVICES, PREFERENCES }
             }
             val ranges = if (rail) groups else listOf(Section("",0,rows.size,0))
             for (group in ranges) {
-                if (rail) item("letter-" + group.letter) {
+                if (rail) item("letter-" + group.letter,contentType = "letter") {
                     Row(Modifier.fillMaxWidth().padding(start = 20.dp, end = 13.dp + itemInset, top = 9.dp, bottom = 4.dp),
                         verticalAlignment = Alignment.CenterVertically) {
                         Line(group.letter,18,Accent,true)
@@ -360,7 +360,10 @@ private enum class SettingsPage { SERVICES, PREFERENCES }
                     }
                 }
                 if (grid) {
-                    items((group.count + 1) / 2) { row ->
+                    // Rows are re-paired when indexing adds section headers. Don't
+                    // pin the first preview card halfway down the sorted grid.
+                    items((group.count + 1) / 2,key = { "grid-" + group.letter + "-" + rows[group.start + 2*it].id },
+                        contentType = { "grid" }) { row ->
                         Row(Modifier.fillMaxWidth().padding(end = itemInset).padding(horizontal = 20.dp, vertical = 10.dp),
                             horizontalArrangement = Arrangement.spacedBy(16.dp)) {
                             repeat(2) { col ->
@@ -389,7 +392,12 @@ private enum class SettingsPage { SERVICES, PREFERENCES }
                             }
                         }
                     }
-                } else items(group.count) { n ->
+                } else items(group.count,key = {
+                    val position = group.start + it
+                    // Emby playlists may contain the same track multiple times.
+                    if (query.kind == Kind.PLAYLIST) "playlist-$position-${rows[position].id}"
+                    else "track-" + rows[position].id
+                },contentType = { "track" }) { n ->
                     val index = group.start + n
                     val song = rows[index]
                     val versions = page.variants[song.id]
@@ -507,16 +515,34 @@ private enum class SettingsPage { SERVICES, PREFERENCES }
     }
 }
 
+@Composable private fun SourceGrade(song: Entry) {
+    val api = (androidx.compose.ui.platform.LocalContext.current.applicationContext as? TideApp)?.api
+    val phone = api?.local ?: api?.routes?.get(song.id.substringBefore(':'))?.local
+    val initial = remember(song.signal) { song.signal.grade }
+    var grade by remember(phone,song.id,song.signal) { mutableStateOf(initial) }
+    if (phone != null && api != null && song.type == "Audio") {
+        LaunchedEffect(phone,song.id,song.signal) {
+            delay(300) // Skip headers while flinging through a long library.
+            phone.inspect(api.raw(song.id))?.let { grade = it.fillFrom(song.signal).grade }
+        }
+    }
+    grade?.let {
+        Line(it.badge,10,Accent,true,Modifier.padding(end = 6.dp)
+            .border(1.dp,Accent.copy(.4f),RoundedCornerShape(4.dp)).padding(horizontal = 4.dp))
+    }
+}
+
 @Composable fun SongRow(song: Entry, active: Boolean, play: () -> Unit, origin: String? = null, moving: Boolean = false, endInset: Dp = 0.dp, flash: Float = 0f, trailing: @Composable () -> Unit) {
     Row(Modifier.fillMaxWidth().padding(end = endInset)
         .then(if (flash > 0f) Modifier.background(Brush.horizontalGradient(listOf(Accent.copy(flash),Accent.copy(flash*.25f))), Round) else Modifier)
         .clickable(onClick = play).padding(start = 20.dp, end = 6.dp, top = 7.dp, bottom = 7.dp),
         verticalAlignment = Alignment.CenterVertically) {
-        Cover(song, Modifier.size(52.dp), 9)
+        Cover(song, Modifier.size(52.dp), 9,thumbnail = true)
         Column(Modifier.weight(1f).padding(horizontal = 12.dp)) {
             Line(song.title, 16, if (active) Accent else White, true)
             Spacer(Modifier.height(3.dp))
             Row(verticalAlignment = Alignment.CenterVertically) {
+                SourceGrade(song)
                 if (origin != null) Line(origin,10,Accent,true,Modifier.padding(end = 6.dp).widthIn(max = 80.dp)
                     .background(Accent.copy(.105f), RoundedCornerShape(5.dp)).padding(horizontal = 4.dp,vertical = 1.dp))
                 Line(song.artist.ifBlank { song.album.ifBlank { "未知艺人" } }, 13, Soft)

@@ -127,12 +127,12 @@ class MainActivity : ComponentActivity() {
         maxLines = 1, overflow = TextOverflow.Ellipsis)
 }
 
-@Composable fun Cover(song: Entry, modifier: Modifier, corner: Int = 12, circular: Boolean = false) {
+@Composable fun Cover(song: Entry, modifier: Modifier, corner: Int = 12, circular: Boolean = false, thumbnail: Boolean = false) {
     val shape = if (circular) CircleShape else RoundedCornerShape(corner.dp)
     Box(modifier.clip(shape).background(Brush.linearGradient(listOf(Color(0xFF773346), Color(0xFF302344),
         Color(0xFF202034)))), contentAlignment = Alignment.Center) {
         Icon(Icons.Rounded.MusicNote, null, Modifier.fillMaxSize(.44f), tint = White.copy(.28f))
-        AlbumImage(song.artwork)
+        AlbumImage(song.artwork,thumbnail)
     }
 }
 

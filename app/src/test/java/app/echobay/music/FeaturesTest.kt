@@ -10,6 +10,28 @@ class FeaturesTest {
     private fun song(id: String, artist: String, genre: String = "Rock", count: Int = 0) =
         Entry(id,"Song $id",artist,"Album",null,185000,false,"FLAC","Audio",1,genres=listOf(genre),plays=count)
 
+    @Test fun sourceGradesRequirePreciseEvidence() {
+        val cd = TrackSignal("FLAC",depth = 16,rate = 44100,channels = 2)
+        assertEquals(AudioGrade.CD,cd.grade)
+        assertEquals(AudioGrade.HIFI,cd.copy(rate = 48000).grade)
+        assertEquals(AudioGrade.HIFI,cd.copy(depth = 24).grade)
+        assertEquals(AudioGrade.HI_RES,cd.copy(codec = "PCM_S24LE",rate = 88200,depth = 24).grade)
+        assertEquals(AudioGrade.LOSSLESS,cd.copy(depth = 0).grade)
+        for (codec in listOf("WAV","PCM_ALAW","M4A","MP3","AAC","EAC3","TRUEHD","")) {
+            assertNull(cd.copy(codec = codec,bitrate = 3000000,rate = 96000,depth = 24).grade)
+        }
+        val item = org.json.JSONObject("""{"MediaSources":[{"DefaultAudioStreamIndex":1,"MediaStreams":[
+            {"Type":"Audio","Index":0,"Codec":"eac3","Profile":"Dolby Atmos"},
+            {"Type":"Audio","Index":1,"Codec":"eac3","Title":"Atmos","Channels":8}]}]}""")
+        assertNull(TrackSignal.from(item).grade)
+        item.getJSONArray("MediaSources").getJSONObject(0).put("DefaultAudioStreamIndex",0)
+        val joc = TrackSignal.from(item)
+        assertEquals(AudioGrade.ATMOS,TrackSignal.unpack(joc.pack()).grade)
+        assertEquals(AudioGrade.ATMOS,TrackSignal("EAC3_JOC").grade)
+        assertNull(TrackSignal("AAC").fillFrom(joc).grade)
+        assertEquals("CD 规格 · 无损",SongInfo(local = cd).rows(song("1","Band"),null)["音源规格"])
+    }
+
     @Test fun sourceFileSizeSurvivesPlaybackMetadataAndLists() {
         val json = org.json.JSONObject("""{"MediaSources":[{"Size":3200000000}],"Size":123}""")
         val row = song("a","Test").copy(signal = TrackSignal.from(json))

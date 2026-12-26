@@ -28,7 +28,10 @@ fun Emby.media(song: Entry, quality: Int, pinned: String = "", skip: Set<String>
     val key = UUID.randomUUID().toString().replace("-", "")
     val provider = origin(song.id)
     val id = raw(song.id)
-    val target = if (provider.local != null) AUTO_QUALITY else provider.account.playbackQuality(quality)
+    val requested = if (provider.local != null) AUTO_QUALITY else provider.account.playbackQuality(quality)
+    val original = requested == AUTO_QUALITY && provider.local == null && !provider.account.portalMusic &&
+        song.preferOriginal()
+    val target = if (original) DIRECT_QUALITY else requested
     val uri = if (provider.local != null) audioUri(id) else {
         if (sources.isNotEmpty() && target > 0) hlsOwners[key] = provider.account
         val url = provider.stream(id,key,target).withRoutes(song.portalRoutes,pinned,skip)
@@ -47,7 +50,8 @@ fun Emby.media(song: Entry, quality: Int, pinned: String = "", skip: Set<String>
         putString("format", song.format)
         if (song.signal != TrackSignal()) putString("signal", song.signal.pack().toString())
         putString("albumId", song.albumId)
-        putInt("quality", target)
+        putInt("quality", requested)
+        putBoolean("autoOriginal",original)
     }
     val metadata = MediaMetadata.Builder().setTitle(song.title).setArtist(song.artist)
         .setAlbumTitle(song.album).setArtworkUri(song.artwork?.let(Uri::parse))
@@ -65,6 +69,10 @@ fun MediaItem.entry(): Entry = with(mediaMetadata) {
 }
 
 class PlaybackService : MediaSessionService(), Player.Listener {
+    private val network by lazy { PlaybackNetwork(this) }
+    private var reconnect: Job? = null
+    private var retriedSession: String? = null
+    private val monitor by lazy { PlaybackMonitor(app.diagnostics) }
     private lateinit var session: MediaSession
     private lateinit var player: ExoPlayer
     private lateinit var car: CarPlayer
@@ -107,12 +115,17 @@ class PlaybackService : MediaSessionService(), Player.Listener {
 
     override fun onCreate() {
         super.onCreate()
+        network.start()
         val source = DefaultDataSource.Factory(this, OkHttpDataSource.Factory(app.client))
         player = ExoPlayer.Builder(this, app.output.renderers(this))
-            .setMediaSourceFactory(DefaultMediaSourceFactory(DefaultDataSource.Factory(this, app.buffer.playback { app.api?.account?.keyId.orEmpty() })))
-            .setAudioAttributes(AudioAttributes.DEFAULT, true)
+            .setMediaSourceFactory(DefaultMediaSourceFactory(DefaultDataSource.Factory(this, app.buffer.playback { app.api?.account?.keyId.orEmpty() }))
+                .setLoadErrorHandlingPolicy(PlaybackRetry()))
+            .setAudioAttributes(AudioAttributes.Builder().setUsage(C.USAGE_MEDIA)
+                .setContentType(C.AUDIO_CONTENT_TYPE_MUSIC)
+                .setSpatializationBehavior(C.SPATIALIZATION_BEHAVIOR_AUTO).build(), true)
             .setWakeMode(C.WAKE_MODE_NETWORK)
             .setHandleAudioBecomingNoisy(true).build()
+        player.addAnalyticsListener(monitor)
         app.output.attach(player)
         updateOutput(true)
         car = CarPlayer(player)
@@ -125,12 +138,13 @@ class PlaybackService : MediaSessionService(), Player.Listener {
             .build()
         app.widgets.lyricPresenceChanged = ::followLyrics
         app.controls.bind(player)
-        scope.launch { app.buffer.follow(player) }
+        scope.launch { app.buffer.follow(player,network.link) }
         scope.launch {
             // Picks up Android's media output switcher even if both devices
             // stay connected. Ignore unavailable routes while a sink restarts.
             while (isActive) {
                 delay(700)
+                updateHeadroom(player)
                 if (player.isPlaying && pendingOutput?.isActive != true) updateOutput(routeChangedOnly = true)
             }
         }
@@ -173,6 +187,7 @@ class PlaybackService : MediaSessionService(), Player.Listener {
     }
 
     override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
+        reconnect?.cancel()
         finish()
         last = 0
         app.embedded.value = null
@@ -234,8 +249,16 @@ class PlaybackService : MediaSessionService(), Player.Listener {
         }
     }
 
+    private fun updateHeadroom(player: Player) {
+        app.playbackBusy.value = player.playWhenReady && player.currentMediaItem?.isNetworkAudio == true &&
+            (player.playbackState == Player.STATE_BUFFERING ||
+                player.isLoading && player.bufferedPosition - player.currentPosition < 8_000)
+    }
+    override fun onEvents(player: Player, events: Player.Events) = updateHeadroom(player)
+
     override fun onIsPlayingChanged(isPlaying: Boolean) { startIfPlaying(); followLyrics() }
     override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
+        if (!playWhenReady) reconnect?.cancel()
         last = player.currentPosition
         send(if (playWhenReady) "Unpause" else "Pause")
     }
@@ -275,9 +298,7 @@ class PlaybackService : MediaSessionService(), Player.Listener {
                 PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_TIMEOUT,PlaybackException.ERROR_CODE_IO_UNSPECIFIED,
                 PlaybackException.ERROR_CODE_IO_BAD_HTTP_STATUS,PlaybackException.ERROR_CODE_PARSING_CONTAINER_MALFORMED,
                 PlaybackException.ERROR_CODE_PARSING_CONTAINER_UNSUPPORTED)) return false
-        val causes = generateSequence<Throwable>(error) { it.cause }.take(12)
-        if (causes.any { (it as? ApiFailure)?.status in setOf(401,403,429) ||
-                (it as? androidx.media3.datasource.HttpDataSource.InvalidResponseCodeException)?.responseCode in setOf(401,403,429) }) return false
+        if (error.tlsFailure() || error.transportStatus() in setOf(401,403,404,416,429)) return false
         val item = player.currentMediaItem ?: return false
         val extras = item.mediaMetadata.extras ?: return false
         if (!extras.getString("ccPinned").isNullOrEmpty()) return false
@@ -300,7 +321,52 @@ class PlaybackService : MediaSessionService(), Player.Listener {
         return true
     }
 
+    // Only an automatic original request may fall back. A deliberate direct
+    // request must fail visibly, and the AAC retry never sets autoOriginal.
+    private fun recoverUnsupportedOriginal(error: PlaybackException): Boolean {
+        if (error.errorCode !in setOf(PlaybackException.ERROR_CODE_DECODING_FORMAT_UNSUPPORTED,
+                PlaybackException.ERROR_CODE_DECODING_FORMAT_EXCEEDS_CAPABILITIES,
+                PlaybackException.ERROR_CODE_DECODER_INIT_FAILED,PlaybackException.ERROR_CODE_DECODING_FAILED,
+                PlaybackException.ERROR_CODE_PARSING_CONTAINER_UNSUPPORTED)) return false
+        val item = player.currentMediaItem ?: return false
+        if (item.mediaMetadata.extras?.getBoolean("autoOriginal") != true) return false
+        val api = app.api ?: return false
+        val song = item.entry()
+        val source = if (api.sources.isEmpty()) api else api.routes[song.id.substringBefore(':')] ?: return false
+        if (source.local != null || source.account.portalMusic || !source.account.canTranscodeAudio) return false
+        val index = player.currentMediaItemIndex
+        val position = player.currentPosition.coerceAtLeast(0L)
+        scope.launch {
+            yield()
+            if (player.playerError !== error || item != player.currentMediaItem ||
+                index != player.currentMediaItemIndex || app.api !== api) return@launch
+            player.replaceMediaItem(index,api.media(song,320000))
+            player.seekTo(index,position)
+            player.prepare()
+        }
+        return true
+    }
+
+    private fun waitForConnection(error: PlaybackException): Boolean {
+        val item = player.currentMediaItem ?: return false
+        val key = item.mediaMetadata.extras?.getString("session") ?: return false
+        if (network.link.value.validated || !item.isNetworkAudio || !player.playWhenReady ||
+            !error.connectionFailure() || retriedSession == key) return false
+        reconnect?.cancel()
+        val provider = app.api
+        reconnect = scope.launch {
+            if (!network.link.awaitStableLink() || !network.link.value.validated || player.playerError !== error || player.currentMediaItem != item ||
+                !player.playWhenReady || provider !== app.api) return@launch
+            retriedSession = key
+            // Keep current position (including seek), URI, selected quality and order.
+            player.prepare()
+        }
+        return true
+    }
+
     override fun onPlayerError(error: PlaybackException) {
+        if (waitForConnection(error)) return
+        if (recoverUnsupportedOriginal(error)) return
         if (recoverPortal(error)) return
         if (error.errorCode != PlaybackException.ERROR_CODE_AUDIO_TRACK_INIT_FAILED &&
             error.errorCode != PlaybackException.ERROR_CODE_AUDIO_TRACK_WRITE_FAILED) return
@@ -321,8 +387,12 @@ class PlaybackService : MediaSessionService(), Player.Listener {
     override fun onDestroy() {
         finish()
         app.prefs.unregisterOnSharedPreferenceChangeListener(observer)
+        app.playbackBusy.value = false
+        network.close()
         scope.cancel()
         app.buffer.clear(null)
+        player.removeAnalyticsListener(monitor)
+        app.diagnostics.detach(android.os.SystemClock.elapsedRealtime())
         app.output.attach(null)
         app.widgets.lyricPresenceChanged = null
         app.widgets.showLyrics(null)

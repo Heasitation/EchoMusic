@@ -20,7 +20,17 @@ class PhoneLibrary(private val app: TideApp) {
     private val prefs get() = app.prefs
     private val gate = Mutex()
     @Volatile private var snapshot: List<Entry>? = null
-    fun invalidate() { snapshot = null }
+    private val probes = Mutex()
+    private val signals = android.util.LruCache<String,TrackSignal>(512)
+    fun invalidate() {
+        snapshot = null
+        signals.evictAll()
+    }
+
+    // Serialize local header reads and reuse them for both rows and details.
+    suspend fun inspect(id: String): TrackSignal? = signals.get(id) ?: probes.withLock {
+        signals.get(id) ?: readLocalSignal(app,id)?.also { signals.put(id,it) }
+    }
 
     private fun scan(): List<Entry> {
         val columns = arrayOf(Audio._ID, Audio.TITLE, Audio.ARTIST, Audio.ALBUM, Audio.ALBUM_ID,
@@ -42,6 +52,12 @@ class PhoneLibrary(private val app: TideApp) {
                             "content://media/external/audio/albumart/$it"
                         }, rows.getLong(5), false, file.substringAfterLast('.', "").uppercase(),
                         "Audio", rows.getInt(6) % 1000, albumId, signal = TrackSignal(
+                            codec = when (text(8)) {
+                                "audio/flac", "audio/x-flac" -> "FLAC"
+                                "audio/alac", "audio/x-alac" -> "ALAC"
+                                "audio/eac3-joc" -> "EAC3-JOC"
+                                else -> ""
+                            },
                             bitrate = averageBits(rows.getLong(9),rows.getLong(5)),
                             estimated = true,bytes = rows.getLong(9).coerceAtLeast(0))))
                 }

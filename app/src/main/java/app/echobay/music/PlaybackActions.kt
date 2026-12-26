@@ -23,10 +23,20 @@ internal enum class PlaybackAction(val id: String) {
 }
 
 internal val resumeQuery = Query(Kind.HISTORY,"desktop-resume-v1")
+internal fun resumeOwner(owner: String) = "queue-v2|$owner"
+
+internal suspend fun LibraryCache.restoreQueue(owner: String): ShelfSnapshot? {
+    val preview = read(owner,resumeQuery) ?: return null
+    if (preview.queueStamp.isEmpty()) return preview
+    val rows = readIndex(resumeOwner(owner),preview.queueStamp) ?: return preview
+    if (rows.getOrNull(preview.queueCursor)?.id != preview.items.getOrNull(preview.cursor)?.id) return preview
+    return preview.copy(items = rows,total = rows.size,cursor = preview.queueCursor)
+}
+
 internal val Player.wantsPlayback get() =
     playWhenReady && playbackState != Player.STATE_ENDED && playerError == null
 
-// Only save a bounded window of track metadata. Rebuild streams with the active
+// Keep a bounded fallback alongside the full archive. Rebuild streams with the active
 // account, current credentials and quality, never replay a saved playback URL.
 internal fun Player.resumeWindow(): ShelfSnapshot? {
     val current = currentMediaItemIndex
@@ -62,11 +72,20 @@ internal class PlaybackActions(private val app: TideApp) : Player.Listener {
         private set
     private var pending: Job? = null
     private var lastSave: Job? = null
+    private var archive: Deferred<Boolean>? = null
+    private var stamp = ""
+    private var archivedOwner: String? = null
+    private var changedQueue = true
+
+    override fun onTimelineChanged(timeline: androidx.media3.common.Timeline, reason: Int) {
+        if (reason == Player.TIMELINE_CHANGE_REASON_PLAYLIST_CHANGED) changedQueue = true
+    }
     var changed: () -> Unit = {}
 
     fun bind(value: Player?) {
         player?.let { checkpoint(it); it.removeListener(this) }
         player = value
+        changedQueue = true
         value?.addListener(this)
         changed()
     }
@@ -74,8 +93,31 @@ internal class PlaybackActions(private val app: TideApp) : Player.Listener {
     fun checkpoint(value: Player) {
         val owner = app.api?.account?.keyId ?: return
         val state = value.resumeWindow() ?: return
+        val cursor = value.currentMediaItemIndex
+        if (changedQueue || archivedOwner != owner) {
+            changedQueue = false
+            archivedOwner = owner
+            archive?.cancel()
+            archive = null
+            stamp = ""
+            if (value.mediaItemCount > state.items.size) {
+                val timeline = value.currentTimeline
+                val id = java.util.UUID.randomUUID().toString()
+                stamp = id
+                // Reuse authenticated 300-row chunks. A position update only
+                // replaces the small cursor record, never the whole queue.
+                archive = app.work.async(Dispatchers.IO) {
+                    app.library.writeIndex(resumeOwner(owner),QueueRows(timeline,cache = false),stamp = id)
+                }
+            }
+        }
+        val pendingArchive = archive
+        val id = stamp
         lastSave?.cancel()
-        lastSave = app.work.launch { app.library.write(owner,resumeQuery,state) }
+        lastSave = app.work.launch {
+            val full = pendingArchive?.await() == true
+            app.library.write(owner,resumeQuery,if (full) state.copy(queueStamp = id,queueCursor = cursor) else state)
+        }
     }
 
     override fun onEvents(player: Player, events: Player.Events) {
@@ -114,19 +156,31 @@ internal class PlaybackActions(private val app: TideApp) : Player.Listener {
                 cursor = songs.indices.randomOrNull() ?: return false)
         } else {
             lastSave?.join()
-            app.library.read(api.account.keyId,resumeQuery) ?: return false
+            app.library.restoreQueue(api.account.keyId) ?: return false
         }
         currentCoroutineContext().ensureActive()
         if (app.api !== api || snapshot.cursor !in snapshot.items.indices) return false
         val quality = app.prefs.getInt("quality",AUTO_QUALITY)
-        val media = snapshot.items.map { api.media(it,quality) }
-        fun start(p: Player): Boolean {
+        suspend fun start(p: Player): Boolean {
             if (app.api !== api || player?.currentMediaItem != oldItem) return false
-            p.useMode(QueueMode.entries.firstOrNull { it.name == snapshot.mode } ?: QueueMode.ORDER)
-            p.setMediaItems(media,snapshot.cursor,snapshot.positionMs.coerceAtLeast(0))
-            p.prepare()
-            p.play()
-            return true
+            val mode = QueueMode.entries.firstOrNull { it.name == snapshot.mode } ?: QueueMode.ORDER
+            // A routine timeout or pause may stop a cold start, but must not
+            // truncate the rest of a queue whose first window is already playing.
+            if (snapshot.items.size >= LARGE_QUEUE && p === player) {
+                val started = CompletableDeferred<Boolean>()
+                val build = app.work.launch {
+                    try {
+                        p.startQueue(api,snapshot.items,snapshot.cursor,quality,mode,snapshot.positionMs.coerceAtLeast(0),
+                            started = { started.complete(true) }) {
+                            app.api === api && player === p && (started.isCompleted || p.currentMediaItem == oldItem)
+                        }
+                    } finally { started.complete(false) }
+                }
+                return try { started.await() } finally { if (!started.isCompleted) build.cancel() }
+            }
+            return p.startQueue(api,snapshot.items,snapshot.cursor,quality,mode,snapshot.positionMs.coerceAtLeast(0)) {
+                app.api === api
+            }
         }
         player?.let { return start(it) }
         val token = SessionToken(app,ComponentName(app,PlaybackService::class.java))

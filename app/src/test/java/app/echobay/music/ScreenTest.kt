@@ -432,7 +432,13 @@ class ScreenTest {
                 model.page(Query(Kind.FAVORITES)).scroll.requestScrollToItem(0)
             }
             compose.onNodeWithText("收藏歌单").performClick()
+            val saved = model.page(Query(Kind.SAVED_PLAYLISTS))
+            compose.waitUntil(10000) {
+                Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
+                saved.letters != null && !saved.busy
+            }
             settle()
+            Assert.assertEquals(0,saved.scroll.firstVisibleItemIndex)
             compose.onAllNodesWithContentDescription("取消收藏歌单").onFirst().assertIsDisplayed()
         } finally { server.shutdown() }
     }
@@ -709,6 +715,28 @@ class ScreenTest {
         }
     }
 
+    @Test fun largeLibraryFirstLayoutAndRefreshKeepQueueSnapshot() {
+        val seed = Entry("0","Song 0","artist","album",null,180000,false,"FLAC","Audio",1)
+        val all = List(20_000) { seed.copy(id = "$it",title = "Song $it") }
+        val view = androidx.compose.runtime.mutableStateOf(all.take(50))
+        model.queue = all
+        model.trackIndex = 15783
+        val start = System.nanoTime()
+        compose.setContent { MaterialTheme(colorScheme = theme) {
+            IndexedSongList(view.value,null,null) { song -> SongRow(song,false,{}) {} }
+        } }
+        compose.onNodeWithText("Song 0").assertIsDisplayed()
+        println("LIB20K composePreview us=${(System.nanoTime()-start)/1000}")
+        val refresh = System.nanoTime()
+        compose.runOnIdle { view.value = all }
+        compose.onNodeWithText("Song 0").assertIsDisplayed()
+        println("LIB20K composeFull us=${(System.nanoTime()-refresh)/1000}")
+        compose.runOnIdle { view.value = all.filter { it.id.toInt() % 2 == 1 } }
+        compose.onNodeWithText("Song 1").assertIsDisplayed()
+        Assert.assertEquals("15783",model.queue[model.trackIndex].id)
+        Assert.assertEquals(20000,model.queue.size)
+    }
+
     @Test fun dragToFInFullLibrary() {
         val server = MockWebServer()
         val covers = List(6) { File(java.net.URI(cover(it))).readBytes() }
@@ -899,6 +927,23 @@ class ScreenTest {
         Assert.assertEquals(4096,model.buffer.state.value.limitMb)
         Assert.assertEquals(4096,QueueCache(ApplicationProvider.getApplicationContext<TideApp>()).settings.value.mb)
         capture("preferences")
+    }
+
+    @Test fun songGradeFollowsTheAudioTrackAndHidesForLossyFiles() {
+        val base = Entry("42","Atmos","Band","Album",null,240000,false,"M4A","Audio",1)
+        val song = androidx.compose.runtime.mutableStateOf(base.copy(
+            signal = TrackSignal("ALAC",depth = 24,rate = 96000,channels = 2)))
+        compose.setContent { MaterialTheme(colorScheme = theme) {
+            SongRow(song.value,false,{},origin = "音乐库") {}
+        } }
+        compose.onNodeWithText("Hi-Res").assertIsDisplayed()
+        compose.onNodeWithText("Band").assertIsDisplayed()
+        compose.runOnIdle { song.value = base.copy(signal = TrackSignal("AAC",bitrate = 320000)) }
+        compose.onNodeWithText("Hi-Res").assertDoesNotExist()
+        compose.onNodeWithText("无损").assertDoesNotExist()
+        compose.onNodeWithText("输入规格").assertDoesNotExist()
+        compose.runOnIdle { song.value = base.copy(signal = TrackSignal("ALAC",depth = 16,rate = 44100,channels = 2)) }
+        compose.onNodeWithText("CD").assertIsDisplayed()
     }
 
     @Test fun sparseAudioPathHidesUnavailableFields() {

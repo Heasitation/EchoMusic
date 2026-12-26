@@ -81,9 +81,9 @@ internal object PortalRouting {
             if (chain.call().isCanceled()) throw IOException("取消播放")
             val started = System.nanoTime()
             val addresses = try {
-                portalStreams(owner,route.id,client)
+                portalStreams(owner,route.id,client,request.tag(WarmCalls::class.java))
             } catch (e: IOException) {
-                if (e is ApiFailure && e.status in setOf(401,403,429)) throw e
+                if (e.tlsFailure() || e.transportStatus() in setOf(401,403,429)) throw e
                 last = e
                 emptyList()
             }
@@ -97,7 +97,7 @@ internal object PortalRouting {
                 val response = try {
                     chain.withConnectTimeout(6,TimeUnit.SECONDS).withReadTimeout(10,TimeUnit.SECONDS).proceed(stream)
                 }
-                    catch (e: IOException) { last = e; continue }
+                    catch (e: IOException) { if (e.tlsFailure()) throw e; last = e; continue }
                 if (response.code in setOf(401,403,429,416)) return response
                 if (hasAudio(response)) {
                     record(group,session,route,started,true)

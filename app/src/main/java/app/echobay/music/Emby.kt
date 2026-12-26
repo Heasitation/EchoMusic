@@ -12,7 +12,11 @@ import org.json.JSONObject
 import java.util.concurrent.TimeUnit
 
 data class Account(val base: String, val name: String, val user: String, val token: String, val device: String,
-                   val lines: ServerLines = ServerLines(), val canTranscodeAudio: Boolean = true, val usePortal: Boolean = false)
+                   val lines: ServerLines = ServerLines(), val canTranscodeAudio: Boolean = true, val usePortal: Boolean = false) {
+    // Immutable per account. Queue construction used to parse the same URL
+    // several times per item before playback could start.
+    internal val portalMusic = usePortal || knownPortal(base)
+}
 data class Entry(
     val id: String, val title: String, val artist: String, val album: String,
     val artwork: String?, val duration: Long, val favorite: Boolean, val format: String,
@@ -317,7 +321,7 @@ class Emby(account: Account, private val http: OkHttpClient = Network.api,
         }
         args["MaxStreamingBitrate"] = if (target == AUTO_QUALITY) "140000000" else target.toString()
         if (target == AUTO_QUALITY) {
-            args["Container"] = "mp3,aac,m4a,flac,wav,ogg,oga,opus,mp4,webm"
+            args["Container"] = "mp3,aac,m4a,flac,wav,ogg,oga,opus,mp4,webm,mka,mkv,ac3,eac3,ec3"
             args["TranscodingContainer"] = "mp3"
             args["AudioCodec"] = "mp3"
             return buildUrl(account.base,"Audio/$id/universal", args)

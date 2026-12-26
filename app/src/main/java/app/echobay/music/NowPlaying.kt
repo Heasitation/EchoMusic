@@ -304,7 +304,8 @@ private enum class PlayerPanel(val title: String) {
 
 @Composable private fun PlayerShortcuts(output: State<OutputInfo>, path: () -> Unit, queue: () -> Unit) {
     val info = output.value
-    val label = listOfNotNull(info.streamCodec.takeIf { it.isNotBlank() },rate(info.streamHz))
+    val label = listOfNotNull(info.streamGrade?.badge,
+        info.streamCodec.takeIf { it.isNotBlank() && info.streamGrade != AudioGrade.ATMOS },rate(info.streamHz))
         .joinToString(" · ").ifEmpty { "音频详情" }
     Row(Modifier.fillMaxWidth().height(46.dp),verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.SpaceBetween) {
@@ -529,7 +530,9 @@ private class QueueGesture : NestedScrollConnection {
                             gesture.startedInside = list.canScrollBackward
                         }
                     }, state = list) {
-                    itemsIndexed(model.queue) { index, song ->
+                    val rows = model.queue
+                    itemsIndexed(rows,key = { index,_ -> (rows as? QueueRows)?.key(index) ?: "queue-$index" },
+                        contentType = { _,_ -> "track" }) { index, song ->
                         SongRow(song, index == model.trackIndex, {
                             if (model.queue.getOrNull(index) === song) {
                                 if (index == model.trackIndex && model.playing) close() else model.choose(index)
