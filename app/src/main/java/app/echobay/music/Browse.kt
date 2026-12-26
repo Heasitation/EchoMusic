@@ -7,6 +7,9 @@ import androidx.compose.animation.core.tween
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.*
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.foundation.shape.*
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.*
@@ -117,6 +120,8 @@ private enum class SettingsPage { SERVICES, PREFERENCES }
                     Header(1)
                     TextField(search, { search = it }, Modifier.fillMaxWidth().padding(horizontal = 18.dp).padding(bottom = 10.dp),
                         singleLine = true, shape = Round, placeholder = { Text("搜索歌曲") },
+                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                        keyboardActions = KeyboardActions(onSearch = { focus.clearFocus() }),
                         leadingIcon = { Icon(Icons.Rounded.Search, null) },
                         trailingIcon = { if (search.isNotEmpty()) Glyph(Icons.Rounded.Cancel, "清除", Soft, 20) { search = "" } },
                         colors = TextFieldDefaults.colors(focusedIndicatorColor = Color.Transparent,

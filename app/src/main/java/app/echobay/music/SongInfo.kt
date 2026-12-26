@@ -20,32 +20,40 @@ private fun JSONObject.names(key: String): List<String> {
     return List(rows.length()) { rows.optJSONObject(it)?.field("Name") ?: rows.optString(it) }.filter { it.isNotBlank() }
 }
 
-class SongInfo(val item: JSONObject = JSONObject(), val artist: JSONObject? = null) {
+class SongInfo(val item: JSONObject = JSONObject(), val artist: JSONObject? = null, local: TrackSignal? = null) {
+    private val signal = local ?: TrackSignal.from(item)
     val artistId = (item.optJSONArray("ArtistItems") ?: item.optJSONArray("AlbumArtists"))?.optJSONObject(0)
         ?.field("Id")?.takeIf { it.matches(Regex("[a-zA-Z0-9_-]+")) }
     fun photo(api: Emby) = artist?.takeIf { it.field("Id").isNotBlank() }?.let { api.parse(it) }
 
+    private fun pointer(song: Entry) = song.format.equals("strm",true) || item.strm() || item.audioSource()?.strm() == true
+
     fun sizeLabel(song: Entry): String {
-        if (song.format.equals("strm",true) || item.strm() || item.audioSource()?.strm() == true) return "未知"
-        return fileSize(item.audioBytes().takeIf { it > 0 } ?: song.signal.bytes).ifBlank { "未知" }
+        if (pointer(song)) return "未知"
+        return fileSize(signal.bytes.takeIf { it > 0 } ?: song.signal.bytes).ifBlank { "未知" }
+    }
+
+    fun original(song: Entry): String {
+        val data = signal.fillFrom(song.signal)
+        val estimate = if (pointer(song)) 0 else averageBits(data.bytes,song.duration)
+        val bits = data.bitrate.takeIf { it > 0 && !(data.estimated && pointer(song)) } ?: estimate
+        return buildList {
+            val codec = data.codec.ifBlank { song.format }.uppercase()
+            if (codec.isNotBlank() && codec !in setOf("STRM","UNKNOWN","NULL")) add(codec)
+            if (data.depth > 0) add("${data.depth} bit")
+            rate(data.rate)?.let { add(it) }
+            channelLabel(data.channels)?.let { add(it) }
+            if (bits >= 1000) add((if (data.bitrate <= 0 || data.estimated) "约 " else "") + "${bits/1000} kbps")
+        }.joinToString(" · ")
     }
 
     fun rows(song: Entry, lyrics: Lyrics?): Map<String,String> {
-        val source = item.audioSource()
-        val streams = source?.optJSONArray("MediaStreams") ?: item.optJSONArray("MediaStreams")
-        val audio = (0 until (streams?.length() ?: 0)).mapNotNull { streams?.optJSONObject(it) }
-            .firstOrNull { it.field("Type") == "Audio" }
-        val quality = listOfNotNull(audio?.field("Codec")?.uppercase()?.ifBlank { song.format } ?: song.format,
-            audio?.optInt("BitDepth")?.takeIf { it > 0 }?.let { "$it bit" },
-            audio?.optInt("SampleRate")?.takeIf { it > 0 }?.let { "${it/1000.0} kHz" },
-            (audio?.optInt("BitRate")?.takeIf { it > 0 } ?: source?.optInt("Bitrate"))?.takeIf { it > 0 }?.let { "${it/1000} kbps" },
-            audio?.optInt("Channels")?.takeIf { it > 0 }?.let { "$it 声道" })
         val rows = linkedMapOf("专辑" to song.album,"年份" to item.field("ProductionYear"),
             "曲序" to item.optInt("IndexNumber",song.number).takeIf { it > 0 }?.toString().orEmpty(),
             "时长" to song.duration.takeIf { it > 0 }?.let { durationString(it) }.orEmpty(),
             "文件大小" to sizeLabel(song),
             "流派" to item.names("Genres").ifEmpty { song.genres }.joinToString(" / "),
-            "原曲音频" to quality.filter(String::isNotBlank).joinToString(" · "),
+            "原曲音频" to original(song),
             "听过" to (item.optJSONObject("UserData")?.optInt("PlayCount") ?: song.plays).takeIf { it > 0 }?.let { "$it 次" }.orEmpty())
         val credits = mutableMapOf<String,MutableSet<String>>()
         fun add(role: String, name: String) {
@@ -83,7 +91,7 @@ class SongInfo(val item: JSONObject = JSONObject(), val artist: JSONObject? = nu
         }
     }
     val label = if (known == "未知") fetched ?: known else known
-    Line("文件大小　$label",14,Soft,modifier = Modifier.padding(horizontal = 24.dp,vertical = 4.dp))
+    if (label != "未知") Line("文件大小　$label",14,Soft,modifier = Modifier.padding(horizontal = 24.dp,vertical = 4.dp))
 }
 
 @Composable fun SongDetails(model: MusicModel, song: Entry) {
@@ -101,7 +109,7 @@ class SongInfo(val item: JSONObject = JSONObject(), val artist: JSONObject? = nu
         model.api?.takeIf { it.sources.isNotEmpty() }?.let {
             Line("来源　" + it.label(song.id), 14, Accent)
         }
-        info.rows(song, lyrics).forEach { (label,value) ->
+        info.rows(song, lyrics).filterNot { it.key == "文件大小" && it.value == "未知" }.forEach { (label,value) ->
             Row(Modifier.fillMaxWidth()) {
                 Line(label, 14, Soft, modifier = Modifier.width(86.dp))
                 Text(value, color = White, fontSize = 15.sp)

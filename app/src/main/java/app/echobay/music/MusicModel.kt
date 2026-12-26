@@ -335,6 +335,15 @@ class MusicModel(application: Application) : AndroidViewModel(application), Play
                 if (details.get(key) != null || provider.local != null) null else provider.metadata(id)
             }
             launch {
+                if (provider.local != null) {
+                    if (details.get(key) == null) {
+                        val local = readLocalSignal(app,id) ?: return@launch
+                        ensureActive()
+                        info = SongInfo(local = local)
+                        details.put(key,info)
+                    }
+                    return@launch
+                }
                 val item = metadata.await() ?: return@launch
                 info = SongInfo(item)
                 val artist = info.artistId?.let { provider.metadata(it) }
@@ -746,7 +755,10 @@ class MusicModel(application: Application) : AndroidViewModel(application), Play
         val p = player ?: return
         if (index !in 0 until p.mediaItemCount) return
         app.art.warm(queue.getOrNull(index)?.artwork)
-        p.seekToDefaultPosition(index)
+        // Selecting the current row resumes at its position, including after a pause.
+        if (index != p.currentMediaItemIndex || p.playbackState == Player.STATE_ENDED) {
+            p.seekToDefaultPosition(index)
+        }
         if (p.playbackState == Player.STATE_IDLE) p.prepare()
         p.play()
     }

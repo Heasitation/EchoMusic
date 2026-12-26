@@ -32,6 +32,7 @@ internal class AudioPrefix(val chunks: List<ByteArray>, val size: Long, val leng
 }
 
 internal class MemoryAudioSource(private val upstream: DataSource,
+                                 private val onSize: (String,Long) -> Unit = { _,_ -> },
                                  private val lookup: (Uri) -> AudioPrefix?) : DataSource {
     private var prefix: AudioPrefix? = null
     private var reader: RandomAccessFile? = null
@@ -51,7 +52,16 @@ internal class MemoryAudioSource(private val upstream: DataSource,
     private fun connect(request: DataSpec): Long {
         releasePrefix()
         network = true
-        return upstream.open(request.subrange(used))
+        val spec = request.subrange(used)
+        val opened = upstream.open(spec)
+        val bytes = resourceSize(spec,opened,upstream.responseHeaders)
+        report(spec.uri,bytes)
+        return opened
+    }
+
+    private fun report(uri: Uri, bytes: Long) {
+        if (bytes <= 0 || uri.lastPathSegment !in listOf("universal","stream","portal-stream")) return
+        uri.getQueryParameter("PlaySessionId")?.takeIf { it.isNotEmpty() }?.let { onSize(it,bytes) }
     }
 
     override fun open(dataSpec: DataSpec): Long {
@@ -66,6 +76,7 @@ internal class MemoryAudioSource(private val upstream: DataSource,
             } catch (_: IOException) { return connect(dataSpec) }
         }
         prefix = hit
+        report(dataSpec.uri,hit.length)
         length = when {
             hit.length < 0 -> dataSpec.length
             dataSpec.length < 0 -> hit.length - dataSpec.position
@@ -114,4 +125,18 @@ internal fun safeBudget(requested: Int, maxHeap: Long, heapFree: Long, deviceFre
     val ceiling = minOf(maxHeap / 5, heapFree / 3, deviceFree / 12) / MB
     val target = if (requested < 0) 48 else requested.coerceAtMost(64)
     return listOf(64,48,32,16,8,4,2).firstOrNull { it <= target && it <= ceiling } ?: 0
+}
+
+// Only a full resource or an explicit range total can be used for a file average.
+internal fun resourceSize(spec: DataSpec, opened: Long, headers: Map<String,List<String>>): Long {
+    fun header(key: String) = headers.entries.firstOrNull { it.key.equals(key,true) }?.value?.firstOrNull()
+    val mime = header("Content-Type").orEmpty().lowercase()
+    if (mime.startsWith("text/") || "json" in mime || "mpegurl" in mime || "mp2t" in mime ||
+        spec.httpMethod != DataSpec.HTTP_METHOD_GET || !header("Content-Encoding").orEmpty().let {
+            it.isBlank() || it.equals("identity",true)
+        }) return 0
+    header("Content-Range")?.let {
+        return HttpUtil.getDocumentSize(it).coerceAtLeast(0)
+    }
+    return if (spec.position == 0L && spec.length < 0) opened.coerceAtLeast(0) else 0L
 }

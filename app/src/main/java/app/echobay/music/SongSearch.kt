@@ -11,6 +11,7 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.*
 import androidx.compose.ui.unit.*
+import androidx.compose.ui.platform.LocalFocusManager
 import kotlinx.coroutines.*
 
 // A query is sent only to the selected server(s). Reading an enabled phone library is independent of network latency.
@@ -47,6 +48,49 @@ internal fun searchIndex(songs: List<Entry>, localTag: String?, alphabetic: Bool
     return LetterIndex(local + online.songs,sections) to versions
 }
 
+// Owned by one search term. Switching a source only changes the projection
+// of these results, not the lifetime of successful pages from other sources.
+private class SourceMatches {
+    var songs by mutableStateOf<List<Entry>?>(null)
+    var error by mutableStateOf<String?>(null)
+    var next by mutableIntStateOf(0)
+    var request by mutableIntStateOf(0)
+    var completed by mutableIntStateOf(-1)
+    val loading get() = request != completed
+
+    suspend fun load(source: Emby, term: String) {
+        if (!loading) return
+        val revision = request
+        error = null
+        try {
+            if (source.local == null && revision == 0) delay(320)
+            if (source.account.portalMusic) {
+                val page = source.load(Query(Kind.SEARCH,term),next,60)
+                currentCoroutineContext().ensureActive()
+                val previous = songs.orEmpty()
+                val combined = (previous + page.items.map(source::scoped)).distinctBy { it.id }
+                val end = next + page.items.size
+                next = if (combined.size > previous.size && end < page.total) end else 0
+                songs = combined
+            } else {
+                val result = withContext(Dispatchers.IO) { searchRows(source,term) }
+                currentCoroutineContext().ensureActive()
+                songs = result
+            }
+        } catch (cancel: CancellationException) { throw cancel }
+        catch (e: Exception) { error = e.issue().code }
+        completed = revision
+    }
+}
+
+private class SearchView {
+    val scroll = LazyListState()
+    var alphabetic by mutableStateOf(false)
+    var indexed by mutableStateOf(emptyList<List<Entry>>())
+    var sorted by mutableStateOf(false)
+    var data by mutableStateOf(LetterIndex(emptyList(),emptyList()) to emptyMap<String,List<Entry>>())
+}
+
 @Composable internal fun SongSearch(model: MusicModel, term: String, openAlbum: (Entry) -> Unit) {
     val active = model.api ?: return
     val profiles = model.profiles
@@ -56,65 +100,55 @@ internal fun searchIndex(songs: List<Entry>, localTag: String?, alphabetic: Bool
     }
     val phone = sources.firstOrNull { it.local != null }
     val remote = sources.filter { it.local == null }
+    val focus = LocalFocusManager.current
     val initial = when {
         active.sources.isNotEmpty() -> MIX
-        phone != null && active.local == null -> "current+phone"
+        phone != null && active.local == null -> if (remote.size == 1) MIX else "current+phone"
         else -> active.tag
     }
-    var filter by remember(active,initial) { mutableStateOf(initial) }
-    var refresh by remember { mutableIntStateOf(0) }
+    var filter by remember(active,initial,sources) { mutableStateOf(initial) }
+    fun select(value: String) {
+        focus.clearFocus()
+        filter = value
+    }
     Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 20.dp),
         horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        if (initial == "current+phone" && remote.size > 1)
-            FilterChip(filter == initial,{ filter = initial },{ Text("当前服务 + 本地") })
-        if (sources.size > 1) FilterChip(filter == MIX || (filter == "current+phone" && remote.size == 1),
-            { filter = MIX },{ Text("聚合搜索") })
+        if (initial == "current+phone")
+            FilterChip(filter == initial,{ select(initial) },{ Text("当前服务 + 本地") })
+        if (sources.size > 1) FilterChip(filter == MIX,
+            { select(MIX) },{ Text("聚合搜索") })
         sources.forEach { src ->
-            FilterChip(filter == src.tag,{ filter = src.tag },{ Text(profiles.label(src.account)) })
+            FilterChip(filter == src.tag,{ select(src.tag) },{ Text(profiles.label(src.account)) })
         }
     }
-    key(term,filter,refresh) {
-        val state = rememberLazyListState()
-        var alphabetic by remember { mutableStateOf(false) }
-        val found = remember { mutableStateMapOf<String,List<Entry>>() }
-        val errors = remember { mutableStateListOf<String>() }
-        var loading by remember { mutableStateOf(true) }
-        var data by remember { mutableStateOf(LetterIndex(emptyList(),emptyList()) to emptyMap<String,List<Entry>>()) }
-        val nextPortal = remember { mutableStateMapOf<String,Int>() }
-        var more by remember { mutableIntStateOf(0) }
-        LaunchedEffect(more) {
-            loading = true
-            suspend fun load(src: Emby) {
-                try {
-                    if (src.account.portalMusic) {
-                        val offset = nextPortal[src.tag] ?: 0
-                        val page = src.load(Query(Kind.SEARCH,term),offset,60)
-                        val end = offset + page.items.size
-                        found[src.tag] = (found[src.tag].orEmpty() + page.items.map(src::scoped)).distinctBy { it.id }
-                        if (end > offset && end < page.total) nextPortal[src.tag] = end
-                        else nextPortal.remove(src.tag)
-                    } else found[src.tag] = withContext(Dispatchers.IO) { searchRows(src,term) }
-                } catch (e: CancellationException) { throw e }
-                catch (e: Exception) { errors.add(profiles.label(src.account) + "（" + e.issue().code + "）") }
-            }
-            coroutineScope {
-                if (more == 0 && phone != null && filter in setOf(MIX,"current+phone",phone.tag)) launch { load(phone) }
-                remote.filter {
-                    if (more > 0) it.tag in nextPortal else
-                        filter == MIX || filter == it.tag || (filter == "current+phone" && it.tag == active.tag)
-                }.forEach { server ->
-                    launch { delay(320); load(server) }
-                }
-            }
-            loading = false
-        }
-        val snapshot = found.toMap()
+    val results = remember(term,sources) { sources.associate { it.tag to SourceMatches() } }
+    val views = remember(term,sources) { mutableMapOf<String,SearchView>() }
+    val included = sources.filter {
+        filter == MIX || filter == it.tag || (filter == "current+phone" && (it === phone || it.tag == active.tag))
+    }
+    for (source in included) key(source.tag) {
+        val bucket = results.getValue(source.tag)
+        LaunchedEffect(bucket,bucket.request) { bucket.load(source,term) }
+    }
+    key(term,sources,filter) {
+        val view = views.getOrPut(filter) { SearchView() }
+        val state = view.scroll
+        var alphabetic by view::alphabetic
+        val buckets = included.map { results.getValue(it.tag) }
+        val snapshot = buckets.map { it.songs.orEmpty() }
+        val indexing = view.indexed != snapshot || view.sorted != alphabetic
         LaunchedEffect(snapshot,alphabetic) {
-            data = withContext(Dispatchers.Default) {
-                searchIndex(sources.flatMap { snapshot[it.tag].orEmpty() },phone?.tag,alphabetic)
-            }
+            if (!indexing) return@LaunchedEffect
+            val sort = alphabetic
+            val data = withContext(Dispatchers.Default) { searchIndex(snapshot.flatten(),phone?.tag,sort) }
+            view.data = data
+            view.indexed = snapshot
+            view.sorted = sort
         }
-        val (index,variants) = data
+        val loading = buckets.any { it.loading } || indexing
+        val failed = included.filter { results.getValue(it.tag).let { bucket -> !bucket.loading && bucket.error != null } }
+        val nextPortal = buckets.filter { it.next > 0 && it.error == null }
+        val (index,variants) = view.data
         val songs = index.songs
         val rail = index.groups.size > 1
         var selected by remember { mutableStateOf<Entry?>(null) }
@@ -122,6 +156,7 @@ internal fun searchIndex(songs: List<Entry>, localTag: String?, alphabetic: Bool
         fun play(row: Entry, choice: Entry = row, shuffle: Boolean = false) {
             val i = songs.indexOfFirst { it.id == row.id }
             if (i < 0) return
+            focus.clearFocus()
             val queue = songs.toMutableList().apply { set(i,choice) }
             if (queue.any { active.forPlayback(it) == null }) {
                 model.selectMode(SourceMode.ALL)
@@ -134,8 +169,11 @@ internal fun searchIndex(songs: List<Entry>, localTag: String?, alphabetic: Bool
             model.expanded = true
         }
         if (loading) LinearProgressIndicator(Modifier.fillMaxWidth().height(2.dp),color = Accent)
-        if (errors.isNotEmpty()) PulseTextButton({ refresh++ },Modifier.padding(start = 12.dp)) {
-            Text(errors.joinToString("、") + " 暂不可用 · 重试")
+        if (failed.isNotEmpty()) PulseTextButton({
+            failed.forEach { results.getValue(it.tag).request++ }
+        },Modifier.padding(start = 12.dp)) {
+            Text(failed.joinToString("、") { profiles.label(it.account) + "（" + results.getValue(it.tag).error + "）" } +
+                " 暂不可用 · 重试")
         }
         Box(Modifier.fillMaxSize()) {
             LazyColumn(Modifier.fillMaxSize(),state = state,contentPadding = PaddingValues(end = if (rail) 28.dp else 0.dp)) {
@@ -143,12 +181,13 @@ internal fun searchIndex(songs: List<Entry>, localTag: String?, alphabetic: Bool
                     if (songs.isNotEmpty()) Row(Modifier.fillMaxWidth().padding(start = 20.dp,end = 5.dp),
                         verticalAlignment = Alignment.CenterVertically) {
                         Line("找到 ${songs.size} 首",15,Soft,modifier = Modifier.weight(1f))
-                        if (phone != null && !snapshot[phone.tag].isNullOrEmpty() && snapshot.any { it.key != phone.tag && it.value.isNotEmpty() })
+                        if (phone != null && phone in included && !results.getValue(phone.tag).songs.isNullOrEmpty() &&
+                            included.any { it !== phone && !results.getValue(it.tag).songs.isNullOrEmpty() })
                             Glyph(Icons.Rounded.SortByAlpha,if (alphabetic) "本地优先" else "全部按首字母排序",
                                 if (alphabetic) Accent else Soft,21) { alphabetic = !alphabetic }
                         Glyph(Icons.Rounded.Shuffle,"随机播放搜索结果",Accent,20) { play(songs.random(),shuffle = true) }
                         Glyph(Icons.Rounded.PlayArrow,"播放搜索结果",Accent,26) { play(songs.first()) }
-                    } else if (!loading && errors.isEmpty()) Text("没有找到音乐",Modifier.padding(24.dp),color = Soft)
+                    } else if (!loading && failed.isEmpty()) Text("没有找到音乐",Modifier.padding(24.dp),color = Soft)
                 }
                 for (group in index.groups) {
                     item("section-" + group.letter) {
@@ -169,7 +208,7 @@ internal fun searchIndex(songs: List<Entry>, localTag: String?, alphabetic: Bool
                     }
                 }
                 if (nextPortal.isNotEmpty() && !loading) item("more-portal") {
-                    PulseTextButton({ more++ },Modifier.fillMaxWidth()) { Text("继续搜索音乐目录") }
+                    PulseTextButton({ nextPortal.forEach { it.request++ } },Modifier.fillMaxWidth()) { Text("继续搜索音乐目录") }
                 }
             }
             if (rail) LetterRail(index.groups,state,1)

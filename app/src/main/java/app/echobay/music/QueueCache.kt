@@ -78,7 +78,7 @@ internal class QueueCache(private val app: TideApp, private val client: OkHttpCl
 
     fun playback(owner: () -> String): DataSource.Factory = DataSource.Factory {
         val account = owner()
-        MemoryAudioSource(network.createDataSource()) { uri ->
+        MemoryAudioSource(network.createDataSource(),app.output::rememberSize) { uri ->
             synchronized(blocks) { blocks[account to uri]?.audio }
         }
     }
@@ -240,12 +240,13 @@ internal class QueueCache(private val app: TideApp, private val client: OkHttpCl
                 }
                 val source = (if (disk) diskFetch else fetch).createDataSource()
                 try {
-                    val length = source.open(DataSpec(part))
+                    val spec = DataSpec(part)
+                    val length = source.open(spec)
                     val mime = source.responseHeaders.entries.firstOrNull { it.key.equals("Content-Type",true) }
                         ?.value?.firstOrNull().orEmpty()
                     if (mime.startsWith("text/") || mime.contains("json") || mime.contains("mpegurl",true)) break
                     val max = minOf(allowance-loaded, if (length >= 0) length else Long.MAX_VALUE)
-                    val audio = stage(source,length,max,disk,epoch) ?: break
+                    val audio = stage(source,resourceSize(spec,length,source.responseHeaders).takeIf { it > 0 } ?: -1L,max,disk,epoch) ?: break
                     val accepted = synchronized(blocks) {
                         if (isActive && generation == epoch && used() + audio.size <= bound) {
                             blocks[key] = Slot(session,audio)

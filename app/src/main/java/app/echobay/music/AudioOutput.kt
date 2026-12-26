@@ -21,7 +21,8 @@ internal data class OutputInfo(
     val decoded: String = "", val decoder: String = "", val bitrate: String = "",
     val pcmBitrate: String = "", val buffer: String = "", val product: String = "",
     val engine: String = "", val fallback: String = "",
-    val profileName: String = "", val levelDb: Int = 0, val underruns: Int? = null
+    val profileName: String = "", val levelDb: Int = 0, val underruns: Int? = null,
+    val streamBytes: Long = 0L, val streamCodec: String = ""
 ) {
     val conversion: String get() {
         if (streamHz <= 0 || outputHz <= 0) return "待检测"
@@ -33,6 +34,12 @@ internal data class OutputInfo(
 }
 
 internal class AudioOutput {
+    // Media3 may load the next item before playback advances. Only keep the
+    // size under its random playback session id, never a URI or credentials.
+    private val sizes = android.util.LruCache<String,Long>(32)
+    fun rememberSize(session: String, bytes: Long) {
+        if (session.isNotEmpty() && bytes > 0) sizes.put(session,bytes)
+    }
     @Volatile private var observed = WeakReference<AudioTrack>(null)
     private var source = WeakReference<ExoPlayer>(null)
 
@@ -101,7 +108,10 @@ internal class AudioOutput {
         observed.clear()
         rejected = null
         source = WeakReference(player)
-        if (player == null) route.value = OutputRoute.GENERAL
+        if (player == null) {
+            sizes.evictAll()
+            route.value = OutputRoute.GENERAL
+        }
     }
 
     private fun routed(native: EngineState?): AudioDeviceInfo? = runCatching {
@@ -129,16 +139,23 @@ internal class AudioOutput {
         return runCatching { audio?.isBluetoothA2dpOn == true }.getOrDefault(false)
     }
 
-    fun snapshot(): OutputInfo {
+    fun snapshot(expectedId: String? = null): OutputInfo {
         val player = source.get() ?: return OutputInfo()
-        if (player.currentMediaItem == null) return OutputInfo()
-        val format = player.audioFormat
+        val item = player.currentMediaItem ?: return OutputInfo()
+        if (expectedId != null && item.mediaId != expectedId) return OutputInfo()
+        val extras = item.mediaMetadata.extras
+        val bytes = extras?.getString("session")?.let { sizes.get(it) } ?: 0L
+        val format = player.audioFormat ?: player.currentTracks.groups.firstNotNullOfOrNull { group ->
+            if (group.type != androidx.media3.common.C.TRACK_TYPE_AUDIO) null
+            else (0 until group.length).firstOrNull { group.isTrackSelected(it) }?.let { group.getTrackFormat(it) }
+        } ?: return OutputInfo()
         val status = state
-        val pcm = status?.format
-        val input = OutputInfo(stream = streamDescription(format), streamHz = format?.sampleRate ?: 0,
-            decoder = decoder, decodedHz = pcm?.sampleRate ?: 0,
+        val pcm = status?.format?.takeIf { it.sampleMimeType == "audio/raw" }
+        val complete = streamSignal(format,bytes,player.duration)
+        val input = OutputInfo(stream = complete.description,streamHz = complete.hz,
+            decoder = decoder,decodedHz = pcm?.sampleRate ?: 0,
             decoded = pcm?.let { outputDescription(it.pcmEncoding,it.sampleRate,it.channelCount) }.orEmpty(),
-            bitrate = streamRate(format).orEmpty())
+            bitrate = complete.bitrate,streamBytes = bytes,streamCodec = codecName(format.sampleMimeType).orEmpty())
         val native = status?.usingNative == true
         val track = observed.get()?.takeIf { !native && it.state == AudioTrack.STATE_INITIALIZED }
         if (!native && track == null) return input
@@ -171,7 +188,7 @@ internal class AudioOutput {
     }
 }
 
-private fun rate(hz: Int): String? = when {
+internal fun rate(hz: Int): String? = when {
     hz <= 0 -> null
     hz % 1000 == 0 -> "${hz/1000} kHz"
     else -> "${hz/1000.0} kHz"
@@ -189,25 +206,50 @@ internal fun pcmRate(encoding: Int, hz: Int, channels: Int): String? {
     return "${bits.toLong() * hz * channels / 1000} kbps"
 }
 
-private fun streamRate(format: Format?): String? = when {
-    format == null -> null
-    format.averageBitrate > 0 -> "${format.averageBitrate / 1000} kbps"
-    format.sampleMimeType == "audio/raw" -> pcmRate(format.pcmEncoding,format.sampleRate,format.channelCount)
-    format.peakBitrate > 0 -> "峰值 ${format.peakBitrate / 1000} kbps"
+internal fun codecName(mime: String?): String? = when (mime) {
+    "audio/mp4a-latm","audio/aac" -> "AAC"
+    "audio/mpeg" -> "MP3"
+    "audio/raw" -> "PCM"
+    "audio/x-flac" -> "FLAC"
+    "audio/x-alac" -> "ALAC"
+    "audio/x-unknown","audio/unknown" -> null
+    else -> mime?.substringAfter('/')?.uppercase()
+}
+
+internal fun channelLabel(channels: Int) = when (channels) {
+    1 -> "单声道"
+    2 -> "立体声"
+    in 3..32 -> "$channels 声道"
     else -> null
 }
 
-internal fun streamDescription(format: Format?): String {
-    if (format == null) return ""
-    val codec = when (val mime = format.sampleMimeType) {
-        "audio/mp4a-latm" -> "AAC"
-        "audio/mpeg" -> "MP3"
-        "audio/raw" -> "PCM"
-        else -> mime?.substringAfter('/')?.uppercase()
+internal data class StreamSignal(val description: String, val hz: Int, val bitrate: String)
+
+internal fun streamSignal(format: Format, bytes: Long, durationMs: Long): StreamSignal {
+    val codec = codecName(format.sampleMimeType)
+    val flac = if (codec != "FLAC") null else format.initializationData.firstOrNull()?.takeIf {
+        it.size >= 42 && it[0] == 0x66.toByte() && it[1] == 0x4c.toByte() && it[2] == 0x61.toByte() &&
+            it[3] == 0x43.toByte() && it[4].toInt() and 127 == 0 && it[7].toInt() == 34
+    }?.let { androidx.media3.extractor.FlacStreamMetadata(it,8) }
+    val rateHz = format.sampleRate.takeIf { it > 0 } ?: flac?.sampleRate ?: 0
+    val channels = format.channelCount.takeIf { it > 0 } ?: flac?.channels ?: 0
+    val mean = averageBits(bytes,durationMs)
+    val bitrate = when {
+        format.averageBitrate >= 1000 -> "${format.averageBitrate / 1000} kbps"
+        codec == "PCM" -> pcmRate(format.pcmEncoding,rateHz,channels)
+        mean > 0 -> "约 ${mean / 1000} kbps"
+        format.peakBitrate >= 1000 -> "峰值 ${format.peakBitrate / 1000} kbps"
+        else -> null
     }
-    val bitrate = streamRate(format)
-    return listOfNotNull(codec, rate(format.sampleRate),format.channelCount.takeIf { it > 0 }?.let { "$it 声道" }, bitrate).joinToString(" · ")
+    val description = if (codec == "PCM") {
+        outputDescription(format.pcmEncoding,rateHz,channels).ifBlank { "PCM" }
+    } else listOfNotNull(codec,flac?.bitsPerSample?.takeIf { it in 4..32 }?.let { "$it bit" },
+        rate(rateHz),channelLabel(channels)).joinToString(" · ")
+    return StreamSignal(listOfNotNull(description.takeIf { it.isNotEmpty() },bitrate).joinToString(" · "),
+        rateHz,bitrate.orEmpty())
 }
+
+internal fun streamDescription(format: Format?) = format?.let { streamSignal(it,0,0).description }.orEmpty()
 
 // This is Android's playback track, upstream of any system mixer or Bluetooth codec.
 internal fun outputDescription(encoding: Int, hz: Int, channels: Int): String {
@@ -219,11 +261,6 @@ internal fun outputDescription(encoding: Int, hz: Int, channels: Int): String {
         AudioFormat.ENCODING_PCM_FLOAT -> "PCM 32 bit 浮点"
         else -> null
     }
-    val layout = when (channels) {
-        1 -> "单声道"
-        2 -> "立体声"
-        in 3..32 -> "$channels 声道"
-        else -> null
-    }
+    val layout = channelLabel(channels)
     return listOfNotNull(pcm,rate(hz),layout).joinToString(" · ")
 }

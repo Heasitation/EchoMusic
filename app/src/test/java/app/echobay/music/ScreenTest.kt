@@ -129,6 +129,14 @@ class ScreenTest {
         compose.onNodeWithText("定时停止").assertDoesNotExist()
         settle()
         capture("player")
+        compose.onNodeWithContentDescription("降低音量").performClick()
+        Assert.assertEquals(6,audio.getStreamVolume(AudioManager.STREAM_MUSIC))
+        compose.onNodeWithContentDescription("提高音量").performClick()
+        Assert.assertEquals(7,audio.getStreamVolume(AudioManager.STREAM_MUSIC))
+        compose.onNodeWithContentDescription("查看音频路径").performClick()
+        compose.onNodeWithText("音频路径").assertIsDisplayed()
+        compose.onNodeWithContentDescription("返回播放页").performClick()
+        settle()
         compose.onRoot().performTouchInput { swipeUp() }
         compose.onNodeWithText("播放队列 · 1").assertIsDisplayed()
         val player = compose.runOnIdle {
@@ -157,6 +165,52 @@ class ScreenTest {
         captureSheet("queue-modes")
         compose.onNodeWithContentDescription("播放音质").assertIsDisplayed()
         compose.onNodeWithText("输出参数").assertIsDisplayed()
+    }
+
+    @Test fun queuePreservesCurrentPositionAndUndoesOnlyItsOwnRemoval() {
+        val app = ApplicationProvider.getApplicationContext<TideApp>()
+        val source = localSource(app)
+        model.api = source
+        val song = Entry("11","队列当前曲","歌手","专辑",null,200000,false,"FLAC","Audio",1)
+        val other = song.copy(id = "12",title = "待播歌曲")
+        val actual = androidx.media3.exoplayer.ExoPlayer.Builder(compose.activity).build()
+        val rows = listOf(song,other,song)
+        try {
+            actual.setMediaItems(rows.map { source.media(it,0) },0,45678L)
+            model.player = object : androidx.media3.common.ForwardingPlayer(actual) {
+                override fun prepare() {} // avoid opening a MediaStore file in this queue test
+                override fun play() { actual.playWhenReady = true }
+            }
+            model.queue = rows
+            model.current = song
+            actual.addListener(model)
+            model.lyricsCache.put("${source.account.keyId}|11",Lyrics(emptyList(),"测试",true))
+            compose.setContent { MaterialTheme(colorScheme = theme) { Surface { FullPlayer(model,song) } } }
+            compose.onNodeWithContentDescription("打开播放队列").performClick()
+            compose.onNode(hasText("队列当前曲") and hasContentDescription("当前曲目")).performClick()
+            compose.runOnIdle {
+                Assert.assertTrue(actual.playWhenReady)
+                Assert.assertEquals(45678L,actual.currentPosition)
+            }
+            compose.onAllNodesWithContentDescription("移出队列").onFirst().performClick()
+            compose.onNodeWithText("已移出「待播歌曲」").assertIsDisplayed()
+            captureSheet("queue-undo")
+            compose.onNodeWithText("撤销").performClick()
+            compose.onNodeWithText("待播歌曲").assertIsDisplayed()
+            compose.runOnIdle {
+                Assert.assertEquals(listOf("11","12","11"),(0 until actual.mediaItemCount).map { actual.getMediaItemAt(it).mediaId })
+                Assert.assertEquals(45678L,actual.currentPosition)
+                Assert.assertNull(model.removeFromQueue(0,model.queue.first()))
+                val undo = checkNotNull(model.removeFromQueue(1,model.queue[1]))
+                actual.setMediaItems(listOf(source.media(song,0),source.media(song,0)))
+                Assert.assertFalse(undo.restore(model))
+                Assert.assertEquals(2,actual.mediaItemCount)
+            }
+        } finally {
+            actual.removeListener(model)
+            model.player = null
+            actual.release()
+        }
     }
 
     @Test fun queueScrollReturnsToTopBeforeDismissal() {
@@ -196,6 +250,56 @@ class ScreenTest {
             compose.mainClock.advanceTimeBy(120)
             compose.waitForIdle()
         }
+    }
+
+    @Test fun searchRetriesOnlyFailedSourcesAndRemembersEachFilter() {
+        MockWebServer().use { primary -> MockWebServer().use { secondary ->
+            val rows = (1..32).joinToString(",") {
+                """{"Id":"$it","Name":"A歌曲${it.toString().padStart(2,'0')}","Type":"Audio","Artists":["甲"]}"""
+            }
+            val successfulCalls = java.util.concurrent.atomic.AtomicInteger()
+            val retryCalls = java.util.concurrent.atomic.AtomicInteger()
+            // Album art requests use the same host but aren't additional searches.
+            primary.dispatcher = object : Dispatcher() {
+                override fun dispatch(request: RecordedRequest): MockResponse {
+                    if (request.requestUrl?.queryParameter("SearchTerm") != "歌曲") return MockResponse().setResponseCode(404)
+                    successfulCalls.incrementAndGet()
+                    return MockResponse().setBody("""{"Items":[$rows],"TotalRecordCount":32}""")
+                }
+            }
+            secondary.dispatcher = object : Dispatcher() {
+                override fun dispatch(request: RecordedRequest): MockResponse {
+                    if (request.requestUrl?.queryParameter("SearchTerm") != "歌曲") return MockResponse().setResponseCode(404)
+                    if (retryCalls.incrementAndGet() == 1) return MockResponse().setResponseCode(403)
+                    return MockResponse().setBody("""{"Items":[{"Id":"b","Name":"B歌曲","Type":"Audio","Artists":["乙"]}],"TotalRecordCount":1}""")
+                }
+            }
+            val one = Account(primary.url("/a").toString(),"one","u","test","device")
+            val two = Account(secondary.url("/b").toString(),"two","u","test","device")
+            model.profiles = Profiles(listOf(one,two)).rename(one,"甲库").rename(two,"乙库")
+            model.api = combine(listOf(Emby(one),Emby(two)))
+            compose.setContent { MaterialTheme(colorScheme = theme) {
+                Column(Modifier.fillMaxSize()) { SongSearch(model,"歌曲") {} }
+            } }
+            fun waitFor(text: String) = compose.waitUntil(8000) {
+                Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
+                compose.onAllNodesWithText(text,substring = true).fetchSemanticsNodes().isNotEmpty()
+            }
+            waitFor("暂不可用")
+            waitFor("找到 32 首")
+            compose.onNodeWithText("暂不可用",substring = true).performClick()
+            compose.onNodeWithText("A歌曲01").assertIsDisplayed()
+            waitFor("找到 33 首")
+            compose.onNodeWithText("暂不可用",substring = true).assertDoesNotExist()
+            compose.onNode(hasScrollToIndexAction()).performScrollToIndex(19)
+            compose.onNodeWithText("A歌曲18").assertIsDisplayed()
+            compose.onAllNodesWithText("乙库").onFirst().performClick()
+            waitFor("B歌曲")
+            compose.onNodeWithText("聚合搜索").performClick()
+            compose.onNodeWithText("A歌曲18").assertIsDisplayed()
+            Assert.assertEquals(1,successfulCalls.get())
+            Assert.assertEquals(2,retryCalls.get())
+        } }
     }
 
     @Test fun homeAndLibrary() {
@@ -271,6 +375,8 @@ class ScreenTest {
             compose.onNodeWithText("搜索歌曲").assertIsDisplayed()
             compose.onNodeWithText("本地音乐").assertDoesNotExist()
             compose.onNodeWithText("搜索歌曲").performTextInput("潮汐")
+            compose.onNodeWithText("潮汐").performImeAction()
+            compose.onNodeWithText("潮汐").assertIsNotFocused()
             settle()
             compose.onNodeWithText("聚合搜索").performClick()
             settle()
@@ -795,6 +901,18 @@ class ScreenTest {
         capture("preferences")
     }
 
+    @Test fun sparseAudioPathHidesUnavailableFields() {
+        compose.setContent { MaterialTheme(colorScheme = theme) {
+            Surface(Modifier.fillMaxSize(),color = Panel) {
+                AudioPath(OutputInfo(stream = "AAC · 48 kHz",streamHz = 48000),null) {}
+            }
+        } }
+        compose.onNodeWithText("AAC · 48 kHz").assertIsDisplayed()
+        for (hidden in listOf("未知","等待音频输出","待检测","重采样","输出引擎","PCM 数据率","文件大小","原文件","解码器")) {
+            compose.onNodeWithText(hidden,substring = true).assertDoesNotExist()
+        }
+    }
+
     @Test fun queueParameters() {
         val info = OutputInfo("FLAC · 96 kHz · 2180 kbps",
             outputDescription(android.media.AudioFormat.ENCODING_PCM_16BIT,48000,2), "蓝牙",96000,96000,48000)
@@ -804,10 +922,10 @@ class ScreenTest {
                 Column(Modifier.padding(top = 50.dp)) { QueueOutput(info,"32.50 MB") { clicked = true } }
             }
         } }
-        compose.onNodeWithText("原文件大小　32.50 MB").assertIsDisplayed()
-        compose.onNodeWithText("输出　　PCM 16 bit · 48 kHz · 立体声").assertIsDisplayed()
+        compose.onNodeWithText("32.50 MB").assertIsDisplayed()
+        compose.onNodeWithText("PCM 16 bit · 48 kHz · 立体声").assertIsDisplayed()
         compose.onNodeWithText("蓝牙").assertIsDisplayed()
-        compose.onNodeWithText("重采样　有 · 96 kHz → 48 kHz").assertIsDisplayed()
+        compose.onNodeWithText("重采样  96 kHz → 48 kHz").assertIsDisplayed()
         compose.onNodeWithText("输出参数").performClick()
         Assert.assertTrue(clicked)
         capture("outputs")
@@ -900,6 +1018,9 @@ class ScreenTest {
         sheetBack()
         compose.onNodeWithText("定时停止").assertDoesNotExist()
         compose.onNodeWithContentDescription("更多").assertIsDisplayed()
+        compose.onNodeWithContentDescription("打开播放队列").performClick()
+        compose.onNodeWithText("播放队列 · 40").assertIsDisplayed()
+        compose.onNodeWithContentDescription("返回更多").assertDoesNotExist()
     }
 
     @Test fun localTrackHidesRemoteQualityAcrossSheets() {
@@ -1027,6 +1148,13 @@ class ScreenTest {
         val bar = compose.onNodeWithContentDescription("播放进度")
         bar.assert(hasStateDescription("缓冲中，已播放 25%，已缓冲至 60%"))
         capture("buffered-track")
+        bar.performTouchInput {
+            down(center)
+            moveTo(center.copy(x = width * .9f),delayMillis = 150L)
+            cancel()
+        }
+        Assert.assertEquals(50000L,position)
+        bar.assert(hasStateDescription("缓冲中，已播放 25%，已缓冲至 60%"))
         bar.performSemanticsAction(androidx.compose.ui.semantics.SemanticsActions.SetProgress) { it(.75f) }
         Assert.assertEquals(150000L,position)
         bar.assert(hasStateDescription("缓冲中，已播放 75%"))
@@ -1212,12 +1340,16 @@ class ScreenTest {
                 Column(Modifier.padding(top = 42.dp)) { AudioPath(info,"FLAC · 24 bit · 96 kHz · 2180 kbps","56.25 MB") {} }
             }
         } }
-        compose.onNodeWithText("重采样　有 · 96 kHz → 48 kHz").assertIsDisplayed()
-        compose.onNodeWithText("原文件大小　56.25 MB").assertIsDisplayed()
-        compose.onNodeWithText("PCM 数据率　1536 kbps").assertIsDisplayed()
-        compose.onNodeWithText("生效引擎　AudioTrack").assertIsDisplayed()
-        compose.onNodeWithText("已回退　Direct PCM · 设备未授予独占输出").assertIsDisplayed()
+        compose.onNodeWithText("96 kHz → 48 kHz").assertIsDisplayed()
+        compose.onNodeWithText("重采样").assertIsDisplayed()
+        compose.onNodeWithText("56.25 MB").assertIsDisplayed()
+        compose.onNodeWithText("实际输入").assertIsDisplayed()
+        compose.onNodeWithText(info.stream).assertIsDisplayed()
+        compose.onNodeWithText(info.decoded).assertIsDisplayed()
         capture("audio-path")
+        for (value in listOf("生效引擎","AudioTrack","已回退",info.fallback,"PCM 数据率","1536 kbps")) {
+            compose.onNodeWithText(value).performScrollTo().assertIsDisplayed()
+        }
     }
 
     @Test fun reversingAnUnfinishedTransitionOnlyExposesTheTopLayer() {
