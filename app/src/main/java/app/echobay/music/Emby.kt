@@ -132,7 +132,12 @@ class Emby(account: Account, private val http: OkHttpClient = Network.api,
            internal val local: PhoneLibrary? = null, internal val sources: List<Emby> = emptyList()) {
     @Volatile var account: Account = account
         private set
+    private var routeVersion = 0L
+    internal val routeVersions get() = leaves.map { it.routeVersion }
+    internal val browseSlots by lazy { kotlinx.coroutines.sync.Semaphore(4) }
+
     internal fun applyLines(lines: ServerLines) {
+        if (account.endpoint != (lines.selected ?: account.base)) routeVersion++
         account = account.copy(lines = lines)
     }
     internal val tag = java.util.UUID.nameUUIDFromBytes(account.keyId.toByteArray()).toString()
