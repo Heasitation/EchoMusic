@@ -164,7 +164,11 @@ private enum class PlayerPanel(val title: String) {
                 val side = minOf(maxWidth, (maxHeight - lyricHeight - if (compact) 316.dp else 360.dp)
                     .coerceAtLeast(76.dp), 425.dp)
                 val scroll = if (landscape) Modifier.verticalScroll(rememberScrollState()) else Modifier
-                Column(Modifier.fillMaxWidth().then(scroll).height(if (landscape) 580.dp else maxHeight),
+                // Reserve the pull-up target even when large text or a short screen
+                // leaves the other controls in a scrolling viewport.
+                val handleHeight = 48.dp
+                Column(Modifier.fillMaxWidth().padding(bottom = handleHeight).then(scroll)
+                    .height((if (landscape) 580.dp else maxHeight) - handleHeight),
                     horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.SpaceEvenly) {
                     Box(Modifier.fillMaxWidth().height(30.dp).clickable { model.expanded = false }
@@ -210,8 +214,8 @@ private enum class PlayerPanel(val title: String) {
                         Transport(Icons.Rounded.SkipNext, "下一首", 48) { model.skipTrack(true) }
                     }
                     Volume()
-                    PlayerHandle { open(PlayerPanel.QUEUE) }
                 }
+                PlayerHandle(Modifier.align(Alignment.BottomCenter).height(handleHeight)) { open(PlayerPanel.QUEUE) }
             }
         }
     }
@@ -302,8 +306,8 @@ private enum class PlayerPanel(val title: String) {
     }
 }
 
-@Composable private fun PlayerHandle(open: () -> Unit) {
-    Box(Modifier.fillMaxWidth().height(48.dp).clip(CircleShape)
+@Composable private fun PlayerHandle(modifier: Modifier, open: () -> Unit) {
+    Box(modifier.fillMaxWidth().clip(CircleShape)
         .clickable(role = Role.Button, onClick = open)
         .semantics { contentDescription = "展开播放队列和音频详情" },
         contentAlignment = Alignment.Center) {

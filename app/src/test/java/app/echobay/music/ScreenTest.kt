@@ -173,6 +173,18 @@ class ScreenTest {
         compose.onNodeWithText("输出参数").assertIsDisplayed()
     }
 
+    @Test fun compactPlayerKeepsPullUpTargetAccessible() {
+        val song = Entry("1","很长的曲名".repeat(12),"歌手","",null,180000,false,"FLAC","Audio",1)
+        model.queue = listOf(song)
+        compose.setContent { MaterialTheme(colorScheme = theme) {
+            Box(Modifier.size(320.dp, 420.dp)) { FullPlayer(model, song) }
+        } }
+        compose.onNodeWithContentDescription("展开播放队列和音频详情")
+            .assertIsDisplayed().assertHeightIsAtLeast(48.dp).performClick()
+        compose.onNodeWithText("播放队列 · 1").assertIsDisplayed()
+        compose.onNodeWithText("输出参数").assertIsDisplayed()
+    }
+
     @Test fun queuePreservesCurrentPositionAndUndoesOnlyItsOwnRemoval() {
         val app = ApplicationProvider.getApplicationContext<TideApp>()
         val source = localSource(app)
