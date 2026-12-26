@@ -14,6 +14,26 @@ import org.robolectric.annotation.Config
 class SyncTest {
     private val app get() = ApplicationProvider.getApplicationContext<TideApp>()
     private val item = Entry("7","夏日回声","潮汐乐队","夏天",null,210000,false,"FLAC","Audio",1,"a")
+    @Test fun renewedLoginDuringUploadDelayUsesOnlyCurrentCredentials() {
+        MockWebServer().use { web ->
+            val old = Account(web.url("/").toString(),"a","a","obsolete","d")
+            val fresh = old.copy(token = "renewed")
+            val model = MusicModel(app)
+            val main = org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper())
+            model.profiles = Profiles(listOf(old))
+            model.favorites.put(Emby(old),item,true)
+            model.syncFavorites()
+            main.idleFor(300,java.util.concurrent.TimeUnit.MILLISECONDS)
+            assertEquals(0,web.requestCount)
+            model.profiles = Profiles(listOf(fresh))
+            model.syncFavorites()
+            web.enqueue(MockResponse().setResponseCode(204))
+            main.idleFor(400,java.util.concurrent.TimeUnit.MILLISECONDS)
+            val request = web.takeRequest(3,java.util.concurrent.TimeUnit.SECONDS)
+            assertNotNull(request)
+            assertEquals("renewed",request?.getHeader("X-Emby-Token"))
+        }
+    }
 
     @Test fun offlineFavoriteSurvivesRestartAndUploadsToCorrectSource() = runBlocking {
         MockWebServer().use { web ->
