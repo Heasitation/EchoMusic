@@ -169,7 +169,7 @@ internal class MusicCatalog(private val api: Emby) {
                 if (e is ApiFailure && e.status in listOf(401,403,429)) throw e
                 if (empty != null) browseEmpty = true
                 return@withLock (empty ?: throw (unavailable ?: e)).copy(
-                    notice = "${e.issue().code} · 全库没有返回单曲，暂时无法读取此账号的媒体库列表。")
+                    notice = "${e.issue().code} · 全库没有返回单曲，暂时无法读取此账号的媒体库列表。", probeError = e.userMessage())
             }
             var music = 0
             val parents = (0 until views.length()).mapNotNull { i ->
@@ -199,27 +199,35 @@ internal class MusicCatalog(private val api: Emby) {
 
 internal data class ResourceCounts(val songs: Long?, val albums: Long?,
                                    val directory: Long? = null, val portal: Boolean = false,
-                                   val scannedSongs: Int? = null) {
-    private fun format(value: Long?) = value?.let { "%,d".format(java.util.Locale.US,it) } ?: "—"
+                                   val scannedSongs: Int? = null, val previousSongs: Long? = null) {
+    private fun format(value: Long?) = value?.let { "%,d".format(java.util.Locale.US,it) } ?: "未统计"
 
     fun musicTotals(): List<Pair<String,String>> {
         val tracks = when {
-            !portal || songs != null -> "歌曲" to format(songs)
+            songs != null -> "歌曲" to format(songs)
             scannedSongs != null -> "上次扫描" to (format(scannedSongs.toLong()) + " 首")
-            else -> "歌曲" to "待扫描"
+            previousSongs != null -> "上次统计" to (format(previousSongs) + " 首")
+            else -> "歌曲" to "未统计"
         }
         return listOf(tracks, if (portal) "音乐目录" to format(directory) else "专辑" to format(albums))
     }
 }
 
-internal suspend fun Emby.resources(): ResourceCounts {
+internal suspend fun Emby.resources(onProblem: (Kind,String) -> Unit = { _,_ -> }): ResourceCounts {
     if (local == null && sources.isEmpty() && account.portalMusic) return portal.resources()
     // Global Counts can describe the entire video library. Only accept totals
     // attached to a nonempty, type-checked first page visible to this account.
     suspend fun count(kind: Kind): Long? = try {
         val page = load(Query(kind), limit = 8)
         when {
-            page.items.isEmpty() && kind == Kind.ALL && hasSearchResults -> null
+            page.items.isEmpty() && kind == Kind.ALL && hasSearchResults -> {
+                onProblem(kind,"仅可搜索歌曲，无法确认全库数量")
+                null
+            }
+            page.probeError != null -> {
+                onProblem(kind,page.probeError)
+                null
+            }
             page.items.isEmpty() -> 0L
             page.exactTotal -> page.total.toLong()
             else -> null
@@ -227,6 +235,7 @@ internal suspend fun Emby.resources(): ResourceCounts {
     } catch (e: CancellationException) { throw e }
     catch (e: Exception) {
         if (e is ApiFailure && e.status in setOf(401,429)) throw e
+        onProblem(kind,e.userMessage())
         null
     }
     return ResourceCounts(count(Kind.ALL), count(Kind.ALBUMS))

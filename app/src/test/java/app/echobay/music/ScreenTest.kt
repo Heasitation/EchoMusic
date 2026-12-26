@@ -682,6 +682,91 @@ class ScreenTest {
         } finally { server.shutdown() }
     }
 
+    @Test fun queuedCountsStayWithTheirAccountAcrossSourceSwitches() {
+        MockWebServer().use { web ->
+            web.start()
+            val base = web.url("/").toString()
+            val a = Account(base,"first","a","demo-a","device",usePortal = true)
+            val b = Account(base,"second","b","demo-b","device",usePortal = true)
+            val link = kotlinx.coroutines.flow.MutableStateFlow(LinkState(wifi = true,validated = true,metered = true))
+            model.resourceScans.links = link
+            model.profiles = Profiles(listOf(a,b))
+            model.api = Emby(a)
+            model.recordScanCount(b,17)
+            web.enqueue(MockResponse().setBody("""{"items":[{"id":1,"sources":[{"id":1,"name":"One"}]}],"hasMore":false}"""))
+            fun await(check: () -> Boolean) = compose.waitUntil(10000) {
+                Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
+                check()
+            }
+            compose.runOnIdle {
+                model.resourceScans.start(Emby(a),true)
+                model.resourceScans.start(Emby(a),true)
+            }
+            await { model.resourceScans.status[a.keyId] == "等待非计费网络" }
+            compose.runOnIdle {
+                model.profiles = model.profiles.activate(b)
+                model.api = Emby(b)
+                link.value = link.value.copy(metered = false)
+            }
+            await { model.resourceScans.status.isEmpty() }
+            Assert.assertEquals(1,web.requestCount)
+            Assert.assertEquals(1,model.resources[a.keyId]?.scannedSongs)
+            Assert.assertEquals(17,model.resources[b.keyId]?.scannedSongs)
+            Assert.assertEquals(b,model.api?.account)
+        }
+    }
+
+    @Test fun serviceScreenResumesMissingCountAfterPlaybackAndRetriesOnlyIncompleteScan() {
+        MockWebServer().use { web ->
+            val probes = java.util.concurrent.atomic.AtomicInteger()
+            val broken = java.util.concurrent.atomic.AtomicBoolean(true)
+            web.dispatcher = object : Dispatcher() {
+                override fun dispatch(request: RecordedRequest): MockResponse {
+                    if (request.requestUrl!!.encodedPath != "/api/user/media") return MockResponse().setResponseCode(404)
+                    probes.incrementAndGet()
+                    if (request.requestUrl!!.queryParameter("page") == "2") {
+                        if (broken.get()) return MockResponse().setResponseCode(503)
+                        return MockResponse().setBody("""{"totalCount":2,"items":[{"id":2,"sources":[{"id":2,"name":"Two"},{"id":3,"name":"Three"}]}],"hasMore":false}""")
+                    }
+                    return MockResponse().setBody("""{"totalCount":2,"items":[{"id":1,"sources":[{"id":1,"name":"One"}]}],"hasMore":true}""")
+                }
+            }
+            web.start()
+            val account = Account(web.url("/").toString(),"demo","user","test","device",usePortal = true)
+            val key = account.keyId
+            model.profiles = Profiles(listOf(account))
+            model.api = Emby(account)
+            val link = kotlinx.coroutines.flow.MutableStateFlow(LinkState(wifi = true,validated = true,metered = true))
+            model.resourceScans.links = link
+            val app = model.getApplication<TideApp>()
+            fun await(check: () -> Boolean) = compose.waitUntil(15000) {
+                Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
+                check()
+            }
+            compose.setContent { MaterialTheme(colorScheme = theme) { Services(model,{}) } }
+            await { model.resourceScans.status[key] == "等待非计费网络" }
+            compose.onNodeWithText("停止统计").performScrollTo().performClick()
+            await { key !in model.resourceScans.status }
+            Assert.assertEquals(1,probes.get())
+            app.playbackBusy.value = true
+            link.value = link.value.copy(metered = false)
+            compose.onNodeWithText("继续统计").performScrollTo().performClick()
+            await { model.resourceScans.status[key]?.contains("播放缓冲") == true }
+            Assert.assertEquals(2,probes.get())
+            app.playbackBusy.value = false
+            await { key in model.countErrors && key !in model.resourceScans.status }
+            Assert.assertNull(model.resources[key]?.scannedSongs)
+            broken.set(false)
+            compose.onNodeWithText("重试统计").performScrollTo().performClick()
+            await { model.resources[key]?.scannedSongs == 3 }
+            compose.onNodeWithText("3 首").assertExists()
+            val requests = probes.get()
+            compose.runOnIdle { model.refreshCounts() }
+            Assert.assertEquals(requests,probes.get())
+            Assert.assertEquals(2L,model.resources[key]?.directory)
+        }
+    }
+
     @Test fun portalCountSurvivesRefreshAndPartialRescan() {
         MockWebServer().use { web ->
             val first = """{"totalCount":2,"items":[{"id":1,"sources":[{"id":1,"name":"One"}]}],"hasMore":true}"""
@@ -715,7 +800,7 @@ class ScreenTest {
                 }
             }
             refresh()
-            Assert.assertEquals("待扫描",model.resources.getValue(account.keyId).musicTotals().first().second)
+            Assert.assertEquals("未统计",model.resources.getValue(account.keyId).musicTotals().first().second)
             scan()
             Assert.assertNull(page.error)
             Assert.assertEquals(3,model.resources.getValue(account.keyId).scannedSongs)

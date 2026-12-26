@@ -96,7 +96,7 @@ internal class PortalMusic(private val api: Emby) {
         return category in setOf("","MUSIC") && kind !in setOf("LIVE_STREAM","RADIO_STREAM","VOD_SERIES","VOD_MOVIE")
     }
 
-    // Opening the service picker should never start a full scan or expand a sample.
+    // The count probe itself never expands a sample or starts a crawl.
     // Only a complete, self-contained directory page can establish a song count.
     suspend fun resources(): ResourceCounts {
         val response = catalog(1)
@@ -145,6 +145,7 @@ internal class PortalMusic(private val api: Emby) {
         while (true) {
             currentCoroutineContext().ensureActive()
             headroom()
+            if (result.page > 10_000) throw ApiFailure(Issue("D05","目录超过一万页，无法确认结束位置"))
             val response = catalog(result.page++)
             val data = response.optJSONArray("items") ?: throw ApiFailure(502,"音乐目录返回格式异常")
             expected = maxOf(expected,response.optInt("totalCount",-1))
