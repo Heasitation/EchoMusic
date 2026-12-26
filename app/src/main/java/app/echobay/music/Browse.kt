@@ -226,7 +226,7 @@ private enum class SettingsPage { SERVICES, PREFERENCES }
     }
 }
 
-@Composable private fun Songs(model: MusicModel, query: Query, header: Entry?, visible: Boolean = true, showChart: (String) -> Unit = {}, open: (Kind, Entry?) -> Unit) {
+@Composable internal fun Songs(model: MusicModel, query: Query, header: Entry?, visible: Boolean = true, showChart: (String) -> Unit = {}, open: (Kind, Entry?) -> Unit) {
     val page = remember(model.api, query) { model.page(query) }
     val scope = rememberCoroutineScope()
     val grid = query.kind.grid
@@ -282,9 +282,15 @@ private enum class SettingsPage { SERVICES, PREFERENCES }
         model.ensurePage(page, indexed && visible)
     }
     PullToRefreshBox(refreshing, {
-        if (home) model.refreshCharts(true)
-        if (query.kind == Kind.ALL) model.rescanLibrary()
-        else scope.launch { refreshing = true; try { page.load(model, manual = true, indexed = indexed) } finally { refreshing = false } }
+        if (page.hasFailedSources) scope.launch {
+            refreshing = true
+            try { page.retrySources(model) } finally { refreshing = false }
+        } else if (query.kind == Kind.ALL) model.rescanLibrary()
+        else scope.launch {
+            if (home) model.refreshCharts(true)
+            refreshing = true
+            try { page.load(model, manual = true, indexed = indexed) } finally { refreshing = false }
+        }
     }) {
         LazyColumn(Modifier.fillMaxSize(), state = page.scroll,
             contentPadding = PaddingValues(bottom = 18.dp)) {
@@ -295,6 +301,16 @@ private enum class SettingsPage { SERVICES, PREFERENCES }
             // the viewport below the daily recommendations as they arrive.
             if (home) item("home-shelves") {
                 Column {
+                    if (page.hasFailedSources) {
+                        Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp,vertical = 6.dp)
+                            .glass(RoundedCornerShape(16.dp),White.copy(.055f)).padding(start = 12.dp,end = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically) {
+                            Text(page.notice.orEmpty(),modifier = Modifier.weight(1f).padding(vertical = 10.dp),
+                                color = Soft,fontSize = 13.sp,lineHeight = 18.sp)
+                            if (page.busy) CircularProgressIndicator(Modifier.padding(12.dp).size(20.dp),strokeWidth = 2.dp)
+                            else PulseTextButton({ scope.launch { page.retrySources(model) } }) { Text("重试") }
+                        }
+                    }
                     val data = model.discovery
                     if (rows.isNotEmpty()) {
                         Daily(model, data.daily.ifEmpty { rows.take(12) })
@@ -423,7 +439,7 @@ private enum class SettingsPage { SERVICES, PREFERENCES }
                             if (query.kind == Kind.ALL) model.rescanLibrary()
                             else scope.launch { page.load(model, manual = true, indexed = indexed) }
                         }) { Text("重试") }
-                    } else if (rows.isEmpty() && !refreshing) {
+                    } else if (rows.isEmpty() && !refreshing && !page.hasFailedSources) {
                         Spacer(Modifier.height(40.dp))
                         Icon(Icons.Rounded.LibraryMusic, null, Modifier.size(48.dp), tint = Soft)
                         Text(page.notice ?: when(query.kind) {
@@ -456,7 +472,7 @@ private enum class SettingsPage { SERVICES, PREFERENCES }
             LinearProgressIndicator(progress = { page.indexedCount.toFloat() / page.total.coerceAtLeast(1) },
                 modifier = Modifier.align(Alignment.TopCenter).fillMaxWidth().height(2.dp),color = Accent)
         }
-        if (rows.isNotEmpty() && page.notice != null) {
+        if (rows.isNotEmpty() && page.notice != null && !page.hasFailedSources) {
             Line(page.notice.orEmpty(),12,Soft,modifier = Modifier.align(Alignment.BottomCenter)
                 .glass(base = Panel).padding(horizontal = 13.dp,vertical = 6.dp))
         }
