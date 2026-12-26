@@ -41,6 +41,7 @@ class TideApp : Application(), ImageLoaderFactory {
     internal val favoriteSync by lazy { FavoriteSync(getSharedPreferences("favorite-queue",0)) }
     val art by lazy { Artwork(this) }
     internal val buffer by lazy { QueueCache(this) }
+    internal val diagnostics = PlaybackDiagnostics()
     internal val output = AudioOutput()
     internal val songLyrics = SongLyrics()
     val embedded = kotlinx.coroutines.flow.MutableStateFlow<Embedded?>(null)

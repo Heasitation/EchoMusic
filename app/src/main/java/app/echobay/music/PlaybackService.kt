@@ -69,6 +69,7 @@ fun MediaItem.entry(): Entry = with(mediaMetadata) {
 }
 
 class PlaybackService : MediaSessionService(), Player.Listener {
+    private val monitor by lazy { PlaybackMonitor(app.diagnostics) }
     private lateinit var session: MediaSession
     private lateinit var player: ExoPlayer
     private lateinit var car: CarPlayer
@@ -119,6 +120,7 @@ class PlaybackService : MediaSessionService(), Player.Listener {
                 .setSpatializationBehavior(C.SPATIALIZATION_BEHAVIOR_AUTO).build(), true)
             .setWakeMode(C.WAKE_MODE_NETWORK)
             .setHandleAudioBecomingNoisy(true).build()
+        player.addAnalyticsListener(monitor)
         app.output.attach(player)
         updateOutput(true)
         car = CarPlayer(player)
@@ -356,6 +358,8 @@ class PlaybackService : MediaSessionService(), Player.Listener {
         app.prefs.unregisterOnSharedPreferenceChangeListener(observer)
         scope.cancel()
         app.buffer.clear(null)
+        player.removeAnalyticsListener(monitor)
+        app.diagnostics.detach(android.os.SystemClock.elapsedRealtime())
         app.output.attach(null)
         app.widgets.lyricPresenceChanged = null
         app.widgets.showLyrics(null)
