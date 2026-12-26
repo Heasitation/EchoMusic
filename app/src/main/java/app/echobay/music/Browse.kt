@@ -543,14 +543,15 @@ private enum class SettingsPage { SERVICES, PREFERENCES }
 
 @Composable fun Settings(model: MusicModel, direct: Boolean = false, close: () -> Unit) {
     var prefs by remember { mutableStateOf(direct) }
-    val back = { if (direct) close() else prefs = false }
-    ModalBottomSheet(close, containerColor = Panel, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)) {
-        BackHandler(prefs,back)
-        key(prefs) {
-            Column(Modifier.verticalScroll(rememberScrollState()).padding(bottom = 24.dp)) {
-                if (prefs) Preferences(model,if (direct) "返回我的" else "返回我的唱片",back)
-                else Services(model, close) { prefs = true }
-            }
+    val serviceScroll = rememberScrollState()
+    val preferencesScroll = rememberScrollState()
+    NavigationSheet(close) { dismiss ->
+        val back: () -> Unit = { if (direct) dismiss() else prefs = false }
+        LayerBack(prefs,back)
+        PageTurn(prefs,if (prefs) 1 else 0,resize = true) { preferences ->
+            if (preferences) Column(Modifier.verticalScroll(preferencesScroll).padding(bottom = 24.dp)) {
+                Preferences(model,if (direct) "返回我的" else "返回我的唱片",back)
+            } else Services(model,close,serviceScroll) { prefs = true }
         }
     }
 }

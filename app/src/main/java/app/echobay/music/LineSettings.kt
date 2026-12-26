@@ -1,8 +1,9 @@
 package app.echobay.music
 
 import android.os.SystemClock
-import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
@@ -38,7 +39,7 @@ private fun LineCheck.describe(full: Boolean): String {
         PulseTextButton({ expanded = true },enabled = !checking) {
             Line(if (checking) "核验中…" else (if (account.lines.automatic) "自动 · " else "") + current.label,
                 13,Accent,true,Modifier.weight(1f,fill = false))
-            Icon(Icons.Rounded.KeyboardArrowDown,"选择线路",Modifier.size(17.dp),tint = Accent)
+            Icon(Icons.Rounded.KeyboardArrowDown,"选择线路",Modifier.size(17.dp).disclosure(expanded),tint = Accent)
         }
         DropdownMenu(expanded,{ expanded = false },containerColor = Panel,modifier = Modifier.width(226.dp)) {
             account.allLines.forEach { line ->
@@ -114,84 +115,88 @@ private fun LineCheck.describe(full: Boolean): String {
             message = null
         }
     }
-    BackHandler { back() }
-    Column(Modifier.fillMaxWidth().padding(horizontal = 18.dp),verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Glyph(Icons.Rounded.ChevronLeft,"返回",White) { back() }
-            Column(Modifier.weight(1f)) {
-                Line(if (!adding) "线路管理" else if (editing == null) "添加线路" else "编辑线路",20,bold = true)
-                Line(model.profiles.title(account),12,Soft)
-            }
-            if (!adding) PulseTextButton({ probe(config,bandwidth = true) },enabled = !busy) {
-                Icon(Icons.Rounded.Speed,null,Modifier.size(19.dp))
-                Text(" 全部测速")
-            }
-        }
-        if (busy) Text(if (adding) "正在核验服务…" else "正在检测线路…",color = Accent,fontSize = 13.sp)
-        message?.let { Text(it,color = Accent,fontSize = 14.sp) }
-        if (adding) {
-            LineEditor(account,editing) { next ->
-                if (save(next)) {
-                    report = null
-                    adding = false
-                    editing = null
+    val scroll = rememberScrollState()
+    LayerBack { back() }
+    PageTurn(adding,if (adding) 1 else 0,resize = true) { editor ->
+        Column(Modifier.fillMaxWidth().verticalScroll(if (editor) rememberScrollState() else scroll)
+            .padding(horizontal = 18.dp).padding(bottom = 24.dp),verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Glyph(Icons.Rounded.ChevronLeft,"返回",White) { back() }
+                Column(Modifier.weight(1f)) {
+                    Line(if (!editor) "线路管理" else if (editing == null) "添加线路" else "编辑线路",20,bold = true)
+                    Line(model.profiles.title(account),12,Soft)
+                }
+                if (!editor) PulseTextButton({ probe(config,bandwidth = true) },enabled = !busy) {
+                    Icon(Icons.Rounded.Speed,null,Modifier.size(19.dp))
+                    Text(" 全部测速")
                 }
             }
-            return@Column
-        }
-        Row(Modifier.fillMaxWidth().glass(Round).padding(15.dp),verticalAlignment = Alignment.CenterVertically) {
-            Column(Modifier.weight(1f).padding(end = 10.dp)) {
-                Line("自动选择",16,bold = true)
-                Text(if (config.extra.isEmpty()) "添加一条备用线路后可开启"
-                    else "优先使用低延迟线路，连接失败时尝试切换。点选线路改为手动。",
-                    fontSize = 12.sp,color = Soft)
-            }
-            Switch(config.automatic,{ enabled ->
-                // Keep the bandwidth comparison when enabling auto just after a speed test.
-                val recent = report?.takeIf {
-                    full && SystemClock.elapsedRealtime() - measuredAt < 60_000 &&
-                        it.serverId == config.serverId && it.results.keys == account.allLines.map { line -> line.url }.toSet()
-                }?.best(account.endpoint)
-                when {
-                    !enabled -> save(config.copy(automatic = false))
-                    recent != null -> save(config.copy(automatic = true,selected = recent.takeUnless { it == account.base }))
-                    else -> probe(config.copy(automatic = true))
-                }
-            },enabled = !busy && config.extra.isNotEmpty())
-        }
-        for (line in account.allLines) {
-            val current = account.endpoint == line.url
-            val original = line.url == account.base
-            val check = report?.results?.get(line.url)
-            Row(Modifier.fillMaxWidth().glass(Round,if (current) Accent.copy(.12f) else White.copy(.02f))
-                .clickable(enabled = !busy) {
-                    busy = true
-                    scope.launch {
-                        try { message = model.selectLine(account,line) }
-                        finally { busy = false }
+            if (busy) Text(if (editor) "正在核验服务…" else "正在检测线路…",color = Accent,fontSize = 13.sp)
+            message?.let { Text(it,color = Accent,fontSize = 14.sp) }
+            if (editor) {
+                LineEditor(account,editing) { next ->
+                    if (save(next)) {
+                        report = null
+                        adding = false
+                        editing = null
                     }
-                }.padding(start = 14.dp,end = 6.dp,top = 13.dp,bottom = 13.dp),
-                verticalAlignment = Alignment.CenterVertically) {
-                Icon(if (current) Icons.Rounded.CheckCircle else Icons.Rounded.RadioButtonUnchecked,
-                    if (current) "当前线路" else null,Modifier.size(21.dp),tint = if (current) Accent else Soft)
-                Column(Modifier.weight(1f).padding(horizontal = 10.dp)) {
-                    Line(line.label,16,bold = true)
-                    val kind = if (line.proxy) "反代 · " else ""
-                    Line(kind + line.url,12,Soft)
-                    if (!busy) Text(check?.describe(full) ?: "未测速",fontSize = 12.sp,
-                        color = if (check?.valid == true) Accent else Soft)
                 }
-                if (!busy) Glyph(Icons.Rounded.Edit,"编辑${line.label}",Soft,18) {
-                    editing = line; adding = true; message = null
-                }
-                if (!original && !busy) Glyph(Icons.Rounded.RemoveCircleOutline,"删除线路",Soft,20) { removing = line }
+                return@Column
             }
+            Row(Modifier.fillMaxWidth().glass(Round).padding(15.dp),verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f).padding(end = 10.dp)) {
+                    Line("自动选择",16,bold = true)
+                    Text(if (config.extra.isEmpty()) "添加一条备用线路后可开启"
+                        else "优先使用低延迟线路，连接失败时尝试切换。点选线路改为手动。",
+                        fontSize = 12.sp,color = Soft)
+                }
+                Switch(config.automatic,{ enabled ->
+                    // Keep the bandwidth comparison when enabling auto just after a speed test.
+                    val recent = report?.takeIf {
+                        full && SystemClock.elapsedRealtime() - measuredAt < 60_000 &&
+                            it.serverId == config.serverId && it.results.keys == account.allLines.map { line -> line.url }.toSet()
+                    }?.best(account.endpoint)
+                    when {
+                        !enabled -> save(config.copy(automatic = false))
+                        recent != null -> save(config.copy(automatic = true,selected = recent.takeUnless { it == account.base }))
+                        else -> probe(config.copy(automatic = true))
+                    }
+                },enabled = !busy && config.extra.isNotEmpty())
+            }
+            for (line in account.allLines) {
+                val current = account.endpoint == line.url
+                val original = line.url == account.base
+                val check = report?.results?.get(line.url)
+                Row(Modifier.fillMaxWidth().glass(Round,if (current) Accent.copy(.12f) else White.copy(.02f))
+                    .clickable(enabled = !busy) {
+                        busy = true
+                        scope.launch {
+                            try { message = model.selectLine(account,line) }
+                            finally { busy = false }
+                        }
+                    }.padding(start = 14.dp,end = 6.dp,top = 13.dp,bottom = 13.dp),
+                    verticalAlignment = Alignment.CenterVertically) {
+                    Icon(if (current) Icons.Rounded.CheckCircle else Icons.Rounded.RadioButtonUnchecked,
+                        if (current) "当前线路" else null,Modifier.size(21.dp),tint = if (current) Accent else Soft)
+                    Column(Modifier.weight(1f).padding(horizontal = 10.dp)) {
+                        Line(line.label,16,bold = true)
+                        val kind = if (line.proxy) "反代 · " else ""
+                        Line(kind + line.url,12,Soft)
+                        if (!busy) Text(check?.describe(full) ?: "未测速",fontSize = 12.sp,
+                            color = if (check?.valid == true) Accent else Soft)
+                    }
+                    if (!busy) Glyph(Icons.Rounded.Edit,"编辑${line.label}",Soft,18) {
+                        editing = line; adding = true; message = null
+                    }
+                    if (!original && !busy) Glyph(Icons.Rounded.RemoveCircleOutline,"删除线路",Soft,20) { removing = line }
+                }
+            }
+            OutlinedButton({ editing = null; adding = true; message = null },Modifier.fillMaxWidth(),enabled = !busy) {
+                Text("添加线路")
+            }
+            Text("全部测速会为每条通过核验的线路请求 256 KiB 数据。全部可用线路都测得下载速度时，自动选择优先用更快的线路，否则比较响应时间。",
+                fontSize = 12.sp,color = Soft)
         }
-        OutlinedButton({ editing = null; adding = true; message = null },Modifier.fillMaxWidth(),enabled = !busy) {
-            Text("添加线路")
-        }
-        Text("全部测速会为每条通过核验的线路请求 256 KiB 数据。全部可用线路都测得下载速度时，自动选择优先用更快的线路，否则比较响应时间。",
-            fontSize = 12.sp,color = Soft)
     }
     removing?.let { line ->
         val selected = line.url == account.endpoint

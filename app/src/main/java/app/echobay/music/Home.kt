@@ -119,16 +119,34 @@ import kotlin.math.abs
     }
 }
 
-@Composable fun Services(model: MusicModel, close: () -> Unit, preferences: () -> Unit = {}) {
-    var removing by remember { mutableStateOf<Account?>(null) }
-    var editing by remember { mutableStateOf<Account?>(null) }
-    var lineKey by remember { mutableStateOf<String?>(null) }
-    var lineEdit by remember { mutableStateOf<ServerLine?>(null) }
-    model.profiles.saved.firstOrNull { it.keyId == lineKey }?.let { account ->
-        LineSettings(model,account,lineEdit) { lineKey = null; lineEdit = null }
-        return
-    }
+private data class ServicePage(val id: String, val alias: Boolean, val line: ServerLine? = null)
+
+@Composable fun Services(model: MusicModel, close: () -> Unit, scroll: ScrollState = rememberScrollState(),
+                         preferences: () -> Unit = {}) {
+    var page by remember { mutableStateOf<ServicePage?>(null) }
     LaunchedEffect(model.profiles.saved) { model.refreshCounts() }
+    LayerBack(page != null) { page = null }
+    PageTurn(page,if (page == null) 0 else 1,resize = true) { target ->
+        val account = model.profiles.saved.firstOrNull { it.keyId == target?.id }
+        if (target != null && account != null) {
+            if (target.alias) Column(Modifier.verticalScroll(rememberScrollState()).padding(bottom = 24.dp)) {
+                Row(Modifier.padding(start = 6.dp),verticalAlignment = Alignment.CenterVertically) {
+                    Glyph(Icons.Rounded.ChevronLeft,"返回我的唱片",Accent) { page = null }
+                    Line("编辑服务备注",20,bold = true)
+                }
+                ServiceAliasEditor(account,model.profiles.alias(account),{ page = null }) { text ->
+                    if (model.renameService(account,text)) page = null
+                }
+            } else LineSettings(model,account,target.line) { page = null }
+        } else Column(Modifier.verticalScroll(scroll).padding(bottom = 24.dp)) {
+            ServiceRows(model,close,preferences) { page = it }
+        }
+    }
+}
+
+@Composable private fun ServiceRows(model: MusicModel, close: () -> Unit, preferences: () -> Unit,
+                                    open: (ServicePage) -> Unit) {
+    var removing by remember { mutableStateOf<Account?>(null) }
     Row(Modifier.fillMaxWidth().padding(start = 22.dp, end = 12.dp), verticalAlignment = Alignment.CenterVertically) {
         Line("我的唱片", 22, bold = true, modifier = Modifier.weight(1f))
         Glyph(Icons.Rounded.Settings,"设置",White,23) { preferences() }
@@ -137,13 +155,6 @@ import kotlin.math.abs
                 CircularProgressIndicator(Modifier.size(18.dp), color = Soft, strokeWidth = 2.dp)
             }
         } else Glyph(Icons.Rounded.Refresh, "刷新资源数量", Soft, 22) { model.refreshCounts(true) }
-    }
-    editing?.let { account ->
-        androidx.activity.compose.BackHandler { editing = null }
-        ServiceAliasEditor(account, model.profiles.alias(account), { editing = null }) { text ->
-            if (model.renameService(account, text)) editing = null
-        }
-        return
     }
     SourcePicker(model, close)
     model.profiles.saved.forEach { account ->
@@ -162,7 +173,7 @@ import kotlin.math.abs
                     Text("${account.name} · ${account.base}", color = Soft, fontSize = 12.sp, maxLines = 2,
                         overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
                 }
-                Glyph(Icons.Rounded.Edit, "编辑服务备注", Soft, 19) { editing = account }
+                Glyph(Icons.Rounded.Edit, "编辑服务备注", Soft, 19) { open(ServicePage(account.keyId,true)) }
                 Glyph(Icons.Rounded.RemoveCircleOutline, "移除服务", Soft, 20) { removing = account }
             }
             val stats = model.resources[account.keyId]
@@ -170,7 +181,7 @@ import kotlin.math.abs
             Row(Modifier.fillMaxWidth().padding(end = 10.dp,top = 6.dp),
                 verticalAlignment = Alignment.CenterVertically) {
                 Box(Modifier.weight(1.4f)) {
-                    LineMenu(model,account) { line -> lineEdit = line; lineKey = account.keyId }
+                    LineMenu(model,account) { line -> open(ServicePage(account.keyId,false,line)) }
                 }
                 if (stats != null) {
                     stats.musicTotals().forEach { (label, number) ->

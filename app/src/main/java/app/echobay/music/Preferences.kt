@@ -106,10 +106,10 @@ internal fun capacityLabel(mb: Int): String = when {
             Icon(Icons.Rounded.GraphicEq,null,tint = Accent)
             Line("输出引擎",16,bold = true,modifier = Modifier.weight(1f))
             if (!expanded) Line(model.engine.title,14,Accent)
-            Icon(if (expanded) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,null,tint = Soft)
+            Icon(Icons.Rounded.ExpandMore,null,Modifier.disclosure(expanded),tint = Soft)
         }
         androidx.compose.animation.AnimatedVisibility(expanded) {
-            Column(Modifier.padding(start = 8.dp,end = 8.dp,bottom = 12.dp)) {
+            Column(Modifier.activeLayer(expanded).padding(start = 8.dp,end = 8.dp,bottom = 12.dp)) {
                 Text("通用配置 · 已单独设置的设备优先使用自己的引擎",Modifier.padding(10.dp),
                     color = Soft,fontSize = 12.sp,lineHeight = 17.sp)
                 Engine.entries.forEach { engine ->
