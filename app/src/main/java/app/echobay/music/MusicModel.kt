@@ -406,11 +406,12 @@ class MusicModel(application: Application) : AndroidViewModel(application), Play
                 }
                 delay(650)
                 uploads.tryReceive()
-                if (favorites.flush(saved) > 0) {
+                val active = profiles.saved.map { Emby(it) }
+                if (favorites.flush(active) { it in profiles.saved } > 0) {
                     revision++
                     retry = 10_000L
                 }
-                if (saved.any { favorites.pending(it) > 0 }) {
+                if (active.any { favorites.pending(it) > 0 }) {
                     val wake = withTimeoutOrNull(retry) { uploads.receive() }
                     retry = if (wake != null) 10_000L else (retry*2).coerceAtMost(300_000L)
                 }

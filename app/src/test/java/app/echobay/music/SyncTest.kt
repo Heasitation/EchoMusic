@@ -2,6 +2,8 @@ package app.echobay.music
 
 import androidx.test.core.app.ApplicationProvider
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.async
+import kotlinx.coroutines.CoroutineStart
 import okhttp3.mockwebserver.*
 import org.junit.Assert.*
 import org.junit.Test
@@ -14,6 +16,60 @@ import org.robolectric.annotation.Config
 class SyncTest {
     private val app get() = ApplicationProvider.getApplicationContext<TideApp>()
     private val item = Entry("7","夏日回声","潮汐乐队","夏天",null,210000,false,"FLAC","Audio",1,"a")
+
+    @Test fun invalidatedBatchKeepsOfflineEditsForSameOwnerOnly() = runBlocking {
+        MockWebServer().use { web ->
+            val account = Account(web.url("/").toString(),"a","a","old","d")
+            val old = Emby(account)
+            val fresh = Emby(account.copy(token = "new"))
+            val other = Emby(account.copy(user = "b",token = "other"))
+            val prefs = app.getSharedPreferences("batch-session",0)
+            val queue = FavoriteSync(prefs)
+            queue.put(old,item,true)
+            queue.put(old,item.copy(id = "8"),true)
+            repeat(3) { web.enqueue(MockResponse().setResponseCode(204)) }
+            var live = account
+            val pass = async(start = CoroutineStart.UNDISPATCHED) {
+                queue.flush(listOf(old)) { it == live }
+            }
+            assertEquals("old",web.takeRequest(3,java.util.concurrent.TimeUnit.SECONDS)?.getHeader("X-Emby-Token"))
+            live = fresh.account
+            assertEquals(0,pass.await())
+            assertEquals(1,web.requestCount)
+            val restored = FavoriteSync(prefs)
+            assertEquals(0,restored.flush(listOf(other)))
+            assertEquals(2,restored.flush(listOf(fresh)))
+            assertEquals(0,restored.pending(fresh))
+            assertEquals(3,web.requestCount)
+            repeat(2) {
+                assertEquals("new",web.takeRequest().getHeader("X-Emby-Token"))
+            }
+            restored.put(other,item,true)
+            restored.drop(fresh)
+            assertEquals(1,restored.pending(other))
+            assertNull(restored.value(fresh,item))
+        }
+    }
+    @Test fun renewedLoginDuringUploadDelayUsesOnlyCurrentCredentials() {
+        MockWebServer().use { web ->
+            val old = Account(web.url("/").toString(),"a","a","obsolete","d")
+            val fresh = old.copy(token = "renewed")
+            val model = MusicModel(app)
+            val main = org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper())
+            model.profiles = Profiles(listOf(old))
+            model.favorites.put(Emby(old),item,true)
+            model.syncFavorites()
+            main.idleFor(300,java.util.concurrent.TimeUnit.MILLISECONDS)
+            assertEquals(0,web.requestCount)
+            model.profiles = Profiles(listOf(fresh))
+            model.syncFavorites()
+            web.enqueue(MockResponse().setResponseCode(204))
+            main.idleFor(400,java.util.concurrent.TimeUnit.MILLISECONDS)
+            val request = web.takeRequest(3,java.util.concurrent.TimeUnit.SECONDS)
+            assertNotNull(request)
+            assertEquals("renewed",request?.getHeader("X-Emby-Token"))
+        }
+    }
 
     @Test fun offlineFavoriteSurvivesRestartAndUploadsToCorrectSource() = runBlocking {
         MockWebServer().use { web ->
