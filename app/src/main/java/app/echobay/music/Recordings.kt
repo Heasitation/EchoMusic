@@ -34,11 +34,11 @@ internal fun fileSize(bytes: Long): String {
 
 data class TrackSignal(val codec: String = "", val bitrate: Int = 0, val depth: Int = 0, val rate: Int = 0,
                        val channels: Int = 0, val recording: String = "", val isrc: String = "", val estimated: Boolean = false,
-                       val bytes: Long = 0) {
-    fun pack() = JSONArray(listOf(codec,bitrate,depth,rate,channels,recording,isrc,estimated,bytes))
+                       val bytes: Long = 0, val atmos: Boolean = false) {
+    fun pack() = JSONArray(listOf(codec,bitrate,depth,rate,channels,recording,isrc,estimated,bytes,atmos))
     companion object {
         fun unpack(a: JSONArray?) = if (a == null) TrackSignal() else TrackSignal(a.optString(0),a.optInt(1),
-            a.optInt(2),a.optInt(3),a.optInt(4),a.optString(5),a.optString(6),a.optBoolean(7),a.optLong(8,0).coerceAtLeast(0))
+            a.optInt(2),a.optInt(3),a.optInt(4),a.optString(5),a.optString(6),a.optBoolean(7),a.optLong(8,0).coerceAtLeast(0),a.optBoolean(9))
 
         fun from(item: JSONObject): TrackSignal {
             val source = item.audioSource()
@@ -69,7 +69,8 @@ data class TrackSignal(val codec: String = "", val bitrate: Int = 0, val depth: 
             return TrackSignal(codec.orEmpty().trim().uppercase(),number("BitRate","Bitrate"),
                 number("BitDepth","BitsPerSample"),number("SampleRate","SamplingRate"),number("Channels"),
                 id("MusicBrainzTrack").ifEmpty { id("MusicBrainzRecording") },
-                id("ISRC").ifEmpty { id("Isrc") }.replace("-",""),bytes = item.audioBytes())
+                id("ISRC").ifEmpty { id("Isrc") }.replace("-",""),bytes = item.audioBytes(),
+                atmos = hasAtmos(codec, primary?.optString("Profile").orEmpty().ifBlank { other?.optString("Profile").orEmpty() }))
         }
     }
 }
@@ -82,6 +83,7 @@ internal fun averageBits(bytes: Long, durationMs: Long): Int {
 
 internal fun TrackSignal.fillFrom(fallback: TrackSignal): TrackSignal = copy(
     codec = codec.ifBlank { fallback.codec },
+    atmos = atmos || (fallback.atmos && (codec.isBlank() || codec.equals(fallback.codec,true))),
     depth = if (depth > 0) depth else fallback.depth,
     rate = if (rate > 0) rate else fallback.rate,
     channels = if (channels > 0) channels else fallback.channels,
@@ -95,7 +97,7 @@ private val losslessFormats = setOf("FLAC","ALAC","APE","WAVPACK","WV","TAK","TT
 private val Entry.lossless get() = encoding in losslessFormats || encoding.startsWith("PCM")
 internal fun Entry.audioLabel() = buildList {
     if (encoding.isNotBlank()) add(encoding)
-    if (lossless) add("无损")
+    signal.grade?.let { add(it.description) }
     if (signal.depth > 0) add(signal.depth.toString() + " bit")
     if (signal.rate > 0) add((signal.rate / 1000.0).toString().removeSuffix(".0") + " kHz")
     if (signal.bitrate > 0) add((if (signal.estimated) "约 " else "") + (signal.bitrate / 1000) + " kbps")

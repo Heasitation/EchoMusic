@@ -337,7 +337,7 @@ class MusicModel(application: Application) : AndroidViewModel(application), Play
             launch {
                 if (provider.local != null) {
                     if (details.get(key) == null) {
-                        val local = readLocalSignal(app,id) ?: return@launch
+                        val local = provider.local.inspect(id) ?: return@launch
                         ensureActive()
                         info = SongInfo(local = local)
                         details.put(key,info)

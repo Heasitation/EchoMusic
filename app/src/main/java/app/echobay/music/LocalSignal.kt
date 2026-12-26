@@ -8,7 +8,7 @@ import android.os.Build
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
-// Only inspect the playing MediaStore item. No file opens during library scans.
+// Inspect a requested MediaStore item. No file opens during library scans.
 internal suspend fun readLocalSignal(context: Context, id: String): TrackSignal? = withContext(Dispatchers.IO) {
     if (id.toLongOrNull() == null) return@withContext null
     val uri = audioUri(id)

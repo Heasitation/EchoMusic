@@ -507,6 +507,23 @@ private enum class SettingsPage { SERVICES, PREFERENCES }
     }
 }
 
+@Composable private fun SourceGrade(song: Entry) {
+    val api = (androidx.compose.ui.platform.LocalContext.current.applicationContext as? TideApp)?.api
+    val phone = api?.local ?: api?.routes?.get(song.id.substringBefore(':'))?.local
+    val initial = remember(song.signal) { song.signal.grade }
+    var grade by remember(phone,song.id,song.signal) { mutableStateOf(initial) }
+    if (phone != null && api != null && song.type == "Audio") {
+        LaunchedEffect(phone,song.id,song.signal) {
+            delay(300) // Skip headers while flinging through a long library.
+            phone.inspect(api.raw(song.id))?.let { grade = it.fillFrom(song.signal).grade }
+        }
+    }
+    grade?.let {
+        Line(it.badge,10,Accent,true,Modifier.padding(end = 6.dp)
+            .border(1.dp,Accent.copy(.4f),RoundedCornerShape(4.dp)).padding(horizontal = 4.dp))
+    }
+}
+
 @Composable fun SongRow(song: Entry, active: Boolean, play: () -> Unit, origin: String? = null, moving: Boolean = false, endInset: Dp = 0.dp, flash: Float = 0f, trailing: @Composable () -> Unit) {
     Row(Modifier.fillMaxWidth().padding(end = endInset)
         .then(if (flash > 0f) Modifier.background(Brush.horizontalGradient(listOf(Accent.copy(flash),Accent.copy(flash*.25f))), Round) else Modifier)
@@ -517,6 +534,7 @@ private enum class SettingsPage { SERVICES, PREFERENCES }
             Line(song.title, 16, if (active) Accent else White, true)
             Spacer(Modifier.height(3.dp))
             Row(verticalAlignment = Alignment.CenterVertically) {
+                SourceGrade(song)
                 if (origin != null) Line(origin,10,Accent,true,Modifier.padding(end = 6.dp).widthIn(max = 80.dp)
                     .background(Accent.copy(.105f), RoundedCornerShape(5.dp)).padding(horizontal = 4.dp,vertical = 1.dp))
                 Line(song.artist.ifBlank { song.album.ifBlank { "未知艺人" } }, 13, Soft)
