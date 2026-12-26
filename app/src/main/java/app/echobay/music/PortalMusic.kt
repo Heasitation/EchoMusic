@@ -107,6 +107,7 @@ internal class PortalMusic(private val api: Emby) {
         if (more || (total != null && total != data.length().toLong())) return summary
         val rows = response.rows("items")
         if (rows.size != data.length()) return summary
+        if (total != null && rows.map { it.text("id") }.distinct().size < total) return summary
         val result = Results()
         for (row in rows) {
             if (!row.music() || row.optBoolean("locked")) continue
@@ -123,6 +124,15 @@ internal class PortalMusic(private val api: Emby) {
         val result = Results()
         var expected = 0
         var consumed = 0
+        // Raw page positions can reach totalCount despite a moving boundary
+        // skipping a directory. Include locked and non-music IDs in coverage.
+        suspend fun verifyCoverage() {
+            if (result.seen.size >= expected) return
+            // The missing ID may precede the last checkpoint. Revalidate from
+            // page one on explicit retry, leaving any complete index intact.
+            journal?.clear("portal")
+            throw ApiFailure(Issue("D05","音乐目录数量不符，请重试统计"))
+        }
         val previous = journal?.restore("portal").orEmpty()
         if (previous.isNotEmpty()) {
             headroom()
@@ -139,7 +149,7 @@ internal class PortalMusic(private val api: Emby) {
                     expected = chunk.expected
                 }
                 expected = maxOf(expected,response.optInt("totalCount",-1))
-                if (!response.optBoolean("hasMore",true) && consumed >= expected) return
+                if (!response.optBoolean("hasMore",true) && consumed >= expected) return verifyCoverage()
             } else journal?.clear("portal")
         }
         while (true) {
@@ -151,7 +161,7 @@ internal class PortalMusic(private val api: Emby) {
             if (data.length() == 0) {
                 if (consumed < expected || response.optBoolean("hasMore"))
                     throw ApiFailure(Issue("D05","音乐目录提前结束，无法确认后续歌曲"))
-                return
+                return verifyCoverage()
             }
             val before = result.seen.size
             val rows = response.rows("items")
@@ -177,7 +187,7 @@ internal class PortalMusic(private val api: Emby) {
             if (result.seen.size == before) throw ApiFailure(Issue("D04","服务端重复返回音乐目录"))
             journal?.append("portal",consumed,ScanChunk(rows.map { it.text("id") },saved,expected,60))
             consumed += data.length()
-            if (response.has("hasMore") && !response.optBoolean("hasMore",true) && consumed >= expected) return
+            if (response.has("hasMore") && !response.optBoolean("hasMore",true) && consumed >= expected) return verifyCoverage()
         }
     }
 
