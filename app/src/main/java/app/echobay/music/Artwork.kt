@@ -40,16 +40,18 @@ class Artwork(private val app: TideApp) {
         order.clear()
     }
 
-    fun request(url: String): ImageRequest {
+    fun request(url: String, thumbnail: Boolean = false): ImageRequest {
         val key = (app.api?.account?.keyId.orEmpty() + "|" + url)
         return ImageRequest.Builder(app).data(url).allowHardware(false)
-            .diskCacheKey(key).memoryCacheKey(key).size(820).build()
+            .diskCacheKey(key).memoryCacheKey(if (thumbnail) "thumb|$key" else key)
+            .size(if (thumbnail) 192 else 820).build()
     }
 
     fun warm(url: String?, bitmap: Bitmap? = null) {
         if (url == null || blurred.containsKey(url) || loading.containsKey(url)) return
         val job = app.work.launch(start = CoroutineStart.LAZY) {
             try {
+                if (bitmap == null) app.awaitPlaybackHeadroom()
                 permits.withPermit {
                     val cover = bitmap ?: (app.imageLoader.execute(request(url)).drawable as? BitmapDrawable)?.bitmap
                     if (cover != null) {
@@ -129,13 +131,21 @@ class Artwork(private val app: TideApp) {
     icon?.let { Image(it, label, modifier) } ?: Image(painterResource(R.drawable.emby), label, modifier)
 }
 
-@Composable fun AlbumImage(url: String?) {
+@Composable fun AlbumImage(url: String?, thumbnail: Boolean = false) {
     if (url == null) return
     val app = LocalContext.current.applicationContext as TideApp
     val owner = app.api
-    val request = remember(owner,url) { app.art.request(url) }
+    if (thumbnail) {
+        val ready by produceState(false,owner,url) {
+            delay(60)
+            app.awaitPlaybackHeadroom()
+            value = true
+        }
+        if (!ready) return
+    }
+    val request = remember(owner,url,thumbnail) { app.art.request(url,thumbnail) }
     AsyncImage(request,null,Modifier.fillMaxSize(),contentScale = ContentScale.Crop,
         onSuccess = { state ->
-            if (app.api === owner) (state.result.drawable as? BitmapDrawable)?.let { app.art.warm(url,it.bitmap) }
+            if (!thumbnail && app.api === owner) (state.result.drawable as? BitmapDrawable)?.let { app.art.warm(url,it.bitmap) }
         })
 }

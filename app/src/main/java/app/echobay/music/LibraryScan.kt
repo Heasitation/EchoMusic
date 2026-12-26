@@ -96,7 +96,8 @@ internal suspend fun scanPages(fetch: suspend (Int,Int) -> Page, journal: ScanJo
 
 // A failed or slow provider must not stop pagination of the other libraries.
 internal fun Emby.scanLibrary(deep: Boolean, cache: LibraryCache? = null,
-                              refresh: Set<String> = emptySet(), restart: Boolean = false): Flow<ScanBatch> = channelFlow {
+                              refresh: Set<String> = emptySet(), restart: Boolean = false,
+                              headroom: suspend () -> Unit = {}): Flow<ScanBatch> = channelFlow {
     cache?.migrateMixed(this@scanLibrary)
     val permits = Semaphore(3)
     for (source in leaves) launch {
@@ -122,8 +123,8 @@ internal fun Emby.scanLibrary(deep: Boolean, cache: LibraryCache? = null,
             }
             if (restart) journal?.clear()
             val problem = try {
-                if (source.account.portalMusic) source.portal.scan(journal,::publish)
-                else if (source.local == null) source.catalog.scan(journal?.includeViews(deep) ?: deep,journal,::publish)
+                if (source.account.portalMusic) source.portal.scan(journal,headroom,::publish)
+                else if (source.local == null) source.catalog.scan(journal?.includeViews(deep) ?: deep,journal,headroom,::publish)
                 else {
                     if (deep) source.local.invalidate()
                     var offset = 0

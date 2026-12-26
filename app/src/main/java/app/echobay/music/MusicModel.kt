@@ -987,7 +987,7 @@ class Collection(val query: Query) {
         try {
             includeViews = includeViews || manual
             var published = 0
-            api.scanLibrary(includeViews,model.library,refresh,restart).collect { batch ->
+            api.scanLibrary(includeViews,model.library,refresh,restart,model.getApplication<TideApp>()::awaitPlaybackHeadroom).collect { batch ->
                 ensureActive()
                 if (serial != request || api !== model.api) throw CancellationException()
                 val before = scanSources.getValue(batch.tag)

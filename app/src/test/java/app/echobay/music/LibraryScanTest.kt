@@ -1,7 +1,7 @@
 package app.echobay.music
 
 import kotlinx.coroutines.flow.toList
-import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.*
 import okhttp3.mockwebserver.*
 import org.junit.Assert.*
 import org.junit.Test
@@ -10,6 +10,26 @@ class LibraryScanTest {
     private fun provider(server: MockWebServer, user: String = "u") =
         Emby(Account(server.url("/").toString(),user,user,"session","device"))
     private fun song(id: String) = """{"Id":"$id","Name":"Track $id","Type":"Audio"}"""
+
+    @Test fun scanDoesNotRequestPagesWhilePlaybackNeedsBandwidth() = runBlocking {
+        MockWebServer().use { web ->
+            web.start()
+            web.enqueue(MockResponse().setBody("""{"Items":[${song("31")}],"TotalRecordCount":1}"""))
+            web.enqueue(MockResponse().setBody("""{"Items":[]}"""))
+            val waiting = CompletableDeferred<Unit>()
+            val ready = CompletableDeferred<Unit>()
+            val scan = async {
+                provider(web).scanLibrary(false,headroom = {
+                    waiting.complete(Unit)
+                    ready.await()
+                }).toList()
+            }
+            withTimeout(3000) { waiting.await() }
+            assertEquals(0,web.requestCount)
+            ready.complete(Unit)
+            assertEquals("31",withTimeout(5000) { scan.await() }.flatMap { it.rows }.single().id)
+        }
+    }
 
     @Test fun twentyThousandWithCappedPagesAndUnreliableTotals() = runBlocking {
         MockWebServer().use { web ->

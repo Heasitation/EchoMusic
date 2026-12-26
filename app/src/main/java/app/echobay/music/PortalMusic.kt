@@ -119,12 +119,13 @@ internal class PortalMusic(private val api: Emby) {
 
     // A scan owns its own cursor. Browsing, resource counts and searches must
     // never reset the pending collections or count a collection as one song.
-    suspend fun scan(journal: ScanJournal?, emit: suspend (List<Entry>) -> Unit) {
+    suspend fun scan(journal: ScanJournal?, headroom: suspend () -> Unit = {}, emit: suspend (List<Entry>) -> Unit) {
         val result = Results()
         var expected = 0
         var consumed = 0
         val previous = journal?.restore("portal").orEmpty()
         if (previous.isNotEmpty()) {
+            headroom()
             val response = catalog(previous.size)
             val ids = response.rows("items").map { it.text("id") }
             if (ids == previous.last().ids) {
@@ -143,6 +144,7 @@ internal class PortalMusic(private val api: Emby) {
         }
         while (true) {
             currentCoroutineContext().ensureActive()
+            headroom()
             val response = catalog(result.page++)
             val data = response.optJSONArray("items") ?: throw ApiFailure(502,"音乐目录返回格式异常")
             expected = maxOf(expected,response.optInt("totalCount",-1))
@@ -162,6 +164,7 @@ internal class PortalMusic(private val api: Emby) {
             // The list sometimes embeds tracks, sometimes needs one call per
             // collection. Bound concurrent requests and merge in server order.
             for (group in pending.chunked(4)) {
+                headroom()
                 currentCoroutineContext().ensureActive()
                 val items = coroutineScope { group.map { async { detail(it) } }.awaitAll() }
                 group.forEachIndexed { index,row -> append(row,items[index],result) }

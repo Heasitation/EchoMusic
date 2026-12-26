@@ -144,6 +144,7 @@ class PlaybackService : MediaSessionService(), Player.Listener {
             // stay connected. Ignore unavailable routes while a sink restarts.
             while (isActive) {
                 delay(700)
+                updateHeadroom(player)
                 if (player.isPlaying && pendingOutput?.isActive != true) updateOutput(routeChangedOnly = true)
             }
         }
@@ -247,6 +248,13 @@ class PlaybackService : MediaSessionService(), Player.Listener {
             send("Start")
         }
     }
+
+    private fun updateHeadroom(player: Player) {
+        app.playbackBusy.value = player.playWhenReady && player.currentMediaItem?.isNetworkAudio == true &&
+            (player.playbackState == Player.STATE_BUFFERING ||
+                player.isLoading && player.bufferedPosition - player.currentPosition < 8_000)
+    }
+    override fun onEvents(player: Player, events: Player.Events) = updateHeadroom(player)
 
     override fun onIsPlayingChanged(isPlaying: Boolean) { startIfPlaying(); followLyrics() }
     override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
@@ -379,6 +387,7 @@ class PlaybackService : MediaSessionService(), Player.Listener {
     override fun onDestroy() {
         finish()
         app.prefs.unregisterOnSharedPreferenceChangeListener(observer)
+        app.playbackBusy.value = false
         network.close()
         scope.cancel()
         app.buffer.clear(null)

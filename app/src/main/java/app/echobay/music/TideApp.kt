@@ -8,6 +8,7 @@ import android.util.Base64
 import coil.ImageLoader
 import coil.ImageLoaderFactory
 import kotlinx.coroutines.*
+import kotlinx.coroutines.flow.first
 
 import java.security.KeyStore
 import java.util.UUID
@@ -40,6 +41,10 @@ class TideApp : Application(), ImageLoaderFactory {
     internal val controls by lazy { PlaybackActions(this).apply { changed = { widgets.refresh() } } }
     internal val favoriteSync by lazy { FavoriteSync(getSharedPreferences("favorite-queue",0)) }
     val art by lazy { Artwork(this) }
+    internal val playbackBusy = kotlinx.coroutines.flow.MutableStateFlow(false)
+    internal suspend fun awaitPlaybackHeadroom() {
+        playbackBusy.first { !it }
+    }
     internal val buffer by lazy { QueueCache(this) }
     internal val diagnostics = PlaybackDiagnostics()
     internal val output = AudioOutput()

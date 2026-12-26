@@ -529,7 +529,7 @@ private enum class SettingsPage { SERVICES, PREFERENCES }
         .then(if (flash > 0f) Modifier.background(Brush.horizontalGradient(listOf(Accent.copy(flash),Accent.copy(flash*.25f))), Round) else Modifier)
         .clickable(onClick = play).padding(start = 20.dp, end = 6.dp, top = 7.dp, bottom = 7.dp),
         verticalAlignment = Alignment.CenterVertically) {
-        Cover(song, Modifier.size(52.dp), 9)
+        Cover(song, Modifier.size(52.dp), 9,thumbnail = true)
         Column(Modifier.weight(1f).padding(horizontal = 12.dp)) {
             Line(song.title, 16, if (active) Accent else White, true)
             Spacer(Modifier.height(3.dp))
