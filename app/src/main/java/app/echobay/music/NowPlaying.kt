@@ -233,7 +233,7 @@ private enum class PlayerPanel(val title: String) {
                     }
                     when (page) {
                         PlayerPanel.LISTS -> ListPages(model,remember { listOf(song) },close,up = back)
-                        PlayerPanel.QUEUE -> Queue(model,queueState,output,canChooseQuality,if (path.size > 1) back else null,{ open(PlayerPanel.PATH) }) { open(PlayerPanel.QUALITY) }
+                        PlayerPanel.QUEUE -> Queue(model,queueState,output,canChooseQuality,close,if (path.size > 1) back else null,{ open(PlayerPanel.PATH) }) { open(PlayerPanel.QUALITY) }
                         PlayerPanel.PATH -> {
                             val info = output.value
                             val source = model.infoFor(song)
@@ -465,8 +465,16 @@ private class QueueGesture : NestedScrollConnection {
 }
 
 @Composable private fun Queue(model: MusicModel, list: LazyListState, output: State<OutputInfo>, canChooseQuality: Boolean,
-                              back: (() -> Unit)?, path: () -> Unit, quality: () -> Unit) {
+                              close: () -> Unit, back: (() -> Unit)?, path: () -> Unit, quality: () -> Unit) {
     val gesture = remember(list) { QueueGesture() }
+    var removed by remember(model.api,model.player) { mutableStateOf<QueueRemoval?>(null) }
+    val accessibility = LocalAccessibilityManager.current
+    LaunchedEffect(removed) {
+        if (removed != null) {
+            delay(accessibility?.calculateRecommendedTimeoutMillis(5000L,containsText = true,containsControls = true) ?: 5000L)
+            removed = null
+        }
+    }
     val scope = rememberCoroutineScope()
     val cache by model.buffer.state.collectAsState()
     Column(Modifier.fillMaxWidth().fillMaxHeight(.9f)) {
@@ -516,7 +524,11 @@ private class QueueGesture : NestedScrollConnection {
                         }
                     }, state = list) {
                     itemsIndexed(model.queue) { index, song ->
-                        SongRow(song, index == model.trackIndex, { model.choose(index) },
+                        SongRow(song, index == model.trackIndex, {
+                            if (model.queue.getOrNull(index) === song) {
+                                if (index == model.trackIndex && model.playing) close() else model.choose(index)
+                            }
+                        },
                             model.api?.takeIf { it.sources.isNotEmpty() }?.label(song.id),moving = model.audible) {
                             val session = model.player?.let { if (index < it.mediaItemCount)
                                 it.getMediaItemAt(index).takeIf { item -> item.mediaId == song.id && item.isNetworkAudio }
@@ -528,12 +540,29 @@ private class QueueGesture : NestedScrollConnection {
                                 else if (session in cache.ready) Icon(Icons.Rounded.OfflineBolt, "已预缓存",
                                     Modifier.padding(start = 6.dp).size(17.dp), tint = Accent)
                             }
-                            if (index != model.trackIndex) Glyph(Icons.Rounded.RemoveCircleOutline, "移出队列", Soft, 20) {
-                                model.player?.removeMediaItem(index)
+                            if (index != model.trackIndex) {
+                                if (model.player?.isCommandAvailable(Player.COMMAND_CHANGE_MEDIA_ITEMS) == true) {
+                                    Glyph(Icons.Rounded.RemoveCircleOutline,"移出队列",Soft,20) {
+                                        model.removeFromQueue(index,song)?.let { removed = it }
+                                            ?: model.toast("队列已变化，请重新选择")
+                                    }
+                                }
                             } else if (song.duration > 0) {
                                 Line(durationString(song.duration),12,Soft,modifier = Modifier.padding(horizontal = 10.dp))
                             }
                         }
+                    }
+                }
+                removed?.let { action ->
+                    Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp,vertical = 4.dp)
+                        .glass(RoundedCornerShape(16.dp),Accent.copy(.08f)).padding(start = 14.dp,end = 6.dp)
+                        .semantics { liveRegion = LiveRegionMode.Polite },
+                        verticalAlignment = Alignment.CenterVertically) {
+                        Line("已移出「${action.song.title}」",14,modifier = Modifier.weight(1f))
+                        PulseTextButton({
+                            if (!action.restore(model)) model.toast("播放队列已变化，无法撤销")
+                            removed = null
+                        }) { Text("撤销") }
                     }
                 }
             }

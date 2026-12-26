@@ -755,7 +755,10 @@ class MusicModel(application: Application) : AndroidViewModel(application), Play
         val p = player ?: return
         if (index !in 0 until p.mediaItemCount) return
         app.art.warm(queue.getOrNull(index)?.artwork)
-        p.seekToDefaultPosition(index)
+        // Selecting the current row resumes at its position, including after a pause.
+        if (index != p.currentMediaItemIndex || p.playbackState == Player.STATE_ENDED) {
+            p.seekToDefaultPosition(index)
+        }
         if (p.playbackState == Player.STATE_IDLE) p.prepare()
         p.play()
     }

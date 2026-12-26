@@ -167,6 +167,52 @@ class ScreenTest {
         compose.onNodeWithText("输出参数").assertIsDisplayed()
     }
 
+    @Test fun queuePreservesCurrentPositionAndUndoesOnlyItsOwnRemoval() {
+        val app = ApplicationProvider.getApplicationContext<TideApp>()
+        val source = localSource(app)
+        model.api = source
+        val song = Entry("11","队列当前曲","歌手","专辑",null,200000,false,"FLAC","Audio",1)
+        val other = song.copy(id = "12",title = "待播歌曲")
+        val actual = androidx.media3.exoplayer.ExoPlayer.Builder(compose.activity).build()
+        val rows = listOf(song,other,song)
+        try {
+            actual.setMediaItems(rows.map { source.media(it,0) },0,45678L)
+            model.player = object : androidx.media3.common.ForwardingPlayer(actual) {
+                override fun prepare() {} // avoid opening a MediaStore file in this queue test
+                override fun play() { actual.playWhenReady = true }
+            }
+            model.queue = rows
+            model.current = song
+            actual.addListener(model)
+            model.lyricsCache.put("${source.account.keyId}|11",Lyrics(emptyList(),"测试",true))
+            compose.setContent { MaterialTheme(colorScheme = theme) { Surface { FullPlayer(model,song) } } }
+            compose.onNodeWithContentDescription("打开播放队列").performClick()
+            compose.onNode(hasText("队列当前曲") and hasContentDescription("当前曲目")).performClick()
+            compose.runOnIdle {
+                Assert.assertTrue(actual.playWhenReady)
+                Assert.assertEquals(45678L,actual.currentPosition)
+            }
+            compose.onAllNodesWithContentDescription("移出队列").onFirst().performClick()
+            compose.onNodeWithText("已移出「待播歌曲」").assertIsDisplayed()
+            captureSheet("queue-undo")
+            compose.onNodeWithText("撤销").performClick()
+            compose.onNodeWithText("待播歌曲").assertIsDisplayed()
+            compose.runOnIdle {
+                Assert.assertEquals(listOf("11","12","11"),(0 until actual.mediaItemCount).map { actual.getMediaItemAt(it).mediaId })
+                Assert.assertEquals(45678L,actual.currentPosition)
+                Assert.assertNull(model.removeFromQueue(0,model.queue.first()))
+                val undo = checkNotNull(model.removeFromQueue(1,model.queue[1]))
+                actual.setMediaItems(listOf(source.media(song,0),source.media(song,0)))
+                Assert.assertFalse(undo.restore(model))
+                Assert.assertEquals(2,actual.mediaItemCount)
+            }
+        } finally {
+            actual.removeListener(model)
+            model.player = null
+            actual.release()
+        }
+    }
+
     @Test fun queueScrollReturnsToTopBeforeDismissal() {
         model.api = localSource(ApplicationProvider.getApplicationContext<TideApp>())
         val song = Entry("1","第一首","歌手","",null,180000,false,"FLAC","Audio",1)
