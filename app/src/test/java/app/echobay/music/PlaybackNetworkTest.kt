@@ -56,6 +56,30 @@ class PlaybackNetworkTest {
         }
     }
 
+    @Test fun defaultNetworkHandoverIgnoresStaleCallbacks() {
+        val tracker = DefaultLinkTracker()
+        val wifi = LinkState(1,true,true,false)
+        val mobile = LinkState(2,false,true,true)
+        tracker.available(1)
+        assertFalse(tracker.link.value.permits(false))
+        tracker.capabilities(wifi)
+        assertTrue(tracker.link.value.permits(true))
+
+        tracker.available(2)
+        assertEquals(LinkState(handle = 2),tracker.link.value)
+        tracker.capabilities(wifi)
+        tracker.lost(1)
+        assertFalse(tracker.link.value.permits(false))
+        assertEquals(2L,tracker.link.value.handle)
+        tracker.capabilities(mobile)
+        assertTrue(tracker.link.value.permits(false))
+        assertFalse(tracker.link.value.permits(true))
+        tracker.lost(2)
+        assertEquals(LinkState(),tracker.link.value)
+        tracker.capabilities(mobile)
+        assertEquals(LinkState(),tracker.link.value)
+    }
+
     @Test fun handoverWaitsForStableNetworkAndHonorsWifiOnly() = runBlocking {
         val wifi = LinkState(1,true,true,false)
         val mobile = LinkState(2,false,true,true)
