@@ -4,6 +4,7 @@ import android.os.Looper
 import androidx.media3.common.Player
 import androidx.media3.datasource.okhttp.OkHttpDataSource
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.analytics.AnalyticsListener
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.test.core.app.ApplicationProvider
 import okhttp3.mockwebserver.MockResponse
@@ -137,7 +138,16 @@ class AudioTest {
             val player = ExoPlayer.Builder(app).setMediaSourceFactory(
                 DefaultMediaSourceFactory(data).setLoadErrorHandlingPolicy(PlaybackRetry())).build()
             val stats = PlaybackDiagnostics()
-            player.addAnalyticsListener(PlaybackMonitor(stats))
+            // A single Robolectric idleFor can process PLAYING, BUFFERING and
+            // PLAYING again. Assert on the exact batch that finished the retry.
+            val monitor = PlaybackMonitor(stats)
+            var firstStart: PlaybackSummary? = null
+            player.addAnalyticsListener(object : AnalyticsListener by monitor {
+                override fun onEvents(player: Player, events: AnalyticsListener.Events) {
+                    monitor.onEvents(player,events)
+                    if (firstStart == null && player.isPlaying) firstStart = stats.summary.value
+                }
+            })
             try {
                 val track = Entry("a","Test","Tide","",null,3000,false,"WAV","Audio",1)
                 player.setMediaItem(api.media(track,DIRECT_QUALITY))
@@ -155,8 +165,10 @@ class AudioTest {
                 val first = server.takeRequest()
                 assertEquals("true",first.requestUrl!!.queryParameter("Static"))
                 assertEquals(first.path,server.takeRequest().path)
-                assertEquals(1,stats.summary.value.starts.size)
-                assertEquals(0,stats.summary.value.stalls)
+                val atStart = checkNotNull(firstStart)
+                assertEquals(1,atStart.starts.size)
+                assertEquals(0,atStart.stalls)
+                assertEquals(0,atStart.errors)
                 assertEquals(0,stats.summary.value.errors)
             } finally { player.release() }
         }
