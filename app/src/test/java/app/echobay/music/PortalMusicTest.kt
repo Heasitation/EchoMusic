@@ -1,6 +1,10 @@
 package app.echobay.music
 
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.flow.toList
 import okhttp3.Request
 import okhttp3.mockwebserver.MockResponse
@@ -9,6 +13,20 @@ import org.junit.*
 import org.junit.Assert.*
 
 class PortalMusicTest {
+    @Test fun cancellingBlockedSearchReleasesCatalogForNextTerm() = runBlocking {
+        server.enqueue(MockResponse().setSocketPolicy(okhttp3.mockwebserver.SocketPolicy.NO_RESPONSE))
+        reply("""{"items":[{"id":8,"itemKind":"MUSIC_AUDIO","sources":[{"id":14,"name":"新歌"}]}],"hasMore":false}""")
+        val old = launch(Dispatchers.IO) { api.load(Query(Kind.SEARCH,"旧")) }
+        try {
+            val first = server.takeRequest(5,java.util.concurrent.TimeUnit.SECONDS)
+            assertEquals("旧",first?.requestUrl?.queryParameter("q"))
+            old.cancel()
+            val fresh = withTimeout(4000) { api.load(Query(Kind.SEARCH,"新")) }
+            assertEquals("ep_14",fresh.items.single().id)
+            assertEquals("新",server.takeRequest(1,java.util.concurrent.TimeUnit.SECONDS)?.requestUrl?.queryParameter("q"))
+        } finally { old.cancelAndJoin() }
+    }
+
     private val server = MockWebServer()
     private lateinit var api: Emby
     @Before fun setup() {
