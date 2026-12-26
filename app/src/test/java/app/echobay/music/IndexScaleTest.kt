@@ -1,6 +1,5 @@
 package app.echobay.music
 
-import java.lang.management.ManagementFactory
 import org.junit.Assert.*
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -16,9 +15,16 @@ class IndexScaleTest {
     }
 
     @Test fun repeatedIndexAndFilter() {
-        val bean = ManagementFactory.getThreadMXBean() as? com.sun.management.ThreadMXBean
-        val thread = Thread.currentThread().id
-        fun allocated() = bean?.takeIf { it.isThreadAllocatedMemoryEnabled }?.getThreadAllocatedBytes(thread) ?: 0L
+        // Host JVM counters are optional and absent from Android's boot classpath.
+        val sample = runCatching {
+            val bean = Class.forName("java.lang.management.ManagementFactory")
+                .getMethod("getThreadMXBean").invoke(null)
+            val counter = Class.forName("com.sun.management.ThreadMXBean")
+                .getMethod("getThreadAllocatedBytes",Long::class.javaPrimitiveType)
+            val read: () -> Long = { counter.invoke(bean,Thread.currentThread().id) as Long }
+            read
+        }.getOrNull()
+        fun allocated() = sample?.invoke() ?: 0L
         letterIndex(rows(1000),false)
         for (n in listOf(20000,50000)) {
             val input = rows(n)
