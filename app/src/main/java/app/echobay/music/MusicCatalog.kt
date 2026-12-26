@@ -169,7 +169,7 @@ internal class MusicCatalog(private val api: Emby) {
                 if (e is ApiFailure && e.status in listOf(401,403,429)) throw e
                 if (empty != null) browseEmpty = true
                 return@withLock (empty ?: throw (unavailable ?: e)).copy(
-                    notice = "${e.issue().code} · 全库没有返回单曲，暂时无法读取此账号的媒体库列表。")
+                    notice = "${e.issue().code} · 全库没有返回单曲，暂时无法读取此账号的媒体库列表。", probeError = e.userMessage())
             }
             var music = 0
             val parents = (0 until views.length()).mapNotNull { i ->
@@ -199,13 +199,14 @@ internal class MusicCatalog(private val api: Emby) {
 
 internal data class ResourceCounts(val songs: Long?, val albums: Long?,
                                    val directory: Long? = null, val portal: Boolean = false,
-                                   val scannedSongs: Int? = null) {
+                                   val scannedSongs: Int? = null, val previousSongs: Long? = null) {
     private fun format(value: Long?) = value?.let { "%,d".format(java.util.Locale.US,it) } ?: "未统计"
 
     fun musicTotals(): List<Pair<String,String>> {
         val tracks = when {
             songs != null -> "歌曲" to format(songs)
             scannedSongs != null -> "上次扫描" to (format(scannedSongs.toLong()) + " 首")
+            previousSongs != null -> "上次统计" to (format(previousSongs) + " 首")
             else -> "歌曲" to "未统计"
         }
         return listOf(tracks, if (portal) "音乐目录" to format(directory) else "专辑" to format(albums))
@@ -219,7 +220,14 @@ internal suspend fun Emby.resources(onProblem: (Kind,String) -> Unit = { _,_ -> 
     suspend fun count(kind: Kind): Long? = try {
         val page = load(Query(kind), limit = 8)
         when {
-            page.items.isEmpty() && kind == Kind.ALL && hasSearchResults -> null
+            page.items.isEmpty() && kind == Kind.ALL && hasSearchResults -> {
+                onProblem(kind,"仅可搜索歌曲，无法确认全库数量")
+                null
+            }
+            page.probeError != null -> {
+                onProblem(kind,page.probeError)
+                null
+            }
             page.items.isEmpty() -> 0L
             page.exactTotal -> page.total.toLong()
             else -> null

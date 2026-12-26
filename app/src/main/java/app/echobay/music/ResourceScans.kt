@@ -37,12 +37,19 @@ internal class ResourceScans(private val model: MusicModel) {
         val key = account.keyId
         if (key in jobs || account !in model.profiles.saved || server.local != null) return
         if (model.page(Query(Kind.ALL)).scanning && model.api?.leaves?.any { it.account == account } == true) return
-        if (!refresh && (stopped[key] == true)) return
+        if (!refresh && stopped[key] == true) return
         stopped.remove(key)
         status[key] = "排队统计"
         val job = model.viewModelScope.launch(start = CoroutineStart.LAZY) {
             var network: PlaybackNetwork? = null
             try {
+                if (!refresh && !model.library.journal(server.libraryCacheKey).pending()) {
+                    val cached = model.library.readIndex(server.libraryCacheKey)
+                    if (cached != null) {
+                        model.recordScanCount(account,cached.size)
+                        return@launch
+                    }
+                }
                 if (links == null) network = PlaybackNetwork(app)
                 network?.start()
                 val link = links ?: checkNotNull(network).link
@@ -59,13 +66,6 @@ internal class ResourceScans(private val model: MusicModel) {
                     ready.first { reason ->
                         status[key] = reason ?: "正在扫描 · 已读取 $count 首"
                         reason == null
-                    }
-                }
-                if (!refresh && !model.library.journal(server.libraryCacheKey).pending()) {
-                    val cached = model.library.readIndex(server.libraryCacheKey)
-                    if (cached != null) {
-                        model.recordScanCount(account,cached.size)
-                        return@launch
                     }
                 }
                 gate()

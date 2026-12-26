@@ -90,6 +90,17 @@ class PortalMusicTest {
         assertEquals("/api/user/media/4",server.takeRequest().path)
     }
 
+    @Test fun unknownDirectoryTotalFinishesOnlyAtARealEnd() = runBlocking {
+        reply("""{"items":[{"id":1,"sources":[{"id":11,"name":"One"}]}]}""")
+        reply("""{"items":[]}""")
+        val complete = api.scanLibrary(false).toList()
+        assertNull(complete.last().problem)
+        assertEquals(1,complete.sumOf { it.rows.size })
+        reply("""{"totalCount":2,"items":[{"id":1,"sources":[{"id":11,"name":"One"}]}],"hasMore":true}""")
+        reply("""{"items":[],"hasMore":false}""")
+        assertTrue(api.scanLibrary(false).toList().last().problem!!.startsWith("D05"))
+    }
+
     @Test fun stuckPortalIsReportedAsPartial() = runBlocking {
         repeat(2) { reply("""{"items":[{"id":9,"category":"MUSIC","sources":[{"id":10,"name":"A"}]}],"hasMore":true}""") }
         val events = api.scanLibrary(true).toList()

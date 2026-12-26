@@ -44,6 +44,7 @@ class MusicModel(application: Application) : AndroidViewModel(application), Play
 
     internal fun recordScanCount(account: Account, count: Int) {
         if (account !in profiles.saved) return
+        if (count == 0 && api?.leaves?.any { it.account == account && it.hasSearchResults } == true) return
         app.prefs.edit().putInt(scanKey(account),count).apply()
         val key = account.keyId
         val previous = resources[key]
@@ -60,6 +61,9 @@ class MusicModel(application: Application) : AndroidViewModel(application), Play
             if (!force && last != null && android.os.SystemClock.elapsedRealtime() - last < 300_000) continue
             counting[key] = true
             countErrors.remove(key)
+            val saved = app.prefs.getInt(scanKey(account),-1).takeIf { it >= 0 }
+            if (saved != null && key !in resources)
+                resources[key] = ResourceCounts(null,null,portal = account.portalMusic,scannedSongs = saved)
             val server = api?.leaves?.find { it.account == account } ?: if (account == phone.account) phone else Emby(account)
             if (force) server.local?.invalidate()
             viewModelScope.launch {
@@ -72,12 +76,15 @@ class MusicModel(application: Application) : AndroidViewModel(application), Play
                         val previous = resources[key]
                         resources[key] = result.copy(
                             scannedSongs = scanned,
+                            previousSongs = previous?.songs ?: previous?.previousSongs,
                             albums = result.albums ?: previous?.albums)
                         if (issues.isNotEmpty()) countErrors[key] = issues.entries.joinToString(" · ") {
                             (if (it.key == Kind.ALL) "歌曲" else "专辑") + "：" + it.value
                         }
-                        if (result.songs == null && Kind.ALL !in issues && (force || scanned == null))
-                            resourceScans.start(server,force)
+                        if (result.songs == null && Kind.ALL !in issues && server.local == null) {
+                            val pending = library.journal(server.libraryCacheKey).pending()
+                            if (force || scanned == null || pending) resourceScans.start(server,force)
+                        }
                         countedAt[key] = android.os.SystemClock.elapsedRealtime()
                     }
                 } catch (e: CancellationException) { throw e }
