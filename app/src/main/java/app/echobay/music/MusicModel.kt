@@ -198,6 +198,7 @@ class MusicModel(application: Application) : AndroidViewModel(application), Play
             delay(420)
             val kinds = listOf(Kind.FAVORITES, Kind.PLAYLISTS, Kind.ALBUMS, Kind.ARTISTS, Kind.ALL, Kind.HISTORY)
             for (pair in kinds.chunked(2)) {
+                app.awaitPlaybackHeadroom()
                 pair.map { kind -> launch { page(Query(kind)).load(this@MusicModel) } }.joinAll()
             }
             // Prioritize the first visible detail destinations over a whole-library crawl.
@@ -205,6 +206,7 @@ class MusicModel(application: Application) : AndroidViewModel(application), Play
                 Kind.ARTIST to page(Query(Kind.ARTISTS)).items.firstOrNull(),
                 Kind.PLAYLIST to page(Query(Kind.PLAYLISTS)).items.firstOrNull())
             for ((kind, entry) in front) {
+                app.awaitPlaybackHeadroom()
                 if (entry != null) page(Query(kind, entry.id)).load(this@MusicModel)
             }
         }
@@ -221,6 +223,7 @@ class MusicModel(application: Application) : AndroidViewModel(application), Play
     fun save(page: Collection) {
         val owner = api?.libraryCacheKey ?: return
         val home = page.query.kind == Kind.RECENT
+        if (home && !page.canSaveHome) return
         val data = ShelfSnapshot(page.items, page.albums, page.total, if (home) discovery else null, chartTime)
         pageScope.launch { library.write(owner, page.query, data) }
     }
@@ -288,9 +291,12 @@ class MusicModel(application: Application) : AndroidViewModel(application), Play
         val time = android.os.SystemClock.elapsedRealtime()
         if (!manual && day == lastDay && (discoveryJob?.isActive == true || time - lastUpdate < 55000)) return
         discoveryJob?.cancel()
+        val routes = server.routeVersions
         discoveryJob = viewModelScope.launch {
+            if (!manual) app.awaitPlaybackHeadroom()
+            if (server !== api || routes != server.routeVersions) return@launch
             val result = withContext(Dispatchers.Default) { server.discover(items.take(60), day) }
-            if (server !== api || homePage.items.isEmpty()) return@launch
+            if (server !== api || routes != server.routeVersions || homePage.items.isEmpty()) return@launch
             val old = discovery
             val fresh = if (lastDay == day && old.daily.isNotEmpty() && !manual) result.copy(daily = old.daily) else result
             discovery = fresh
@@ -973,6 +979,12 @@ class Collection(val query: Query) {
     var error by mutableStateOf<String?>(null)
     var notice by mutableStateOf<String?>(null)
     var total by mutableIntStateOf(0)
+    internal var showingSaved by mutableStateOf(false)
+        private set
+    internal val canSaveHome get() = !showingSaved && error == null && notice == null && loadedRevision >= 0
+    private var homeRoutes: List<Long>? = null
+    private var retryAt = 0L
+    private var cooldown = 2000L
     private var offset = 0
     private var cursor by mutableStateOf<Map<String,SourceOffset>?>(null)
     internal var letters by mutableStateOf<LetterIndex?>(null)
@@ -1142,7 +1154,9 @@ class Collection(val query: Query) {
         busy = true
         error = null
         try {
+            val routes = server.routeVersions
             val result = server.merged(query,0,50,cursor,retryFailed = true)
+            if (routes != server.routeVersions) return
             if (serial != request || model.api !== server) return
             cursor = result.cursor
             notice = result.notice
@@ -1169,23 +1183,34 @@ class Collection(val query: Query) {
             // Background warming may never replace a full or partial scan with 50 rows.
             if (scanSources.isNotEmpty()) return
         }
-        if (busy && !manual || append && !more) return
-        if (!manual && !append && loadedRevision == model.revision && error == null && (!indexed || letters != null)) return
+        val home = query.kind == Kind.RECENT
+        val routes = if (home) api.routeVersions else null
+        val changed = home && homeRoutes != routes
+        if ((!changed && busy && !manual) || (append && !more)) return
+        if (changed) {
+            homeRoutes = routes
+            retryAt = 0L
+            cooldown = 2000L
+        }
+        if (home && !manual && !append && android.os.SystemClock.elapsedRealtime() < retryAt) return
+        if (!changed && !manual && !append && loadedRevision == model.revision && error == null && (!indexed || letters != null)) return
         if (manual) api.leaves.forEach { it.local?.invalidate() }
         val rev = model.revision
         val favPage = query.kind == Kind.FAVORITES || query.kind == Kind.SAVED_PLAYLISTS
         if (manual && favPage) model.syncFavorites()
         val generation = model.libraryVersion
         val request = ++serial
+        fun current() = serial == request && api === model.api && (!home || routes == api.routeVersions)
         busy = true
         error = null
         try {
             if (!hydrated && !append) {
                 val saved = model.library.read(api.libraryCacheKey, query)
-                if (serial != request || api !== model.api) return
+                if (!current()) return
                 hydrated = true
                 if (saved != null) {
                     items = model.favorites.overlay(api,query.kind,saved.items)
+                    showingSaved = home && items.isNotEmpty()
                     albums = saved.albums
                     total = saved.total
                     offset = items.size
@@ -1199,15 +1224,13 @@ class Collection(val query: Query) {
             if (favPage) updateFavorites(model,api)
             coroutineScope {
                 val recent = if (!append && query.kind == Kind.RECENT) async {
-                    runCatching { api.load(Query(Kind.NEW_ALBUMS), 0, 12).items }.getOrNull()
+                    runCatching { api.load(Query(Kind.NEW_ALBUMS), 0, 12) }.getOrNull()
                 } else null
                 val count = if (append || indexed || letters != null) 50 else maxOf(50, offset)
                 val result = if (indexed && !manual && rev == loadedRevision && first != null) first!!
                     else api.load(query, if (append) offset else 0, count, if (append) cursor else null)
-                val covers = recent?.await()
                 ensureActive()
-                if (serial != request || api !== model.api) return@coroutineScope
-                if (covers != null) albums = covers
+                if (!current()) return@coroutineScope
                 if (indexed && !manual && letters != null && generation == version && result == first && notice == null) {
                     loadedRevision = rev
                     return@coroutineScope
@@ -1231,7 +1254,15 @@ class Collection(val query: Query) {
                     loadedRevision = rev
                 }
                 if (!append && !keepIndex) {
-                    if (query.kind == Kind.RECENT) {
+                    if (home) {
+                        showingSaved = false
+                        retryAt = 0L
+                        cooldown = 2000L
+                        // Publish songs before waiting for the independent album shelf.
+                        val covers = recent?.await()
+                        ensureActive()
+                        if (!current()) return@coroutineScope
+                        if (covers != null && (covers.notice == null || albums.isEmpty())) albums = covers.items
                         if (unique.isEmpty()) model.discovery = Discovery() else model.discover(unique, manual)
                     }
                     model.save(this@Collection)
@@ -1259,14 +1290,14 @@ class Collection(val query: Query) {
                             recordings(rows) else Recordings(rows,emptyMap())
                         letterIndex(groups.songs,query.kind.grid) to groups.variants
                     }
-                    if (processed == null || serial != request || api !== model.api) return@coroutineScope
+                    if (processed == null || !current()) return@coroutineScope
                     val (index, versions) = processed
                     version = generation
                     completeFavorites = favPage && notice == null
                     val merged = model.favorites.overlay(api,query.kind,index.songs,completeFavorites)
                     val indexedRows = if (merged === index.songs || merged == index.songs) index
                         else withContext(Dispatchers.Default) { letterIndex(merged,query.kind.grid) }
-                    if (serial != request || api !== model.api) return@coroutineScope
+                    if (!current()) return@coroutineScope
                     val latest = model.favorites.overlay(api,query.kind,indexedRows.songs)
                     first = result
                     loadedRevision = rev
@@ -1280,7 +1311,12 @@ class Collection(val query: Query) {
             }
         } catch (e: CancellationException) { throw e }
         catch (e: Exception) {
-            if (serial == request && api === model.api) {
+            if (current()) {
+                if (home && !append) {
+                    showingSaved = items.isNotEmpty()
+                    retryAt = android.os.SystemClock.elapsedRealtime() + cooldown
+                    cooldown = (cooldown * 2).coerceAtMost(60_000L)
+                }
                 if (e is ApiFailure && e.status == 401 && api.sources.isEmpty()) model.logout(true) else error = e.userMessage()
             }
         } finally { if (serial == request) { busy = false; indexedCount = 0 } }
