@@ -202,7 +202,7 @@ private enum class PlayerPanel(val title: String) {
                         })
                     }
                     LyricPreview(model.lyricsFor(song), state, song.duration, lyricHeight, model.fetchingLyrics) { words = true }
-                    Progress(model, song)
+                    key(song.id,model.trackIndex,model.player,model.quality) { Progress(model, song) }
                     Row(Modifier.fillMaxWidth(.90f).height(if (compact) 62.dp else 84.dp),
                         horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                         Transport(Icons.Rounded.SkipPrevious, "上一首", 48) { model.skipTrack(false) }
@@ -382,7 +382,8 @@ private fun Player?.readTimeline(song: Entry): Timeline {
                 time = player.readTimeline(song)
             }
             pending = null
-        }, buffered = time.fraction(time.buffered), waiting = time.waiting)
+        }, buffered = time.fraction(time.buffered), waiting = time.waiting,
+            enabled = duration > 0 && model.player != null, cancel = { pending = null })
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
             Line(durationString(shown), 12, White.copy(.65f))
             Line(if (duration > 0) "−" + durationString(duration - shown) else "−:−−", 12, White.copy(.65f))
@@ -426,11 +427,13 @@ private fun DrawScope.drawTrack(h: Float, played: Float, buffered: Float, held: 
 
 @Composable private fun Track(label: String, value: Float, modifier: Modifier,
                               move: (Float) -> Unit, commit: (Float) -> Unit,
-                              buffered: Float = 0f, waiting: Boolean = false) {
+                              buffered: Float = 0f, waiting: Boolean = false,
+                              enabled: Boolean = true, cancel: () -> Unit = {}) {
     var held by remember { mutableStateOf(false) }
     val height by animateDpAsState(if (held) 10.dp else 6.dp, label = "拖动")
     val latestMove by rememberUpdatedState(move)
     val latestCommit by rememberUpdatedState(commit)
+    val latestCancel by rememberUpdatedState(cancel)
     Canvas(modifier.height(38.dp).semantics {
         contentDescription = label
         progressBarRangeInfo = ProgressBarRangeInfo(value, 0f..1f)
@@ -438,13 +441,15 @@ private fun DrawScope.drawTrack(h: Float, played: Float, buffered: Float, held: 
             if (waiting) "缓冲中" else null, "已播放 ${(value * 100).toInt()}%",
             if (buffered > value) "已缓冲至 ${(buffered * 100).toInt()}%" else null
         ).joinToString("，")
-        setProgress { commit(it.coerceIn(0f, 1f)); true }
-    }.pointerInput(Unit) {
+        if (enabled) setProgress { commit(it.coerceIn(0f, 1f)); true } else disabled()
+    }.pointerInput(enabled) {
+        if (!enabled) return@pointerInput
         detectTapGestures { latestCommit((it.x / size.width).coerceIn(0f, 1f)) }
-    }.pointerInput(Unit) {
+    }.pointerInput(enabled) {
+        if (!enabled) return@pointerInput
         var pos = 0f
         detectHorizontalDragGestures(onDragStart = { held = true; pos = (it.x / size.width).coerceIn(0f,1f) },
-            onDragEnd = { held = false; latestCommit(pos) }, onDragCancel = { held = false; latestCommit(pos) }) { change, _ ->
+            onDragEnd = { held = false; latestCommit(pos) }, onDragCancel = { held = false; latestCancel() }) { change, _ ->
             change.consume()
             pos = (change.position.x / size.width).coerceIn(0f, 1f)
             latestMove(pos)

@@ -1148,6 +1148,13 @@ class ScreenTest {
         val bar = compose.onNodeWithContentDescription("播放进度")
         bar.assert(hasStateDescription("缓冲中，已播放 25%，已缓冲至 60%"))
         capture("buffered-track")
+        bar.performTouchInput {
+            down(center)
+            moveTo(center.copy(x = width * .9f),delayMillis = 150L)
+            cancel()
+        }
+        Assert.assertEquals(50000L,position)
+        bar.assert(hasStateDescription("缓冲中，已播放 25%，已缓冲至 60%"))
         bar.performSemanticsAction(androidx.compose.ui.semantics.SemanticsActions.SetProgress) { it(.75f) }
         Assert.assertEquals(150000L,position)
         bar.assert(hasStateDescription("缓冲中，已播放 75%"))
