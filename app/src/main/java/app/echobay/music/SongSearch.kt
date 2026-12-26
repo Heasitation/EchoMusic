@@ -29,14 +29,14 @@ private suspend fun searchRows(source: Emby, term: String): List<Entry> {
     return matches.values.toList()
 }
 
-internal fun searchIndex(songs: List<Entry>, localTag: String?, alphabetic: Boolean = false): Pair<LetterIndex,Map<String,List<Entry>>> {
+internal fun searchIndex(songs: List<Entry>, localTag: String?, alphabetic: Boolean = false, job: Job? = null): Pair<LetterIndex,Map<String,List<Entry>>> {
     if (songs.isEmpty()) return LetterIndex(emptyList(),emptyList()) to emptyMap()
     val tag = songs.first().id.substringBefore(':')
     if (songs.all { it.id.substringBefore(':') == tag }) {
         val unique = songs.distinctBy { it.id }
-        return letterIndex(unique,false) to emptyMap()
+        return letterIndex(unique,false,job) to emptyMap()
     }
-    val grouped = recordings(songs)
+    val grouped = recordings(songs,job)
     val versions = mutableMapOf<String,List<Entry>>()
     val preferred = grouped.songs.map { row ->
         val options = grouped.versions(row)
@@ -44,9 +44,10 @@ internal fun searchIndex(songs: List<Entry>, localTag: String?, alphabetic: Bool
         if (options.size > 1) versions[first.id] = options
         first
     }
+    if (alphabetic || localTag == null) return letterIndex(preferred,false,job) to versions
     val (local,remote) = preferred.partition { it.id.substringBefore(':') == localTag }
-    if (remote.isEmpty() || alphabetic) return letterIndex(preferred,false) to versions
-    val online = letterIndex(remote,false)
+    if (remote.isEmpty()) return letterIndex(preferred,false,job) to versions
+    val online = letterIndex(remote,false,job)
     if (local.isEmpty()) return online to versions
     val sections = listOf(Section("本",0,local.size,0)) + online.groups.map {
         it.copy(start = it.start + local.size,row = it.row + local.size + 1)
@@ -146,7 +147,9 @@ private class SearchView {
         LaunchedEffect(snapshot,alphabetic) {
             if (!indexing) return@LaunchedEffect
             val sort = alphabetic
-            val data = withContext(Dispatchers.Default) { searchIndex(snapshot.flatten(),phone?.tag,sort) }
+            val data = withContext(Dispatchers.Default) {
+                searchIndex(snapshot.singleOrNull() ?: snapshot.flatten(),phone?.tag,sort,coroutineContext[Job])
+            }
             view.data = data
             view.indexed = snapshot
             view.sorted = sort
