@@ -27,6 +27,48 @@ import java.io.File
 @Config(sdk = [35], qualifiers = "zh-rCN-w384dp-h832dp-xxhdpi")
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
 class ScreenTest {
+
+    @Test fun meteringAndLowPlaybackBufferStopNewPortalBatchesMidScan() {
+        MockWebServer().use { web ->
+            val app = model.getApplication<TideApp>()
+            val link = kotlinx.coroutines.flow.MutableStateFlow(LinkState(wifi = true,validated = true,metered = false))
+            model.resourceScans.links = link
+            val account = Account(web.url("/").toString(),"demo","u","test","device",usePortal = true)
+            model.profiles = Profiles(listOf(account))
+            val server = Emby(account)
+            model.api = server
+            val key = account.keyId
+            web.dispatcher = object : Dispatcher() {
+                override fun dispatch(request: RecordedRequest): MockResponse {
+                    val id = request.requestUrl!!.pathSegments.last().toIntOrNull()
+                    if (id == null) {
+                        link.value = link.value.copy(metered = true)
+                        val rows = (1..8).joinToString(",") { """{"id":$it}""" }
+                        return MockResponse().setBody("""{"items":[$rows],"hasMore":false,"totalCount":8}""")
+                    }
+                    if (id <= 4) app.playbackBusy.value = true
+                    return MockResponse().setBody("""{"item":{"id":$id,"sources":[{"id":$id,"name":"Track $id"}]}}""")
+                }
+            }
+            fun await(check: () -> Boolean) = compose.waitUntil(15000) {
+                Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
+                check()
+            }
+            try {
+                compose.runOnIdle { model.resourceScans.start(server,true) }
+                await { model.resourceScans.status[key] == "等待非计费网络" }
+                Assert.assertEquals(1,web.requestCount)
+                link.value = link.value.copy(metered = false)
+                await { model.resourceScans.status[key]?.contains("播放缓冲") == true }
+                Assert.assertEquals(5,web.requestCount)
+                Assert.assertNull(model.resources[key]?.scannedSongs)
+                app.playbackBusy.value = false
+                await { key !in model.resourceScans.status }
+                Assert.assertEquals(9,web.requestCount)
+                Assert.assertEquals(8,model.resources[key]?.scannedSongs)
+            } finally { app.playbackBusy.value = false }
+        }
+    }
     @get:Rule val compose = createAndroidComposeRule<ComponentActivity>()
     private val model by lazy { MusicModel(ApplicationProvider.getApplicationContext<TideApp>()) }
 
