@@ -130,11 +130,20 @@ internal class PlaybackActions(private val app: TideApp) : Player.Listener {
         }
     }
 
+    // Session controls (headset, lock screen, noisy output) bypass execute().
+    // A late favorites response must not replace the item the listener paused.
+    override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
+        if (!playWhenReady) pending?.cancel()
+    }
+
     // One owner on the main thread. A pause must also cancel a pending cold
     // start, even if it is still waiting for a server or a service connection.
     suspend fun execute(action: PlaybackAction): Boolean = withContext(Dispatchers.Main.immediate) {
         pending?.cancel()
-        pending = coroutineContext.job
+        pending = when (action) {
+            PlaybackAction.FAVORITES, PlaybackAction.PLAY -> coroutineContext.job
+            else -> null
+        }
         try {
             withTimeoutOrNull(7500) { dispatch(action) } ?: false
         } catch (e: CancellationException) { throw e }
