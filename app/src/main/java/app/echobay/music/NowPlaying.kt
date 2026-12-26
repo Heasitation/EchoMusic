@@ -194,8 +194,7 @@ private enum class PlayerPanel(val title: String) {
                     }
                     Spacer(Modifier.height(if (compact) 2.dp else 9.dp))
                     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                        SongChange(model,song,Modifier.weight(1f).heightIn(min = 48.dp).trackSwipe(model,song.id)
-            .clickable(onClickLabel = "展开播放页",role = Role.Button) { model.expanded = true }) { row ->
+                        SongChange(model,song,Modifier.weight(1f).trackSwipe(model,song.id)) { row ->
                             Column(Modifier.fillMaxWidth()) {
                                 Line(row.title,23,bold = true,modifier = titleMotion())
                                 Line(row.artist.ifBlank { row.album.ifBlank { "未知艺人" } },18,White.copy(.70f),
