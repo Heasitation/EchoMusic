@@ -167,7 +167,7 @@ private enum class SettingsPage { SERVICES, PREFERENCES }
         model.current?.let { MiniPlayer(model,it) }
         GlassNav(tab,::select)
     }
-    if (!model.expanded) {
+    if (LocalLayerActive.current) {
         settings?.let { Settings(model,it == SettingsPage.PREFERENCES) { settings = null } }
             ?: model.missed?.let { ChangeChartSource(model,it) }
     }
@@ -448,6 +448,7 @@ private enum class SettingsPage { SERVICES, PREFERENCES }
                 .glass(base = Panel).padding(horizontal = 13.dp,vertical = 6.dp))
         }
     }
+    if (!LocalLayerActive.current) return
     lists?.let { UserListSheet(model,it,{ lists = null }) }
     sources?.let { versions ->
         VersionDialog(model,versions,{ sources = null }) { choice ->
@@ -460,17 +461,16 @@ private enum class SettingsPage { SERVICES, PREFERENCES }
         }
     }
     selected?.let { song ->
-        ModalBottomSheet({ selected = null }, containerColor = Panel) {
-            SongRow(song, false, { selected = null }) {}
+        SongMenuSheet(model,page.variants[song.id] ?: listOf(song),{ selected = null }) { dismiss,add ->
+            SongRow(song,false,dismiss) {}
             SongSize(model,song)
             val liked = model.favorite(song)
             SheetAction(if (liked) "取消收藏" else "收藏", if (liked) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder) {
-                model.toggleFavorite(song); selected = null
+                model.toggleFavorite(song); dismiss()
             }
-            SheetAction("下一首播放", Icons.AutoMirrored.Rounded.PlaylistPlay) { model.playNext(song); selected = null }
+            SheetAction("下一首播放", Icons.AutoMirrored.Rounded.PlaylistPlay) { model.playNext(song); dismiss() }
             SheetAction("添加到歌单", Icons.AutoMirrored.Rounded.PlaylistAdd) {
-                lists = page.variants[song.id] ?: listOf(song)
-                selected = null
+                add()
             }
             model.api?.let { DownloadAction(model,it,song) }
             if (song.albumId.isNotBlank() && query.kind != Kind.ALBUM) {

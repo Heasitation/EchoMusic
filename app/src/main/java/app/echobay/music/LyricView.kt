@@ -96,6 +96,7 @@ private fun Lyrics.transitionMs(index: Int): Int {
 
 @Composable fun LyricPanel(model: MusicModel, song: Entry, state: LyricState, modifier: Modifier, back: () -> Unit) {
     var adjust by remember { mutableStateOf(false) }
+    LayerBack(adjust) { adjust = false }
     var locate by remember { mutableIntStateOf(0) }
     var shift by state::shift
     val lyrics = model.lyricsFor(song)
@@ -110,32 +111,34 @@ private fun Lyrics.transitionMs(index: Int): Int {
                 model.player?.seekTo(target)
                 state.position.longValue = target
             }
-            Column(Modifier.padding(horizontal = 22.dp)) {
-            if (adjust) {
-                Row(Modifier.fillMaxWidth().glass(RoundedCornerShape(17.dp),White.copy(.055f)).padding(4.dp),
-                    horizontalArrangement = Arrangement.spacedBy(3.dp),verticalAlignment = Alignment.CenterVertically) {
-                    listOf("左对齐","居中","右对齐").forEachIndexed { index,label ->
-                        val checked = model.lyricAlign == index
-                        Row(Modifier.weight(1f).height(40.dp).clip(RoundedCornerShape(13.dp))
-                            .background(if (checked) White.copy(.19f) else Color.Transparent)
-                            .clickable { model.alignLyrics(index) },horizontalArrangement = Arrangement.Center,
-                            verticalAlignment = Alignment.CenterVertically) {
-                            Icon(when(index) {
-                                1 -> Icons.Rounded.FormatAlignCenter
-                                2 -> Icons.AutoMirrored.Rounded.FormatAlignRight
-                                else -> Icons.AutoMirrored.Rounded.FormatAlignLeft
-                            },null,Modifier.size(16.dp),tint = if (checked) White else Soft)
-                            Spacer(Modifier.width(5.dp))
-                            Line(label,13,if (checked) White else Soft,checked)
+            androidx.compose.animation.AnimatedVisibility(adjust,
+                enter = androidx.compose.animation.fadeIn(tween(150)) + androidx.compose.animation.expandVertically(tween(215)),
+                exit = androidx.compose.animation.fadeOut(tween(100)) + androidx.compose.animation.shrinkVertically(tween(175))) {
+                Column(Modifier.padding(horizontal = 22.dp).activeLayer(adjust)) {
+                    Row(Modifier.fillMaxWidth().glass(RoundedCornerShape(17.dp),White.copy(.055f)).padding(4.dp),
+                        horizontalArrangement = Arrangement.spacedBy(3.dp),verticalAlignment = Alignment.CenterVertically) {
+                        listOf("左对齐","居中","右对齐").forEachIndexed { index,label ->
+                            val checked = model.lyricAlign == index
+                            Row(Modifier.weight(1f).height(40.dp).clip(RoundedCornerShape(13.dp))
+                                .background(if (checked) White.copy(.19f) else Color.Transparent)
+                                .clickable { model.alignLyrics(index) },horizontalArrangement = Arrangement.Center,
+                                verticalAlignment = Alignment.CenterVertically) {
+                                Icon(when(index) {
+                                    1 -> Icons.Rounded.FormatAlignCenter
+                                    2 -> Icons.AutoMirrored.Rounded.FormatAlignRight
+                                    else -> Icons.AutoMirrored.Rounded.FormatAlignLeft
+                                },null,Modifier.size(16.dp),tint = if (checked) White else Soft)
+                                Spacer(Modifier.width(5.dp))
+                                Line(label,13,if (checked) White else Soft,checked)
+                            }
                         }
                     }
+                    if (lyrics.timed) Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly, verticalAlignment = Alignment.CenterVertically) {
+                        PulseTextButton({ shift = (shift - 500).coerceAtLeast(-15000) }) { Line("慢 0.5 秒",13) }
+                        PulseTextButton({ shift = 0 }) { Line("%+.1f 秒".format(shift/1000f),13) }
+                        PulseTextButton({ shift = (shift + 500).coerceAtMost(15000) }) { Line("快 0.5 秒",13) }
+                    }
                 }
-                if (lyrics.timed) Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly, verticalAlignment = Alignment.CenterVertically) {
-                    PulseTextButton({ shift = (shift - 500).coerceAtLeast(-15000) }) { Line("慢 0.5 秒",13) }
-                    PulseTextButton({ shift = 0 }) { Line("%+.1f 秒".format(shift/1000f),13) }
-                    PulseTextButton({ shift = (shift + 500).coerceAtMost(15000) }) { Line("快 0.5 秒",13) }
-                }
-            }
             }
             Row(Modifier.fillMaxWidth().padding(end = 16.dp,bottom = 10.dp),
                 horizontalArrangement = Arrangement.End, verticalAlignment = Alignment.CenterVertically) {

@@ -118,7 +118,6 @@ internal fun searchIndex(songs: List<Entry>, localTag: String?, alphabetic: Bool
         val songs = index.songs
         val rail = index.groups.size > 1
         var selected by remember { mutableStateOf<Entry?>(null) }
-        var adding by remember { mutableStateOf<List<Entry>?>(null) }
         var choosing by remember { mutableStateOf<Entry?>(null) }
         fun play(row: Entry, choice: Entry = row, shuffle: Boolean = false) {
             val i = songs.indexOfFirst { it.id == row.id }
@@ -178,22 +177,21 @@ internal fun searchIndex(songs: List<Entry>, localTag: String?, alphabetic: Bool
         choosing?.let { row -> variants[row.id]?.let { choices ->
             VersionDialog(model,choices,{ choosing = null }) { choice -> choosing = null; play(row,choice) }
         } }
-        adding?.let { UserListSheet(model,it,{ adding = null },scoped = true) }
         selected?.let { song ->
-            ModalBottomSheet({ selected = null },containerColor = Panel) {
+            SongMenuSheet(model,variants[song.id] ?: listOf(song),{ selected = null },scoped = true) { dismiss,add ->
                 val actual = active.forPlayback(song)
                 Line(song.title,18,bold = true,modifier = Modifier.padding(horizontal = 24.dp))
                 Line(song.audioLabel(),13,Soft,modifier = Modifier.padding(horizontal = 24.dp,vertical = 6.dp))
                 SheetAction("添加到歌单",Icons.AutoMirrored.Rounded.PlaylistAdd) {
-                    adding = variants[song.id] ?: listOf(song); selected = null
+                    add()
                 }
                 sources.firstOrNull { it.tag == song.id.substringBefore(':') }?.let { provider ->
                     provider.forPlayback(song)?.let { DownloadAction(model,provider,it) }
                 }
                 if (actual != null) {
                     val liked = model.favorite(actual)
-                    SheetAction(if (liked) "取消收藏" else "收藏",Icons.Rounded.Favorite) { model.toggleFavorite(actual); selected = null }
-                    SheetAction("下一首播放", Icons.AutoMirrored.Rounded.PlaylistPlay) { model.playNext(actual); selected = null }
+                    SheetAction(if (liked) "取消收藏" else "收藏",Icons.Rounded.Favorite) { model.toggleFavorite(actual); dismiss() }
+                    SheetAction("下一首播放", Icons.AutoMirrored.Rounded.PlaylistPlay) { model.playNext(actual); dismiss() }
                     if (actual.albumId.isNotBlank()) SheetAction("查看专辑", Icons.Rounded.Album) {
                         selected = null
                         openAlbum(actual.copy(id = actual.albumId,title = actual.album))

@@ -1,6 +1,9 @@
 package app.echobay.music
 
+import androidx.activity.compose.BackHandler
+import androidx.compose.material3.*
 import androidx.compose.animation.*
+import kotlinx.coroutines.launch
 import androidx.compose.animation.core.*
 import androidx.compose.foundation.layout.*
 import androidx.compose.runtime.*
@@ -20,6 +23,11 @@ internal fun Modifier.activeLayer(active: Boolean) = if (active) this else
         }
     }
 
+@Composable internal fun Modifier.disclosure(expanded: Boolean): Modifier {
+    val angle by animateFloatAsState(if (expanded) 180f else 0f,tween(185),label = "展开菜单")
+    return graphicsLayer { rotationZ = angle }
+}
+
 private data class Frame<T>(val page: T, val depth: Int)
 
 // Render from the captured destination so an outgoing page never turns into a
@@ -38,7 +46,10 @@ private data class Frame<T>(val page: T, val depth: Int)
             }
             (enter togetherWith exit).using(if (resize) SizeTransform { _,_ -> tween(230) } else null)
         }) { frame ->
-        Box(Modifier.activeLayer(frame == target)) { content(frame.page) }
+        val active = LocalLayerActive.current && frame == target
+        CompositionLocalProvider(LocalLayerActive provides active) {
+            Box(Modifier.activeLayer(active)) { content(frame.page) }
+        }
     }
 }
 
@@ -52,7 +63,10 @@ private data class Frame<T>(val page: T, val depth: Int)
     val shift = transition.animateFloat(transitionSpec = {
         tween(235,easing = LinearOutSlowInEasing)
     },label = "底栏移动") { if (it) 0f else 1f }
-    Layout(content = { Box(Modifier.fillMaxSize()) { content() } },
+    val active = LocalLayerActive.current && visible
+    Layout(content = { CompositionLocalProvider(LocalLayerActive provides active) {
+        Box(Modifier.fillMaxSize()) { content() }
+    } },
         modifier = Modifier.zIndex(if (visible) 1f else 0f).activeLayer(visible)) { children,constraints ->
         val child = children.single().measure(constraints)
         layout(child.width,child.height) {
@@ -61,5 +75,38 @@ private data class Frame<T>(val page: T, val depth: Int)
                 translationX = shift.value * direction * (if (visible) 26.dp else (-16).dp).toPx()
             }
         }
+    }
+}
+
+internal val LocalLayerActive = compositionLocalOf { true }
+
+@Composable internal fun LayerBack(enabled: Boolean = true, back: () -> Unit) {
+    BackHandler(enabled && LocalLayerActive.current,back)
+}
+
+// One Material dialog per flow. Child pages handle back first. Only the root
+// hides the sheet; a deliberate drag to dismiss still closes the whole flow.
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable internal fun NavigationSheet(close: () -> Unit,
+                                          content: @Composable ColumnScope.(dismiss: () -> Unit) -> Unit) {
+    if (!LocalLayerActive.current) return
+    val sheet = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    val scope = rememberCoroutineScope()
+    val latestClose by rememberUpdatedState(close)
+    var closing by remember { mutableStateOf(false) }
+    fun dismiss() {
+        if (closing) return
+        closing = true
+        scope.launch {
+            try {
+                sheet.hide()
+                if (!sheet.isVisible) latestClose()
+            } finally { closing = false }
+        }
+    }
+    ModalBottomSheet(close,containerColor = Panel,sheetState = sheet,
+        properties = ModalBottomSheetProperties(shouldDismissOnBackPress = false)) {
+        BackHandler { dismiss() }
+        content(::dismiss)
     }
 }
