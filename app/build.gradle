@@ -100,6 +100,11 @@ dependencies {
 }
 tasks.withType(Test).configureEach {
     maxHeapSize = '1800m'
+    // Numeric synthetic queue samples only.
+    onOutput { descriptor, event ->
+        def line = event.message.trim()
+        if (line ==~ /QUEUE_SAMPLE [0-9 ]+/) logger.lifecycle(line)
+    }
     systemProperty 'robolectric.dependency.repo.url', 'https://repo.maven.apache.org/maven2'
     ['https.proxyHost', 'https.proxyPort', 'javax.net.ssl.trustStore', 'robolectric.dependency.dir'].each {
         if (System.getProperty(it)) systemProperty it, System.getProperty(it)
