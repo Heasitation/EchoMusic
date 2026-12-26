@@ -544,18 +544,16 @@ class MusicModel(application: Application) : AndroidViewModel(application), Play
         return true
     }
 
-    private suspend fun chooseAutomaticLine(provider: Emby, failedSession: String? = null): Boolean {
+    private suspend fun chooseAutomaticLine(provider: Emby, retryCurrent: (() -> Boolean)? = null): Boolean {
         val account = provider.account
         if (!account.lines.automatic || account.lines.extra.isEmpty() || !testingLines.add(account.keyId)) return false
         try {
             val result = lineTester.check(account)
             // A healthy information endpoint does not guarantee that the audio stream works.
-            if (failedSession != null) {
-                val p = player ?: return false
-                if (p.playerError == null || p.currentMediaItem?.mediaMetadata?.extras?.getString("session") != failedSession)
-                    return false
+            if (retryCurrent != null) {
+                if (!retryCurrent()) return false
             } else if (player?.isPlaying == true) return false
-            val best = result.best(account.endpoint, excludeCurrent = failedSession != null) ?: return false
+            val best = result.best(account.endpoint, excludeCurrent = retryCurrent != null) ?: return false
             if (best == account.endpoint || account !in profiles.saved || api?.leaves?.contains(provider) != true) return false
             val next = account.lines.copy(serverId = result.serverId,selected = best.takeUnless { it == account.base })
             return saveLines(account, next)
@@ -931,15 +929,23 @@ class MusicModel(application: Application) : AndroidViewModel(application), Play
         if (p.playerError == null && p.playbackState == Player.STATE_READY) failure = null
     }
 
+    private var errorGeneration = 0L
+
     override fun onPlayerError(error: PlaybackException) {
+        val generation = ++errorGeneration
         val p = player ?: return
         val key = p.currentMediaItem?.mediaMetadata?.extras?.getString("session").orEmpty()
+        // A retry can fail again without changing the media session. Controllers
+        // may deserialize the same error repeatedly, so track callbacks by generation.
+        fun stillCurrent() = generation == errorGeneration && player === p &&
+            p.playerError?.errorCode == error.errorCode &&
+            p.currentMediaItem?.mediaMetadata?.extras?.getString("session") == key
         if (current?.portalRoutes?.isNotEmpty() == true) {
             // The playback service owns route recovery, including background playback.
             val original = app.output.playbackError(key) ?: error
             viewModelScope.launch {
                 delay(500)
-                if (p.playerError != null && p.currentMediaItem?.mediaMetadata?.extras?.getString("session") == key) {
+                if (stillCurrent()) {
                     failure = original.playbackMessage(supportsQuality())
                     expanded = true
                 }
@@ -953,10 +959,10 @@ class MusicModel(application: Application) : AndroidViewModel(application), Play
             previousRetry = key
             viewModelScope.launch {
                 delay(2000)
-                if (p.playerError != null && p.currentMediaItem?.mediaMetadata?.extras?.getString("session") == key) {
+                if (stillCurrent()) {
                     val provider = current?.let { api?.origin(it.id) }
-                    if (provider != null && p.playWhenReady && chooseAutomaticLine(provider,key)) return@launch
-                    if (p.playerError != null && p.currentMediaItem?.mediaMetadata?.extras?.getString("session") == key) {
+                    if (provider != null && p.playWhenReady && chooseAutomaticLine(provider) { stillCurrent() && p.playWhenReady }) return@launch
+                    if (stillCurrent()) {
                         failure = original.playbackMessage(supportsQuality())
                         expanded = true
                     }
