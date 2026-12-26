@@ -1,6 +1,7 @@
 package app.echobay.music
 
 import kotlinx.coroutines.*
+import kotlinx.coroutines.sync.withPermit
 import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import java.util.UUID
@@ -74,7 +75,7 @@ internal suspend fun Emby.merged(query: Query, offset: Int, limit: Int,
         async {
             val start = cursor?.get(src.tag)?.next ?: 0
             try {
-                val page = src.load(query, start, size)
+                val page = browseSlots.withPermit { src.load(query, start, size) }
                 val end = start + page.items.size
                 val count = if (page.items.isEmpty()) end else maxOf(end, page.total)
                 Triple(src.tag, SourceOffset(end, count), page.items.map(src::scoped))

@@ -295,6 +295,13 @@ private enum class SettingsPage { SERVICES, PREFERENCES }
             // the viewport below the daily recommendations as they arrive.
             if (home) item("home-shelves") {
                 Column {
+                    if (page.showingSaved) {
+                        Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp),verticalAlignment = Alignment.CenterVertically) {
+                            Text(if (page.busy) "正在更新 · 显示上次内容" else listOfNotNull(page.error,"显示上次内容").joinToString(" · "),
+                                Modifier.weight(1f).padding(vertical = 10.dp),color = Soft,fontSize = 13.sp)
+                            if (!page.busy) PulseTextButton({ scope.launch { page.load(model,manual = true) } }) { Text("重试") }
+                        }
+                    }
                     val data = model.discovery
                     if (rows.isNotEmpty()) {
                         Daily(model, data.daily.ifEmpty { rows.take(12) })
@@ -417,7 +424,7 @@ private enum class SettingsPage { SERVICES, PREFERENCES }
                         if (!page.busy) PulseTextButton({ scope.launch { page.load(model, true) } }) { Text("加载更多") }
                     }
                     if (page.busy && !refreshing && rows.isEmpty()) CircularProgressIndicator(Modifier.size(26.dp), strokeWidth = 3.dp)
-                    else if (page.error != null) {
+                    else if (page.error != null && !page.showingSaved) {
                         Text(page.error.orEmpty(), color = Soft)
                         PulseTextButton({
                             if (query.kind == Kind.ALL) model.rescanLibrary()
