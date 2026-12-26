@@ -246,7 +246,7 @@ internal fun capacityLabel(mb: Int): String = when {
                         model.updateOutput(route,profile.copy(bufferMs = it))
                     }
             } else {
-                Text("Direct 优先硬件卸载，采样率和缓冲由系统管理。",color = Soft,fontSize = 13.sp)
+                Text("Direct 优先兼容的硬件卸载；不支持无缝播放时使用系统输出。采样率和缓冲由系统管理。",color = Soft,fontSize = 13.sp)
             }
             AudioChoices("音量衰减 · dB",levelsDb,profile.levelDb,{ if (it == 0) "关闭" else it.toString() },
                 "只降低潮音的播放音量，系统媒体音量保持不变。") {

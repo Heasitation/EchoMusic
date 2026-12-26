@@ -4,6 +4,7 @@ package app.echobay.music
 import android.media.AudioDeviceInfo
 import android.content.Context
 import androidx.media3.common.C
+import androidx.media3.common.TrackSelectionParameters.AudioOffloadPreferences
 import androidx.media3.exoplayer.audio.DefaultAudioSink
 import androidx.test.core.app.ApplicationProvider
 import org.junit.Assert.*
@@ -65,6 +66,31 @@ class OutputProfilesTest {
         assertEquals(adjusted,output.profile)
         assertTrue(output.recover())
         assertEquals(adjusted,output.select(OutputRoute.BLUETOOTH,adjusted))
+    }
+
+    @Test fun customEngineWithAutomaticBufferCanRecoverOnce() {
+        for (engine in Engine.entries.filter { it != Engine.TRACK }) {
+            val output = AudioOutput()
+            val requested = OutputProfile(engine = engine, levelDb = -6)
+            output.profile = output.select(OutputRoute.USB, requested)
+            assertTrue(engine.name, output.recover())
+            assertEquals(OutputProfile(levelDb = -6), output.profile)
+            assertFalse(output.recover())
+            assertEquals(output.profile, output.select(OutputRoute.USB, requested))
+            assertEquals(requested, output.select(OutputRoute.WIRED, requested))
+        }
+        val normal = AudioOutput()
+        assertFalse(normal.recover())
+    }
+
+    @Test fun offloadIsOptionalAndRequiresGaplessSupportForGaplessAudio() {
+        val direct = Engine.DIRECT.offloadPreferences()
+        assertEquals(AudioOffloadPreferences.AUDIO_OFFLOAD_MODE_ENABLED, direct.audioOffloadMode)
+        assertTrue(direct.isGaplessSupportRequired)
+        for (engine in Engine.entries.filter { it != Engine.DIRECT }) {
+            assertEquals(AudioOffloadPreferences.AUDIO_OFFLOAD_MODE_DISABLED,
+                engine.offloadPreferences().audioOffloadMode)
+        }
     }
 
     @Test fun mapsActiveAndroidDeviceTypes() {
