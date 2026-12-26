@@ -27,6 +27,7 @@ import androidx.compose.ui.geometry.*
 import androidx.compose.ui.graphics.*
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.key.*
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.*
 import androidx.compose.ui.semantics.*
@@ -38,7 +39,7 @@ import kotlin.math.*
 
 @Composable fun MiniPlayer(model: MusicModel, song: Entry) {
     Box(Modifier.fillMaxWidth().padding(horizontal = 14.dp).glass(RoundedCornerShape(23.dp))
-        .clickable { model.expanded = true }) {
+        .clickable(onClickLabel = "展开播放页",role = Role.Button) { model.expanded = true }) {
         MiniControls(model, song)
         if (!model.expanded) MiniProgress(model, song, Modifier.align(Alignment.BottomCenter)
             .padding(horizontal = 21.dp, vertical = 4.dp).fillMaxWidth().height(2.dp))
@@ -58,20 +59,30 @@ import kotlin.math.*
         },label = "切换曲目") { (row,_) -> content(row) }
 }
 
+@OptIn(ExperimentalComposeUiApi::class)
+@Composable private fun titleMotion(delayMs: Int = 1200): Modifier {
+    val scale = rememberCoroutineScope().coroutineContext[MotionDurationScale]?.scaleFactor
+    return if (scale == 0f) Modifier else Modifier.basicMarquee(iterations = 2,initialDelayMillis = delayMs)
+}
+
 @Composable private fun MiniControls(model: MusicModel, song: Entry) {
     Row(Modifier.fillMaxWidth().padding(9.dp), verticalAlignment = Alignment.CenterVertically) {
         SongChange(model,song,Modifier.weight(1f).trackSwipe(model,song.id)) { row ->
             Row(Modifier.fillMaxWidth(),verticalAlignment = Alignment.CenterVertically) {
                 Cover(row, Modifier.size(45.dp), 9)
                 Column(Modifier.weight(1f).padding(start = 10.dp,end = 3.dp)) {
-                    Line(row.title,15,bold = true,modifier = if (model.expanded) Modifier else Modifier.basicMarquee(iterations = 2))
+                    Line(row.title,15,bold = true,modifier = if (model.expanded) Modifier else titleMotion())
                     Line(row.artist.ifBlank { row.album.ifBlank { "未知艺人" } },12,Soft)
                 }
             }
         }
-        Glyph(Icons.Rounded.SkipPrevious,"上一首",size = 27) { model.skipTrack(false) }
+        PulseIconButton({ model.skipTrack(false) },Modifier.size(48.dp)) {
+            Icon(Icons.Rounded.SkipPrevious,"上一首",Modifier.size(27.dp),tint = White)
+        }
         PlayToggle(model.playing,true,model::toggle)
-        Glyph(Icons.Rounded.SkipNext,"下一首",size = 27) { model.skipTrack(true) }
+        PulseIconButton({ model.skipTrack(true) },Modifier.size(48.dp)) {
+            Icon(Icons.Rounded.SkipNext,"下一首",Modifier.size(27.dp),tint = White)
+        }
     }
 }
 
@@ -161,14 +172,15 @@ private enum class PlayerPanel(val title: String) {
             BoxWithConstraints(Modifier.fillMaxSize().systemBarsPadding().padding(horizontal = 28.dp)) {
                 val compact = maxHeight < 690.dp
                 val landscape = maxHeight < 460.dp
+                val needsScroll = maxHeight < 560.dp || LocalDensity.current.fontScale > 1.15f || model.failure != null
                 val lyricHeight = if (compact) 120.dp else 146.dp
-                val side = minOf(maxWidth, (maxHeight - lyricHeight - if (compact) 316.dp else 360.dp)
+                val side = minOf(maxWidth, (maxHeight - lyricHeight - if (compact) 350.dp else 394.dp)
                     .coerceAtLeast(76.dp), 425.dp)
-                val scroll = if (landscape) Modifier.verticalScroll(rememberScrollState()) else Modifier
-                Column(Modifier.fillMaxWidth().then(scroll).height(if (landscape) 580.dp else maxHeight),
+                val scroll = if (needsScroll) Modifier.verticalScroll(rememberScrollState()) else Modifier
+                Column(Modifier.fillMaxWidth().then(scroll).heightIn(min = if (landscape) 580.dp else maxHeight),
                     horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.SpaceEvenly) {
-                    Box(Modifier.fillMaxWidth().height(30.dp).clickable { model.expanded = false }
+                    Box(Modifier.fillMaxWidth().height(48.dp).clickable(role = Role.Button) { model.expanded = false }
                         .semantics { contentDescription = "收起播放页" }, contentAlignment = Alignment.Center) {
                         Box(Modifier.size(42.dp, 5.dp).background(White.copy(.42f), CircleShape))
                     }
@@ -184,9 +196,9 @@ private enum class PlayerPanel(val title: String) {
                     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                         SongChange(model,song,Modifier.weight(1f).trackSwipe(model,song.id)) { row ->
                             Column(Modifier.fillMaxWidth()) {
-                                Line(row.title,23,bold = true,modifier = Modifier.basicMarquee(iterations = 2))
+                                Line(row.title,23,bold = true,modifier = titleMotion())
                                 Line(row.artist.ifBlank { row.album.ifBlank { "未知艺人" } },18,White.copy(.70f),
-                                    modifier = Modifier.basicMarquee(iterations = 2,initialDelayMillis = 2600))
+                                    modifier = titleMotion(2600))
                             }
                         }
                         val liked = model.favorite(song)
@@ -324,7 +336,7 @@ private enum class PlayerPanel(val title: String) {
 
 @Composable private fun Transport(icon: androidx.compose.ui.graphics.vector.ImageVector, label: String,
                                   size: Int, action: () -> Unit) {
-    Box(Modifier.size(size.dp).clip(CircleShape).clickable(onClick = action), contentAlignment = Alignment.Center) {
+    Box(Modifier.size(size.dp).clip(CircleShape).clickable(role = Role.Button,onClick = action), contentAlignment = Alignment.Center) {
         Icon(icon, label, Modifier.fillMaxSize(), tint = White)
     }
 }
@@ -363,8 +375,7 @@ private fun Player?.readTimeline(song: Entry): Timeline {
 
 @Composable private fun MiniProgress(model: MusicModel, song: Entry, modifier: Modifier) {
     val time by rememberTimeline(model, song)
-    val waiting = time.waiting
-    Canvas(modifier.semantics { if (waiting) stateDescription = "缓冲中" }) {
+    Canvas(modifier.semantics { if (time.waiting) stateDescription = "缓冲中" }) {
         drawTrack(size.height, time.fraction(time.position), time.fraction(time.buffered))
     }
 }
@@ -385,7 +396,7 @@ private fun Player?.readTimeline(song: Entry): Timeline {
             }
             pending = null
         }, buffered = time.fraction(time.buffered), waiting = time.waiting,
-            enabled = duration > 0 && model.player != null, cancel = { pending = null })
+            step = 5000f / duration.coerceAtLeast(1), enabled = duration > 0 && model.player != null, cancel = { pending = null })
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
             Line(durationString(shown), 12, White.copy(.65f))
             Line(if (duration > 0) "−" + durationString(duration - shown) else "−:−−", 12, White.copy(.65f))
@@ -409,11 +420,11 @@ private fun Player?.readTimeline(song: Entry): Timeline {
         level = audio.getStreamVolume(stream).toFloat() / max
     }
     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-        PulseIconButton({ change((audio.getStreamVolume(stream)-1f)/max) },Modifier.size(42.dp)) {
+        PulseIconButton({ change((audio.getStreamVolume(stream)-1f)/max) },Modifier.size(48.dp)) {
             Icon(Icons.AutoMirrored.Rounded.VolumeDown,"降低音量",Modifier.size(22.dp),tint = White.copy(.78f))
         }
-        Track("媒体音量",level,Modifier.weight(1f),change,change)
-        PulseIconButton({ change((audio.getStreamVolume(stream)+1f)/max) },Modifier.size(42.dp)) {
+        Track("媒体音量",level,Modifier.weight(1f),change,change,step = 1f/max)
+        PulseIconButton({ change((audio.getStreamVolume(stream)+1f)/max) },Modifier.size(48.dp)) {
             Icon(Icons.AutoMirrored.Rounded.VolumeUp,"提高音量",Modifier.size(22.dp),tint = White.copy(.78f))
         }
     }
@@ -429,14 +440,14 @@ private fun DrawScope.drawTrack(h: Float, played: Float, buffered: Float, held: 
 
 @Composable private fun Track(label: String, value: Float, modifier: Modifier,
                               move: (Float) -> Unit, commit: (Float) -> Unit,
-                              buffered: Float = 0f, waiting: Boolean = false,
+                              step: Float, buffered: Float = 0f, waiting: Boolean = false,
                               enabled: Boolean = true, cancel: () -> Unit = {}) {
     var held by remember { mutableStateOf(false) }
     val height by animateDpAsState(if (held) 10.dp else 6.dp, label = "拖动")
     val latestMove by rememberUpdatedState(move)
     val latestCommit by rememberUpdatedState(commit)
     val latestCancel by rememberUpdatedState(cancel)
-    Canvas(modifier.height(38.dp).semantics {
+    Canvas(modifier.height(48.dp).semantics {
         contentDescription = label
         progressBarRangeInfo = ProgressBarRangeInfo(value, 0f..1f)
         if (waiting || buffered > value) stateDescription = listOfNotNull(
@@ -444,7 +455,16 @@ private fun DrawScope.drawTrack(h: Float, played: Float, buffered: Float, held: 
             if (buffered > value) "已缓冲至 ${(buffered * 100).toInt()}%" else null
         ).joinToString("，")
         if (enabled) setProgress { commit(it.coerceIn(0f, 1f)); true } else disabled()
-    }.pointerInput(enabled) {
+    }.onKeyEvent { event ->
+        if (!enabled || held || event.type != KeyEventType.KeyDown) return@onKeyEvent false
+        val delta = when (event.key) {
+            Key.DirectionLeft -> -step
+            Key.DirectionRight -> step
+            else -> return@onKeyEvent false
+        }
+        latestCommit((value + delta).coerceIn(0f,1f))
+        true
+    }.focusable(enabled).pointerInput(enabled) {
         if (!enabled) return@pointerInput
         detectTapGestures { latestCommit((it.x / size.width).coerceIn(0f, 1f)) }
     }.pointerInput(enabled) {

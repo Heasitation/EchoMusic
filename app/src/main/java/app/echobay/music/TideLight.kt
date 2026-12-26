@@ -4,6 +4,10 @@ import androidx.compose.animation.core.*
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.*
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.*
@@ -39,15 +43,19 @@ fun Modifier.glass(shape: Shape = CircleShape, base: Color = Color(0xB5272532), 
                 scaleY = 1f - stretch * .2f
             }.glass(base = Accent.copy(.34f), light = .17f)
             .then(if (Build.VERSION.SDK_INT >= 33) Modifier.lens { position - tab } else Modifier))
-        Row(Modifier.fillMaxSize()) {
+        // Preserve the full label on narrow displays with enlarged text.
+        val showIcons = cell >= 32.dp + with(LocalDensity.current) { 39.sp.toDp() }
+        Row(Modifier.fillMaxSize().selectableGroup()) {
             tabs.forEachIndexed { index, (label, icon) ->
                 val ink = if (index == tab) White else Soft
-                Row(Modifier.weight(1f).fillMaxHeight().clip(CircleShape).clickable {
+                Row(Modifier.weight(1f).fillMaxHeight().clip(CircleShape).selectable(index == tab,role = Role.Tab) {
                     if (tab != index) haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                     change(index)
                 }, verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.Center) {
-                    Icon(icon, null, Modifier.size(21.dp), tint = ink)
-                    Spacer(Modifier.width(5.dp))
+                    if (showIcons) {
+                        Icon(icon, null, Modifier.size(21.dp), tint = ink)
+                        Spacer(Modifier.width(5.dp))
+                    }
                     Line(label, 13, ink, index == tab)
                 }
             }

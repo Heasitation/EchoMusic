@@ -27,6 +27,28 @@ import java.io.File
 @Config(sdk = [35], qualifiers = "zh-rCN-w384dp-h832dp-xxhdpi")
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
 class ScreenTest {
+    @Test fun shortLandscapeLargeTextKeepsTransportReachable() {
+        val song = Entry("1","海风".repeat(32),"艺术家".repeat(10),"",null,180000,false,"FLAC","Audio",1)
+        compose.setContent {
+            val density = androidx.compose.ui.platform.LocalDensity.current
+            androidx.compose.runtime.CompositionLocalProvider(androidx.compose.ui.platform.LocalDensity provides
+                androidx.compose.ui.unit.Density(density.density,1.6f)) {
+                MaterialTheme(colorScheme = theme) {
+                    Box(Modifier.fillMaxSize()) { Box(Modifier.size(380.dp,300.dp)) { FullPlayer(model,song) } }
+                }
+            }
+        }
+        compose.onNodeWithContentDescription("收起播放页").assertHeightIsAtLeast(48.dp).assertHasClickAction()
+        compose.onNodeWithContentDescription("播放进度").performScrollTo().assertIsDisplayed()
+            .assertHeightIsAtLeast(48.dp).assertIsNotEnabled()
+        for (label in listOf("上一首","播放","下一首")) {
+            compose.onNodeWithContentDescription(label).performScrollTo().assertIsDisplayed().assertHasClickAction()
+        }
+        capture("landscape-transport")
+        compose.onNodeWithContentDescription("媒体音量").performScrollTo().assertHeightIsAtLeast(48.dp)
+        capture("landscape-volume")
+    }
+
     @Test fun compactLargeTextMiniControlsAndNavigationExposeDistinctTargets() {
         val song = Entry("1","潮汐与海风".repeat(16),"歌手".repeat(20),"",null,200000,false,"FLAC","Audio",1)
         val tab = androidx.compose.runtime.mutableIntStateOf(0)
@@ -1200,6 +1222,7 @@ class ScreenTest {
         compose.runOnIdle { actual.release() }
     }
 
+    @OptIn(androidx.compose.ui.test.ExperimentalTestApi::class)
     @Test fun progressShowsBufferedEndpointAndKeepsSeeking() {
         val song = Entry("99","夏日回声","潮汐乐队","海边",cover(),200000,false,"FLAC","Audio",1)
         model.api = Emby(Account("https://music.example.org","River","2","other","device"))
@@ -1234,6 +1257,10 @@ class ScreenTest {
         bar.performSemanticsAction(androidx.compose.ui.semantics.SemanticsActions.SetProgress) { it(.75f) }
         Assert.assertEquals(150000L,position)
         bar.assert(hasStateDescription("缓冲中，已播放 75%"))
+        bar.performSemanticsAction(androidx.compose.ui.semantics.SemanticsActions.RequestFocus)
+        bar.performKeyInput { pressKey(androidx.compose.ui.input.key.Key.DirectionLeft) }
+        Assert.assertEquals(145000L,position)
+        Assert.assertTrue(model.playing)
         compose.runOnIdle { actual.release() }
     }
 
