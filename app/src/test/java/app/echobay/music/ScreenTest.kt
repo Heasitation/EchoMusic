@@ -133,10 +133,14 @@ class ScreenTest {
         Assert.assertEquals(6,audio.getStreamVolume(AudioManager.STREAM_MUSIC))
         compose.onNodeWithContentDescription("提高音量").performClick()
         Assert.assertEquals(7,audio.getStreamVolume(AudioManager.STREAM_MUSIC))
-        compose.onNodeWithContentDescription("查看音频路径").performClick()
+        compose.onNodeWithText("音频详情").assertDoesNotExist()
+        compose.onNodeWithText("队列").assertDoesNotExist()
+        compose.onNodeWithContentDescription("展开播放队列和音频详情").assertHasClickAction().performClick()
+        compose.onNodeWithText("输出参数").performClick()
         compose.onNodeWithText("音频路径").assertIsDisplayed()
-        compose.onNodeWithContentDescription("返回播放页").performClick()
-        settle()
+        compose.onNodeWithContentDescription("返回播放队列").performClick()
+        compose.onNodeWithText("播放队列 · 1").assertIsDisplayed()
+        sheetBack()
         compose.onRoot().performTouchInput { swipeUp() }
         compose.onNodeWithText("播放队列 · 1").assertIsDisplayed()
         val player = compose.runOnIdle {
@@ -186,7 +190,7 @@ class ScreenTest {
             actual.addListener(model)
             model.lyricsCache.put("${source.account.keyId}|11",Lyrics(emptyList(),"测试",true))
             compose.setContent { MaterialTheme(colorScheme = theme) { Surface { FullPlayer(model,song) } } }
-            compose.onNodeWithContentDescription("打开播放队列").performClick()
+            compose.onNodeWithContentDescription("展开播放队列和音频详情").performClick()
             compose.onNode(hasText("队列当前曲") and hasContentDescription("当前曲目")).performClick()
             compose.runOnIdle {
                 Assert.assertTrue(actual.playWhenReady)
@@ -1093,7 +1097,7 @@ class ScreenTest {
         sheetBack()
         compose.onNodeWithText("定时停止").assertDoesNotExist()
         compose.onNodeWithContentDescription("更多").assertIsDisplayed()
-        compose.onNodeWithContentDescription("打开播放队列").performClick()
+        compose.onNodeWithContentDescription("展开播放队列和音频详情").performClick()
         compose.onNodeWithText("播放队列 · 40").assertIsDisplayed()
         compose.onNodeWithContentDescription("返回更多").assertDoesNotExist()
     }
