@@ -624,9 +624,12 @@ class ScreenTest {
 
     @Test fun serviceScreenResumesMissingCountAfterPlaybackAndRetriesOnlyIncompleteScan() {
         MockWebServer().use { web ->
+            val probes = java.util.concurrent.atomic.AtomicInteger()
             val broken = java.util.concurrent.atomic.AtomicBoolean(true)
             web.dispatcher = object : Dispatcher() {
                 override fun dispatch(request: RecordedRequest): MockResponse {
+                    if (request.requestUrl!!.encodedPath != "/api/user/media") return MockResponse().setResponseCode(404)
+                    probes.incrementAndGet()
                     if (request.requestUrl!!.queryParameter("page") == "2") {
                         if (broken.get()) return MockResponse().setResponseCode(503)
                         return MockResponse().setBody("""{"totalCount":2,"items":[{"id":2,"sources":[{"id":2,"name":"Two"},{"id":3,"name":"Three"}]}],"hasMore":false}""")
@@ -650,12 +653,12 @@ class ScreenTest {
             await { model.resourceScans.status[key] == "等待非计费网络" }
             compose.onNodeWithText("停止统计").performScrollTo().performClick()
             await { key !in model.resourceScans.status }
-            Assert.assertEquals(1,web.requestCount)
+            Assert.assertEquals(1,probes.get())
             app.playbackBusy.value = true
             link.value = link.value.copy(metered = false)
             compose.onNodeWithText("继续统计").performScrollTo().performClick()
             await { model.resourceScans.status[key]?.contains("播放缓冲") == true }
-            Assert.assertEquals(2,web.requestCount)
+            Assert.assertEquals(2,probes.get())
             app.playbackBusy.value = false
             await { key in model.countErrors && key !in model.resourceScans.status }
             Assert.assertNull(model.resources[key]?.scannedSongs)
@@ -663,9 +666,9 @@ class ScreenTest {
             compose.onNodeWithText("重试统计").performScrollTo().performClick()
             await { model.resources[key]?.scannedSongs == 3 }
             compose.onNodeWithText("3 首").assertExists()
-            val requests = web.requestCount
+            val requests = probes.get()
             compose.runOnIdle { model.refreshCounts() }
-            Assert.assertEquals(requests,web.requestCount)
+            Assert.assertEquals(requests,probes.get())
             Assert.assertEquals(2L,model.resources[key]?.directory)
         }
     }
