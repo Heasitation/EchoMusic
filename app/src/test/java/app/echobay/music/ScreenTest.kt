@@ -944,6 +944,36 @@ class ScreenTest {
         compose.onNodeWithText("输入规格").assertDoesNotExist()
         compose.runOnIdle { song.value = base.copy(signal = TrackSignal("ALAC",depth = 16,rate = 44100,channels = 2)) }
         compose.onNodeWithText("CD").assertIsDisplayed()
+        compose.runOnIdle { song.value = base.copy(signal = TrackSignal("FLAC",depth = 24,rate = 48000)) }
+        compose.onNodeWithText("Hi-Fi").assertIsDisplayed()
+        compose.onNodeWithText("CD").assertDoesNotExist()
+        compose.runOnIdle { song.value = base.copy(signal = TrackSignal("EAC3",atmos = true), title = "长标题".repeat(30)) }
+        compose.onNodeWithText("Atmos").assertIsDisplayed()
+        compose.onNodeWithText("Band").assertIsDisplayed()
+        compose.runOnIdle { song.value = base.copy(title = "未知音轨") }
+        AudioGrade.entries.forEach { compose.onNodeWithText(it.badge).assertDoesNotExist() }
+    }
+
+    @Test fun qualityMarksFitLightAndDarkSurfacesWithLargeText() {
+        compose.setContent {
+            val density = androidx.compose.ui.platform.LocalDensity.current
+            androidx.compose.runtime.CompositionLocalProvider(androidx.compose.ui.platform.LocalDensity provides
+                androidx.compose.ui.unit.Density(density.density, 1.5f)) {
+                Column(Modifier.width(320.dp)) {
+                    for (scheme in listOf(theme, androidx.compose.material3.lightColorScheme())) {
+                        MaterialTheme(colorScheme = scheme) {
+                            Surface { Row { AudioGrade.entries.forEach { QualityMark(it) } } }
+                        }
+                    }
+                }
+            }
+        }
+        AudioGrade.entries.forEach { grade ->
+            val marks = compose.onAllNodesWithText(grade.badge)
+            marks.assertCountEquals(2)
+            for (i in 0..1) marks[i].assertIsDisplayed()
+        }
+        capture("quality-marks")
     }
 
     @Test fun sparseAudioPathHidesUnavailableFields() {

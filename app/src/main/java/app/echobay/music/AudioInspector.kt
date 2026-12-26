@@ -36,6 +36,7 @@ private val OutputInfo.resampling: String? get() = when {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Icon(Icons.Rounded.GraphicEq,null,Modifier.size(19.dp),tint = Accent)
             Line("输出参数",15,bold = true,modifier = Modifier.weight(1f).padding(start = 7.dp))
+            info.streamGrade?.let { QualityMark(it, Modifier.padding(end = 6.dp)) }
             (info.device.known() ?: info.engine.known())?.let { Line(it,13,Accent,modifier = Modifier.widthIn(max = 112.dp)) }
             Icon(Icons.Rounded.ChevronRight,null,Modifier.size(18.dp),tint = Soft)
         }
