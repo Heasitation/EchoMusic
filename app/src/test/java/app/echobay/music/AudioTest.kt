@@ -21,14 +21,18 @@ import kotlin.math.sin
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [35])
 class AudioTest {
-    private fun sample(): Buffer {
-        val rate = 44100
+    private fun sample(bits: Int): Buffer {
+        val stride = bits / 8
+        val rate = if (bits == 24) 96000 else 44100
         val frames = rate * 3
-        val wav = Buffer().writeUtf8("RIFF").writeIntLe(36 + frames * 2).writeUtf8("WAVE")
+        val wav = Buffer().writeUtf8("RIFF").writeIntLe(36 + frames * stride).writeUtf8("WAVE")
             .writeUtf8("fmt ").writeIntLe(16).writeShortLe(1).writeShortLe(1)
-            .writeIntLe(rate).writeIntLe(rate * 2).writeShortLe(2).writeShortLe(16)
-            .writeUtf8("data").writeIntLe(frames * 2)
-        repeat(frames) { frame -> wav.writeShortLe((600 * sin(frame * 2 * Math.PI * 440 / rate)).toInt()) }
+            .writeIntLe(rate).writeIntLe(rate * stride).writeShortLe(stride).writeShortLe(bits)
+            .writeUtf8("data").writeIntLe(frames * stride)
+        repeat(frames) { frame ->
+            if (bits == 24) wav.writeByte(1)
+            wav.writeShortLe((600 * sin(frame * 2 * Math.PI * 440 / rate)).toInt())
+        }
         return wav
     }
 
@@ -95,9 +99,12 @@ class AudioTest {
     @Test fun exoplayerBuffersAudioFromUniversalEndpoint() = playWav(Engine.TRACK)
     @Test fun fixedRateWavReachesAudioTrack() = playWav(Engine.TRACK,48000)
 
-    private fun playWav(engine: Engine, rate: Int = 0) {
+    @Test fun packed24ReachesFloatOutput() = playWav(Engine.TRACK,bits = 24)
+    @Test fun fixedRateStillResamples24BitAudio() = playWav(Engine.TRACK,48000,24)
+
+    private fun playWav(engine: Engine, rate: Int = 0, bits: Int = 16) {
         val server = MockWebServer()
-        server.enqueue(MockResponse().setHeader("Content-Type", "audio/wav").setBody(sample()))
+        server.enqueue(MockResponse().setHeader("Content-Type", "audio/wav").setBody(sample(bits)))
         server.start()
         val api = Emby(Account(server.url("/music").toString(), "listener", "u", "sample", "phone"))
         val data = OkHttpDataSource.Factory(Network.streamClient { api.account })
@@ -128,12 +135,18 @@ class AudioTest {
             }
             assertTrue(app.output.snapshot("different-track").output.isEmpty())
             val info = app.output.snapshot()
-            assertTrue(info.toString(), info.stream.contains("44.1 kHz"))
-            assertEquals(if (rate == 0) "PCM 16 bit · 44.1 kHz · 单声道" else "PCM 16 bit · 48 kHz · 单声道",info.output)
-            assertEquals(44100,info.decodedHz)
-            assertEquals(if (rate == 0) 44100 else rate,info.outputHz)
-            assertEquals(if (rate == 0) "705 kbps" else "768 kbps",info.pcmBitrate)
-            if (rate != 0) assertEquals("有 · 44.1 kHz → 48 kHz",info.conversion)
+            val inputHz = if (bits == 24) 96000 else 44100
+            assertTrue(info.toString(), info.stream.contains(if (bits == 24) "96 kHz" else "44.1 kHz"))
+            val floating = bits == 24 && rate == 0
+            assertEquals(when {
+                floating -> "PCM 32 bit 浮点 · 96 kHz · 单声道"
+                rate == 0 -> "PCM 16 bit · 44.1 kHz · 单声道"
+                else -> "PCM 16 bit · 48 kHz · 单声道"
+            },info.output)
+            assertEquals(inputHz,info.decodedHz)
+            assertEquals(if (rate == 0) inputHz else rate,info.outputHz)
+            assertEquals(if (floating) "3072 kbps" else if (rate == 0) "705 kbps" else "768 kbps",info.pcmBitrate)
+            if (rate != 0) assertEquals(if (bits == 24) "有 · 96 kHz → 48 kHz" else "有 · 44.1 kHz → 48 kHz",info.conversion)
             assertEquals("AudioTrack",info.engine)
             assertEquals(engine != Engine.TRACK,info.fallback.isNotEmpty())
             player.pause()

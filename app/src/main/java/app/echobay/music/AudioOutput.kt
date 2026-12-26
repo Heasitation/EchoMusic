@@ -45,7 +45,8 @@ internal class AudioOutput {
 
     @Volatile private var state: EngineState? = null
     @Volatile var profile = OutputProfile()
-    private var rejected: OutputProfile? = null
+    @Volatile private var rejected: OutputProfile? = null
+    @Volatile private var floatAttempted = false
     fun select(route: OutputRoute, desired: OutputProfile): OutputProfile {
         if (route != this.route.value || rejected?.needsRestart(desired) == true) rejected = null
         this.route.value = route
@@ -55,7 +56,7 @@ internal class AudioOutput {
     // Retry once using the default PCM path. Keep the preference for the next
     // device or service start, without reapplying it on every routing poll.
     fun recover(): Boolean {
-        if (rejected != null || (profile.rateHz == 0 && profile.bufferMs == 0)) return false
+        if (rejected != null || (!floatAttempted && profile.rateHz == 0 && profile.bufferMs == 0)) return false
         rejected = profile
         profile = OutputProfile(levelDb = profile.levelDb)
         return true
@@ -79,6 +80,11 @@ internal class AudioOutput {
 
     // Use Media3's normal track creation, retaining no ownership of the AudioTrack.
     fun renderers(context: Context) = object : DefaultRenderersFactory(context) {
+        init {
+            setEnableAudioFloatOutput(true)
+            setEnableDecoderFallback(true)
+        }
+
         override fun buildAudioSink(context: Context, enableFloatOutput: Boolean,
                                     enableAudioTrackPlaybackParams: Boolean): AudioSink {
             val sink = DefaultAudioSink.Builder(context)
@@ -87,11 +93,13 @@ internal class AudioOutput {
                 .setAudioTrackBufferSizeProvider(PcmBufferSize { profile })
                 .setEnableAudioTrackPlaybackParams(enableAudioTrackPlaybackParams)
                 .setAudioTrackProvider { config, attributes, id ->
+                    floatAttempted = config.encoding == AudioFormat.ENCODING_PCM_FLOAT
                     DefaultAudioSink.AudioTrackProvider.DEFAULT.getAudioTrack(config, attributes, id)
                         .also { observed = WeakReference(it) }
                 }.build()
             audio = context.applicationContext.getSystemService(AudioManager::class.java)
-            return EngineSink(sink, { profile }) { state = it }
+            val precision = PrecisionSink(sink) { rejected != null || profile.rateHz > 0 || profile.engine.native }
+            return EngineSink(precision, { profile }) { state = it }
         }
     }
 
@@ -106,6 +114,7 @@ internal class AudioOutput {
         decoder = ""
         state = null
         observed.clear()
+        floatAttempted = false
         rejected = null
         source = WeakReference(player)
         if (player == null) {
@@ -179,7 +188,7 @@ internal class AudioOutput {
         val reason = if (status?.requested == Engine.DIRECT && !offload) "Direct · 当前格式或设备未启用硬件卸载"
             else status?.reason?.takeIf { it.isNotEmpty() }?.let { status.requested.title + " · " + it }.orEmpty()
         return input.copy(output = outputDescription(encoding,hz,channels), device = device, outputHz = hz,
-            engine = actual, fallback = if (rejected == null) reason else "O01 · 自定义输出失败，已恢复随源采样和自动缓冲",
+            engine = actual, fallback = if (rejected == null) reason else "O01 · 设备拒绝输出，已切换兼容模式",
             profileName = appliedRoute.title, levelDb = profile.levelDb,
             underruns = if (track != null && !offload) runCatching { track.underrunCount }.getOrNull() else null,
             product = routed?.productName?.toString().orEmpty(),
