@@ -38,8 +38,7 @@ import kotlinx.coroutines.CancellationException
 import kotlin.math.*
 
 @Composable fun MiniPlayer(model: MusicModel, song: Entry) {
-    Box(Modifier.fillMaxWidth().padding(horizontal = 14.dp).glass(RoundedCornerShape(23.dp))
-        .clickable(onClickLabel = "展开播放页",role = Role.Button) { model.expanded = true }) {
+    Box(Modifier.fillMaxWidth().padding(horizontal = 14.dp).glass(RoundedCornerShape(23.dp))) {
         MiniControls(model, song)
         if (!model.expanded) MiniProgress(model, song, Modifier.align(Alignment.BottomCenter)
             .padding(horizontal = 21.dp, vertical = 4.dp).fillMaxWidth().height(2.dp))
@@ -67,7 +66,8 @@ import kotlin.math.*
 
 @Composable private fun MiniControls(model: MusicModel, song: Entry) {
     Row(Modifier.fillMaxWidth().padding(9.dp), verticalAlignment = Alignment.CenterVertically) {
-        SongChange(model,song,Modifier.weight(1f).trackSwipe(model,song.id)) { row ->
+        SongChange(model,song,Modifier.weight(1f).heightIn(min = 48.dp).trackSwipe(model,song.id)
+            .clickable(onClickLabel = "展开播放页",role = Role.Button) { model.expanded = true }) { row ->
             Row(Modifier.fillMaxWidth(),verticalAlignment = Alignment.CenterVertically) {
                 Cover(row, Modifier.size(45.dp), 9)
                 Column(Modifier.weight(1f).padding(start = 10.dp,end = 3.dp)) {
@@ -194,7 +194,8 @@ private enum class PlayerPanel(val title: String) {
                     }
                     Spacer(Modifier.height(if (compact) 2.dp else 9.dp))
                     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                        SongChange(model,song,Modifier.weight(1f).trackSwipe(model,song.id)) { row ->
+                        SongChange(model,song,Modifier.weight(1f).heightIn(min = 48.dp).trackSwipe(model,song.id)
+            .clickable(onClickLabel = "展开播放页",role = Role.Button) { model.expanded = true }) { row ->
                             Column(Modifier.fillMaxWidth()) {
                                 Line(row.title,23,bold = true,modifier = titleMotion())
                                 Line(row.artist.ifBlank { row.album.ifBlank { "未知艺人" } },18,White.copy(.70f),

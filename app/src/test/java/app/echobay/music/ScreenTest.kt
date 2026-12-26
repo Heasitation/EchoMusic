@@ -75,7 +75,10 @@ class ScreenTest {
         compose.onNodeWithText("音乐库").assertIsSelected()
         compose.onNodeWithText("首页").assertIsNotSelected()
         Assert.assertFalse(model.expanded)
-        compose.onNodeWithText(song.title).performClick()
+        val expand = compose.onNodeWithText(song.title).assertHasClickAction().assertHeightIsAtLeast(48.dp)
+        Assert.assertTrue(expand.fetchSemanticsNode().boundsInRoot.right <= controls.first().left)
+        expand.performClick()
+        compose.waitForIdle()
         Assert.assertTrue(model.expanded)
     }
 
