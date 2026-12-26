@@ -1002,8 +1002,8 @@ class Collection(val query: Query) {
 
     private suspend fun publishIndex(api: Emby, rows: List<Entry>) {
         val (index, alternatives) = withContext(Dispatchers.Default) {
-            val groups = if (api.sources.isNotEmpty()) recordings(rows) else Recordings(rows,emptyMap())
-            letterIndex(groups.songs,false) to groups.variants
+            val groups = if (api.sources.isNotEmpty()) recordings(rows,coroutineContext[Job]) else Recordings(rows,emptyMap())
+            letterIndex(groups.songs,false,coroutineContext[Job]) to groups.variants
         }
         letters = index
         variants = alternatives
@@ -1199,8 +1199,8 @@ class Collection(val query: Query) {
                         }
                         val rows = rowsById.values.toList()
                         val groups = if (api.sources.isNotEmpty() && query.kind == Kind.SEARCH)
-                            recordings(rows) else Recordings(rows,emptyMap())
-                        letterIndex(groups.songs,query.kind.grid) to groups.variants
+                            recordings(rows,coroutineContext[Job]) else Recordings(rows,emptyMap())
+                        letterIndex(groups.songs,query.kind.grid,coroutineContext[Job]) to groups.variants
                     }
                     if (processed == null || serial != request || api !== model.api) return@coroutineScope
                     val (index, versions) = processed
@@ -1208,7 +1208,7 @@ class Collection(val query: Query) {
                     completeFavorites = favPage && notice == null
                     val merged = model.favorites.overlay(api,query.kind,index.songs,completeFavorites)
                     val indexedRows = if (merged === index.songs || merged == index.songs) index
-                        else withContext(Dispatchers.Default) { letterIndex(merged,query.kind.grid) }
+                        else withContext(Dispatchers.Default) { letterIndex(merged,query.kind.grid,coroutineContext[Job]) }
                     if (serial != request || api !== model.api) return@coroutineScope
                     val latest = model.favorites.overlay(api,query.kind,indexedRows.songs)
                     first = result
