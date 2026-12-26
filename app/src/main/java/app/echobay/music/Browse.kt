@@ -18,9 +18,9 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.*
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.*
-import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.layout.layout
-import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.*
 import kotlinx.coroutines.*
@@ -30,24 +30,33 @@ private val categories = listOf(Kind.ALL to Icons.Rounded.MusicNote, Kind.PLAYLI
     Kind.ALBUMS to Icons.Rounded.Album, Kind.ARTISTS to Icons.Rounded.Mic)
 internal val tabs = listOf("首页" to Icons.Rounded.Home, "音乐库" to Icons.Rounded.LibraryMusic, "我的" to Icons.Rounded.Person)
 
-// Measure the main destinations ahead of navigation. Only place the active one,
-// so hidden lists stay out of drawing, hit testing and accessibility.
-@Composable private fun PreparedPage(visible: Boolean, content: @Composable BoxScope.() -> Unit) {
-    Layout(modifier = if (visible) Modifier else Modifier.clearAndSetSemantics {},
-        content = { Box(Modifier.fillMaxSize(), content = content) }) { children, constraints ->
-        val page = children.single().measure(constraints)
-        layout(page.width, page.height) { if (visible) page.placeRelative(0,0) }
-    }
-}
-
+private data class Detail(val query: Query? = null, val entry: Entry? = null, val chart: String? = null)
 private enum class SettingsPage { SERVICES, PREFERENCES }
 
 @Composable fun Browse(model: MusicModel) {
     var tab by rememberSaveable { mutableIntStateOf(0) }
     var search by rememberSaveable { mutableStateOf("") }
     var settings by remember { mutableStateOf<SettingsPage?>(null) }
-    var chart by remember { mutableStateOf<String?>(null) }
-    val stack = remember { mutableStateListOf<Pair<Query, Entry?>>() }
+    val focus = LocalFocusManager.current
+    val paths = remember { List(tabs.size) { mutableStateListOf<Detail>() } }
+    val stack = paths[tab]
+    var direction by remember { mutableIntStateOf(1) }
+    fun push(detail: Detail) {
+        val current = paths[tab]
+        if (current.lastOrNull() == detail) return
+        focus.clearFocus()
+        direction = 1
+        current.add(detail)
+    }
+    fun open(kind: Kind, entry: Entry?) = push(Detail(Query(kind,entry?.id.orEmpty()),entry))
+    fun select(next: Int) {
+        focus.clearFocus()
+        direction = if (next <= tab) -1 else 1
+        if (next == tab) {
+            paths[tab].clear()
+            if (tab == 1) search = ""
+        } else tab = next
+    }
     val mode = model.api?.account?.mode
     val localVisible = mode == SourceMode.ALL || mode == SourceMode.PHONE
     val sections = if (localVisible) categories.take(1) + (Kind.LOCAL to Icons.Rounded.PhoneAndroid) + categories.drop(1) else categories
@@ -58,86 +67,110 @@ private enum class SettingsPage { SERVICES, PREFERENCES }
     LaunchedEffect(model.showPhoneLibrary) {
         if (model.showPhoneLibrary && localVisible) {
             model.showPhoneLibrary = false
-            tab = 1
-            stack.clear()
-            stack.add(Query(Kind.LOCAL) to null)
+            select(1)
+            paths[1].clear()
+            paths[1].add(Detail(Query(Kind.LOCAL)))
         }
     }
     val top = stack.lastOrNull()
-    val query = top?.first ?: when (tab) {
-        0 -> Query(Kind.RECENT)
-        1 -> if (search.isBlank()) null else Query(Kind.SEARCH, search.trim())
-        2 -> Query(Kind.FAVORITES)
-        else -> null
+    fun back() {
+        focus.clearFocus()
+        direction = -1
+        when {
+            stack.isNotEmpty() -> stack.removeAt(stack.lastIndex)
+            tab == 1 && search.isNotEmpty() -> search = ""
+            tab != 0 -> select(0)
+        }
     }
-    val back = { if (chart != null) chart = null else if (stack.isNotEmpty()) stack.removeAt(stack.lastIndex) else if (tab == 1 && search.isNotEmpty()) search = "" else tab = 0; Unit }
-    BackHandler((chart != null || stack.isNotEmpty() || tab != 0) && !model.expanded) { back() }
-    Column(Modifier.fillMaxSize().aurora(paletteFor(model.palette)).statusBarsPadding().navigationBarsPadding().imePadding()) {
-        Row(Modifier.fillMaxWidth().padding(start = if (top == null && chart == null) 20.dp else 4.dp, end = 8.dp, top = 8.dp, bottom = 10.dp),
+    BackHandler((top != null || tab != 0) && settings == null && !model.expanded && !model.adding) { back() }
+
+    @Composable fun Header(root: Int, detail: Detail? = null) {
+        Row(Modifier.fillMaxWidth().padding(start = if (detail == null) 20.dp else 4.dp, end = 8.dp, top = 8.dp, bottom = 10.dp),
             verticalAlignment = Alignment.CenterVertically) {
-            if (top != null || chart != null) Glyph(Icons.AutoMirrored.Rounded.ArrowBack, "返回", Accent) { back() }
-            val title = if (chart != null) "榜单热歌" else top?.first?.kind?.label ?: if (tab == 0) "潮音" else tabs[tab].first
-            Line(title, if (top == null && chart == null) 32 else 22, bold = true, modifier = Modifier.weight(1f))
-            if (query?.kind == Kind.FAVORITES && model.current != null) {
-                Glyph(Icons.Rounded.MyLocation,"定位当前收藏",Accent,22) {
-                    model.page(query).locateRequest++
+            if (detail != null) Glyph(Icons.AutoMirrored.Rounded.ArrowBack,"返回",Accent) { back() }
+            val title = if (detail?.chart != null) "榜单热歌" else detail?.query?.kind?.label
+                ?: if (root == 0) "潮音" else tabs[root].first
+            Line(title,if (detail == null) 32 else 22,bold = true,modifier = Modifier.weight(1f))
+            if (root == 2 && detail == null) {
+                if (model.current != null) Glyph(Icons.Rounded.MyLocation,"定位当前收藏",Accent,22) {
+                    model.page(Query(Kind.FAVORITES)).locateRequest++
                 }
-            }
-            if (tab == 2 && top == null && chart == null) {
                 Glyph(Icons.Rounded.Settings,"设置",White,23) { settings = SettingsPage.PREFERENCES }
             }
             model.api?.account?.let { account ->
-                PulseIconButton({ settings = SettingsPage.SERVICES }) { ProviderIcon(account, "切换服务") }
+                PulseIconButton({ focus.clearFocus(); settings = SettingsPage.SERVICES }) { ProviderIcon(account,"切换服务") }
             }
         }
-        if (query?.kind == Kind.ALL) ScanBar(model,model.page(query))
-        if (tab == 1 && top == null) {
-            TextField(search, { search = it }, Modifier.fillMaxWidth().padding(horizontal = 18.dp).padding(bottom = 10.dp),
-                singleLine = true, shape = Round, placeholder = { Text("搜索歌曲") },
-                leadingIcon = { Icon(Icons.Rounded.Search, null) },
-                trailingIcon = { if (search.isNotEmpty()) Glyph(Icons.Rounded.Cancel, "清除", Soft, 20) { search = "" } },
-                colors = TextFieldDefaults.colors(focusedIndicatorColor = Color.Transparent,
-                    unfocusedIndicatorColor = Color.Transparent, unfocusedContainerColor = Panel, focusedContainerColor = Panel))
-        }
-        Box(Modifier.weight(1f).fillMaxWidth().destinationMotion(tab,stack.size + if (chart != null) 1 else 0)) {
-            PreparedPage(query?.kind == Kind.RECENT && chart == null) {
-                Songs(model, Query(Kind.RECENT), null, showChart = { chart = it }) { kind, entry -> stack.add(Query(kind, entry?.id.orEmpty()) to entry) }
+    }
+
+    Column(Modifier.fillMaxSize().aurora(paletteFor(model.palette)).statusBarsPadding().navigationBarsPadding().imePadding()) {
+        Box(Modifier.weight(1f).fillMaxWidth().clipToBounds()) {
+            PreparedPage(tab == 0 && top == null,direction) {
+                Column {
+                    Header(0)
+                    Songs(model,Query(Kind.RECENT),null,tab == 0 && top == null,
+                        showChart = { push(Detail(chart = it)) },open = ::open)
+                }
             }
-            chart?.let { ChartScreen(model,it) }
-            PreparedPage(query == null) {
-                LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(horizontal = 20.dp, vertical = 8.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    items(sections) { (kind, icon) ->
-                        Row(Modifier.fillMaxWidth().glass(Round).clickable {
-                            if (kind == Kind.LOCAL && model.api?.leaves?.none { it.local != null } == true)
-                                permission.launch(audioPermission)
-                            else stack.add(Query(kind) to null)
-                        }
-                            .padding(17.dp), verticalAlignment = Alignment.CenterVertically) {
-                            Icon(icon, null, Modifier.size(27.dp), tint = Accent)
-                            Line(kind.label, 17, bold = true, modifier = Modifier.weight(1f).padding(start = 18.dp))
-                            Icon(Icons.Rounded.ChevronRight, null, tint = Soft)
+            PreparedPage(tab == 1 && top == null,direction) {
+                Column {
+                    Header(1)
+                    TextField(search, { search = it }, Modifier.fillMaxWidth().padding(horizontal = 18.dp).padding(bottom = 10.dp),
+                        singleLine = true, shape = Round, placeholder = { Text("搜索歌曲") },
+                        leadingIcon = { Icon(Icons.Rounded.Search, null) },
+                        trailingIcon = { if (search.isNotEmpty()) Glyph(Icons.Rounded.Cancel, "清除", Soft, 20) { search = "" } },
+                        colors = TextFieldDefaults.colors(focusedIndicatorColor = Color.Transparent,
+                            unfocusedIndicatorColor = Color.Transparent, unfocusedContainerColor = Panel, focusedContainerColor = Panel))
+                    PageTurn(search.isNotBlank(),0,Modifier.fillMaxSize()) { searching ->
+                        if (searching) {
+                            val term = search.trim()
+                            if (term.isNotEmpty()) Column(Modifier.fillMaxSize()) {
+                                SongSearch(model,term) { open(Kind.ALBUM,it) }
+                            }
+                        } else {
+                            LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(horizontal = 20.dp, vertical = 8.dp),
+                                verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                                items(sections) { (kind, icon) ->
+                                    Row(Modifier.fillMaxWidth().glass(Round).clickable {
+                                        if (kind == Kind.LOCAL && model.api?.leaves?.none { it.local != null } == true)
+                                            permission.launch(audioPermission)
+                                        else open(kind,null)
+                                    }
+                                        .padding(17.dp), verticalAlignment = Alignment.CenterVertically) {
+                                        Icon(icon, null, Modifier.size(27.dp), tint = Accent)
+                                        Line(kind.label, 17, bold = true, modifier = Modifier.weight(1f).padding(start = 18.dp))
+                                        Icon(Icons.Rounded.ChevronRight, null, tint = Soft)
+                                    }
+                                }
+                            }
                         }
                     }
                 }
             }
-            PreparedPage(query?.kind == Kind.FAVORITES) {
-                Songs(model,Query(Kind.FAVORITES),null, query?.kind == Kind.FAVORITES) { kind, entry -> stack.add(Query(kind,entry?.id.orEmpty()) to entry) }
-            }
-            if (query?.kind == Kind.SEARCH) Column(Modifier.fillMaxSize()) {
-                SongSearch(model,query.key) { album ->
-                    stack.add(Query(Kind.ALBUM,album.id) to album)
+            PreparedPage(tab == 2 && top == null,direction) {
+                Column {
+                    Header(2)
+                    Songs(model,Query(Kind.FAVORITES),null,tab == 2 && top == null,open = ::open)
                 }
             }
-            else if (query != null && query.kind !in listOf(Kind.RECENT, Kind.FAVORITES)) key(query) {
-                Songs(model, query, top?.second) { kind, entry -> stack.add(Query(kind, entry?.id.orEmpty()) to entry) }
+            PageTurn(top,stack.size,Modifier.fillMaxSize().zIndex(2f)) { detail ->
+                if (detail != null) Column(Modifier.fillMaxSize()) {
+                    Header(tab,detail)
+                    detail.chart?.let { ChartScreen(model,it) }
+                    detail.query?.let { query ->
+                        if (query.kind == Kind.ALL) ScanBar(model,model.page(query))
+                        Songs(model,query,detail.entry,visible = detail == top,open = ::open)
+                    }
+                }
             }
         }
-        model.current?.let { MiniPlayer(model, it) }
-        GlassNav(tab) { chart = null; stack.clear(); tab = it }
+        model.current?.let { MiniPlayer(model,it) }
+        GlassNav(tab,::select)
     }
-    model.missed?.let { ChangeChartSource(model,it) }
-    settings?.let { Settings(model,it == SettingsPage.PREFERENCES) { settings = null } }
+    if (LocalLayerActive.current) {
+        settings?.let { Settings(model,it == SettingsPage.PREFERENCES) { settings = null } }
+            ?: model.missed?.let { ChangeChartSource(model,it) }
+    }
 }
 
 // All header controls share the same full-width frame, independent of the song index.
@@ -415,6 +448,7 @@ private enum class SettingsPage { SERVICES, PREFERENCES }
                 .glass(base = Panel).padding(horizontal = 13.dp,vertical = 6.dp))
         }
     }
+    if (!LocalLayerActive.current) return
     lists?.let { UserListSheet(model,it,{ lists = null }) }
     sources?.let { versions ->
         VersionDialog(model,versions,{ sources = null }) { choice ->
@@ -427,17 +461,16 @@ private enum class SettingsPage { SERVICES, PREFERENCES }
         }
     }
     selected?.let { song ->
-        ModalBottomSheet({ selected = null }, containerColor = Panel) {
-            SongRow(song, false, { selected = null }) {}
+        SongMenuSheet(model,page.variants[song.id] ?: listOf(song),{ selected = null }) { dismiss,add ->
+            SongRow(song,false,dismiss) {}
             SongSize(model,song)
             val liked = model.favorite(song)
             SheetAction(if (liked) "取消收藏" else "收藏", if (liked) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder) {
-                model.toggleFavorite(song); selected = null
+                model.toggleFavorite(song); dismiss()
             }
-            SheetAction("下一首播放", Icons.AutoMirrored.Rounded.PlaylistPlay) { model.playNext(song); selected = null }
+            SheetAction("下一首播放", Icons.AutoMirrored.Rounded.PlaylistPlay) { model.playNext(song); dismiss() }
             SheetAction("添加到歌单", Icons.AutoMirrored.Rounded.PlaylistAdd) {
-                lists = page.variants[song.id] ?: listOf(song)
-                selected = null
+                add()
             }
             model.api?.let { DownloadAction(model,it,song) }
             if (song.albumId.isNotBlank() && query.kind != Kind.ALBUM) {
@@ -510,14 +543,15 @@ private enum class SettingsPage { SERVICES, PREFERENCES }
 
 @Composable fun Settings(model: MusicModel, direct: Boolean = false, close: () -> Unit) {
     var prefs by remember { mutableStateOf(direct) }
-    val back = { if (direct) close() else prefs = false }
-    ModalBottomSheet(close, containerColor = Panel, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)) {
-        BackHandler(prefs,back)
-        key(prefs) {
-            Column(Modifier.verticalScroll(rememberScrollState()).padding(bottom = 24.dp)) {
-                if (prefs) Preferences(model,if (direct) "返回我的" else "返回我的唱片",back)
-                else Services(model, close) { prefs = true }
-            }
+    val serviceScroll = rememberScrollState()
+    val preferencesScroll = rememberScrollState()
+    NavigationSheet(close) { dismiss ->
+        val back: () -> Unit = { if (direct) dismiss() else prefs = false }
+        LayerBack(prefs,back)
+        PageTurn(prefs,if (prefs) 1 else 0,resize = true) { preferences ->
+            if (preferences) Column(Modifier.verticalScroll(preferencesScroll).padding(bottom = 24.dp)) {
+                Preferences(model,if (direct) "返回我的" else "返回我的唱片",back)
+            } else Services(model,close,serviceScroll) { prefs = true }
         }
     }
 }

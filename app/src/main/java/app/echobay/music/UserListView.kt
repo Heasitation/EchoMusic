@@ -1,7 +1,6 @@
 @file:OptIn(androidx.compose.material3.ExperimentalMaterial3Api::class)
 package app.echobay.music
 
-import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.*
@@ -42,6 +41,19 @@ import kotlinx.coroutines.*
 }
 
 @Composable internal fun UserListSheet(model: MusicModel, incoming: List<Entry>, close: () -> Unit, scoped: Boolean = false) {
+    NavigationSheet(close) { dismiss -> ListPages(model,incoming,dismiss,scoped) }
+}
+
+private enum class ListStep { BROWSE, NAME, PICK, EXTERNAL }
+private data class ListDestination(val id: String?,val step: ListStep)
+private class ImportSelection {
+    var selected by mutableStateOf<Map<String,List<Entry>>>(emptyMap())
+    var kind by mutableStateOf(Kind.ALL)
+    var text by mutableStateOf("")
+}
+
+@Composable internal fun ListPages(model: MusicModel, incoming: List<Entry>, close: () -> Unit,
+                                   scoped: Boolean = false, up: (() -> Unit)? = null) {
     val store = model.userLists
     val scope = rememberCoroutineScope()
     val adding = incoming.isNotEmpty()
@@ -68,16 +80,32 @@ import kotlinx.coroutines.*
             finally { busy = false }
         }
     }
-    val back: () -> Unit = { when { external -> external = false; naming -> naming = false; importing -> importing = false; id != null -> id = null; else -> close() } }
-    ModalBottomSheet(close,containerColor = Panel,sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)) {
-        BackHandler(external || naming || importing || list != null,back)
+    val back: () -> Unit = {
+        when {
+            busy -> Unit
+            external -> external = false
+            naming -> naming = false
+            importing -> importing = false
+            id != null -> id = null
+            else -> (up ?: close)()
+        }
+    }
+    val step = when {
+        external -> ListStep.EXTERNAL
+        naming -> ListStep.NAME
+        importing -> ListStep.PICK
+        else -> ListStep.BROWSE
+    }
+    val rootScroll = rememberLazyListState()
+    val selection = remember(id,importing) { ImportSelection() }
+    val depth = listOf(id != null,external,naming,importing).count { it }
+    LayerBack(depth > 0 || up != null,back)
+    PageTurn(ListDestination(id,step),depth) { destination ->
+        val list = store.lists.firstOrNull { it.id == destination.id }
+        val picking = destination.step == ListStep.PICK
         Column(Modifier.fillMaxWidth().fillMaxHeight(if (adding) .62f else .91f).imePadding()) {
-            if (external) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Glyph(Icons.AutoMirrored.Rounded.ArrowBack,"返回",Accent) { back() }
-                    Line("导入外部歌单",21,bold = true)
-                }
-                ExternalPlaylist(model,list,busy) { title,tracks ->
+            if (destination.step == ListStep.EXTERNAL) {
+                ExternalPlaylist(model,list,busy,back) { title,tracks ->
                     submit {
                         if (list == null) {
                             id = store.name(null,title,tracks)
@@ -90,7 +118,7 @@ import kotlinx.coroutines.*
                 }
                 return@Column
             }
-            if (naming) {
+            if (destination.step == ListStep.NAME) {
                 var text by remember { mutableStateOf(list?.name.orEmpty()) }
                 Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal = 22.dp),
                     verticalArrangement = Arrangement.spacedBy(16.dp)) {
@@ -108,14 +136,14 @@ import kotlinx.coroutines.*
                 }
                 return@Column
             }
-            Row(Modifier.fillMaxWidth().padding(start = if (list == null) 22.dp else 6.dp,end = 9.dp),
+            Row(Modifier.fillMaxWidth().padding(start = if (list == null && up == null) 22.dp else 6.dp,end = 9.dp),
                 verticalAlignment = Alignment.CenterVertically) {
-                if (list != null) Glyph(Icons.AutoMirrored.Rounded.ArrowBack,"返回",Accent) { back() }
-                Line(when { importing -> "导入音乐"; list != null -> list.name; adding -> "添加到歌单"; else -> "自建歌单" },
+                if (list != null || up != null) Glyph(Icons.AutoMirrored.Rounded.ArrowBack,"返回",Accent) { back() }
+                Line(when { picking -> "导入音乐"; list != null -> list.name; adding -> "添加到歌单"; else -> "自建歌单" },
                     21,bold = true,modifier = Modifier.weight(1f))
                 if (list == null) PulseTextButton({ naming = true },enabled = store.loaded) {
                     Icon(Icons.Rounded.Add,null); Text("新建歌单")
-                } else if (!importing) {
+                } else if (!picking) {
                     Glyph(Icons.Rounded.SortByAlpha, if (alphabetic) "按添加顺序" else "按首字母排序",
                         if (alphabetic) Accent else Soft, 21) { alphabetic = !alphabetic }
                     Glyph(Icons.Rounded.Edit,"重命名歌单",Soft,20) { naming = true }
@@ -132,7 +160,7 @@ import kotlinx.coroutines.*
                     Text("创建第一张歌单",Modifier.padding(12.dp),color = White)
                     Line("从音乐库或喜欢的音乐中选择歌曲",14,Soft)
                 }
-                LazyColumn {
+                LazyColumn(state = rootScroll) {
                     items(store.lists,key = { it.id }) { item ->
                         Row(Modifier.fillMaxWidth().clickable {
                             if (!adding) { alphabetic = true; id = item.id } else submit {
@@ -152,9 +180,9 @@ import kotlinx.coroutines.*
                         }
                     }
                 }
-            } else if (importing) {
+            } else if (picking) {
                 SheetAction("导入外部歌单",Icons.Rounded.FileOpen) { external = true }
-                ImportSongs(model,list) { picked -> submit {
+                ImportSongs(model,list,selection) { picked -> submit {
                     model.toast(store.add(list.id,picked)); importing = false
                 } }
             } else {
@@ -203,12 +231,12 @@ import kotlinx.coroutines.*
         dismissButton = { PulseTextButton({ deleting = false }) { Text("取消") } })
 }
 
-@Composable private fun ImportSongs(model: MusicModel, list: UserList, confirm: (List<Entry>) -> Unit) {
+@Composable private fun ImportSongs(model: MusicModel, list: UserList, selection: ImportSelection, confirm: (List<Entry>) -> Unit) {
     val api = model.api ?: return
-    var selected by remember { mutableStateOf<Map<String,List<Entry>>>(emptyMap()) }
+    var selected by selection::selected
     val existing = remember(list) { list.entries.mapTo(hashSetOf()) { it.id } }
-    var kind by remember { mutableStateOf(Kind.ALL) }
-    var text by remember { mutableStateOf("") }
+    var kind by selection::kind
+    var text by selection::text
     val page = remember(api,kind) { model.page(Query(kind)) }
     LaunchedEffect(page) { model.ensurePage(page,true) }
     TextField(text,{ text = it },Modifier.fillMaxWidth().padding(horizontal = 20.dp),singleLine = true,
@@ -246,6 +274,22 @@ import kotlinx.coroutines.*
             }
             SongRow(song,false,toggle,if (api.sources.isNotEmpty()) api.label(song.id) else null) {
                 Checkbox(checked || choices.isEmpty(), { toggle() }, enabled = choices.isNotEmpty())
+            }
+        }
+    }
+}
+
+// The add flow is a child of the song menu. Keep one scrim and one sheet
+// window, including when the song came from an aggregate search.
+@Composable internal fun SongMenuSheet(model: MusicModel, rows: List<Entry>, close: () -> Unit,
+                                       scoped: Boolean = false,
+                                       menu: @Composable ColumnScope.(dismiss: () -> Unit, add: () -> Unit) -> Unit) {
+    var adding by remember { mutableStateOf(false) }
+    NavigationSheet(close) { dismiss ->
+        PageTurn(adding,if (adding) 1 else 0,resize = true) { showLists ->
+            if (showLists) ListPages(model,rows,dismiss,scoped) { adding = false }
+            else Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState())) {
+                menu(dismiss) { adding = true }
             }
         }
     }

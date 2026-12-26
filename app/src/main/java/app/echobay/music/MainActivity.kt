@@ -81,10 +81,7 @@ class MainActivity : ComponentActivity() {
 @Composable private fun PlayerSurface(model: MusicModel) {
         Surface(Modifier.fillMaxSize()) {
             val server = model.api
-            if (server == null || model.adding) {
-                BackHandler(model.adding && !model.signingIn) { model.adding = false }
-                Login(model)
-            } else key(server) {
+            if (server == null) Login(model) else key(server) {
                 val lifecycle = LocalLifecycleOwner.current.lifecycle
                 LaunchedEffect(server) { model.attach(); model.warmPages() }
                 LaunchedEffect(lifecycle, server) {
@@ -94,11 +91,25 @@ class MainActivity : ComponentActivity() {
                     }
                 }
                 Box(Modifier.fillMaxSize()) {
-                    Browse(model)
-                    AnimatedVisibility(model.expanded && model.current != null,
-                        enter = slideInVertically(tween(320)) { it } + fadeIn(),
-                        exit = slideOutVertically(tween(270)) { it } + fadeOut()) {
-                        model.current?.let { FullPlayer(model, it) }
+                    val player = model.expanded && model.current != null
+                    val adding = model.adding
+                    Box(Modifier.fillMaxSize().activeLayer(!player && !adding)) {
+                        CompositionLocalProvider(LocalLayerActive provides (!player && !adding)) { Browse(model) }
+                    }
+                    AnimatedVisibility(player,modifier = Modifier.zIndex(1f).activeLayer(player && !adding),
+                        enter = slideInVertically(tween(320)) { it } + fadeIn(tween(155)),
+                        exit = slideOutVertically(tween(260)) { it } + fadeOut(tween(195))) {
+                        CompositionLocalProvider(LocalLayerActive provides (player && !adding)) {
+                            model.current?.let { FullPlayer(model,it,active = player && !adding) }
+                        }
+                    }
+                    BackHandler(adding) {
+                        if (!model.signingIn) { model.adding = false; model.loginError = null }
+                    }
+                    AnimatedVisibility(adding,modifier = Modifier.zIndex(2f).activeLayer(adding),
+                        enter = slideInHorizontally(tween(255)) { it / 5 } + fadeIn(tween(180)),
+                        exit = slideOutHorizontally(tween(205)) { it / 5 } + fadeOut(tween(155))) {
+                        Box(Modifier.fillMaxSize().background(CanvasColor)) { Login(model,adding = true) }
                     }
                 }
             }
@@ -154,8 +165,8 @@ class MainActivity : ComponentActivity() {
     }
 }
 
-@Composable fun Login(model: MusicModel) {
-    var server by rememberSaveable { mutableStateOf(if (model.adding) "" else model.lastAddress) }
+@Composable fun Login(model: MusicModel, adding: Boolean = model.adding) {
+    var server by rememberSaveable { mutableStateOf(if (adding) "" else model.lastAddress) }
     var name by rememberSaveable { mutableStateOf("") }
     var alias by remember { mutableStateOf("") }
     var usePortal by rememberSaveable(server) { mutableStateOf(false) }
@@ -169,7 +180,7 @@ class MainActivity : ComponentActivity() {
         TideArt(Modifier.fillMaxWidth().height(156.dp))
         Text("潮音", fontSize = 36.sp, fontWeight = FontWeight.Bold, letterSpacing = 2.sp)
         Spacer(Modifier.height(6.dp))
-        Text(if (model.adding) "添加 Emby 服务" else "连接你的 Emby 音乐库", color = Soft, fontSize = 15.sp)
+        Text(if (adding) "添加 Emby 服务" else "连接你的 Emby 音乐库", color = Soft, fontSize = 15.sp)
         Spacer(Modifier.height(34.dp))
         Column(Modifier.widthIn(max = 480.dp).fillMaxWidth().glass(Round)) {
             val colors = TextFieldDefaults.colors(unfocusedContainerColor = Color.Transparent,
@@ -209,8 +220,8 @@ class MainActivity : ComponentActivity() {
             else Text("连接并登录", fontSize = 17.sp, fontWeight = FontWeight.SemiBold)
         }
         Spacer(Modifier.height(17.dp))
-        if (model.adding) PulseTextButton({ model.adding = false; model.loginError = null }, enabled = !model.signingIn) { Text("返回当前服务") }
-        if (!model.adding) PulseTextButton(openPhone(model) {},enabled = !model.signingIn) {
+        if (adding) PulseTextButton({ model.adding = false; model.loginError = null }, enabled = !model.signingIn) { Text("返回当前服务") }
+        if (!adding) PulseTextButton(openPhone(model) {},enabled = !model.signingIn) {
             Icon(Icons.Rounded.PhoneAndroid,null,Modifier.size(18.dp))
             Text("  打开本地音乐")
         }

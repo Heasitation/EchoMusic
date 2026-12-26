@@ -437,6 +437,9 @@ class ScreenTest {
         settle()
         Assert.assertEquals(1,MusicModel(ApplicationProvider.getApplicationContext<TideApp>()).lyricAlign)
         capture("alignment")
+        compose.runOnIdle { compose.activity.onBackPressedDispatcher.onBackPressed() }
+        compose.onNodeWithText("快 0.5 秒").assertDoesNotExist()
+        compose.onNodeWithContentDescription("歌词同步调整").assertIsDisplayed()
         compose.onNodeWithContentDescription("返回播放界面").performClick()
         compose.onNodeWithContentDescription("媒体音量").assertIsDisplayed()
         actual.release()
@@ -852,6 +855,53 @@ class ScreenTest {
         }
     }
 
+    private fun sheetBack() {
+        compose.runOnIdle {
+            val dialog = org.robolectric.shadows.ShadowDialog.getLatestDialog() as androidx.activity.ComponentDialog
+            dialog.onBackPressedDispatcher.onBackPressed()
+        }
+        settle()
+    }
+
+    @Test fun playerMenusReturnToTheirCallerAndKeepQueuePosition() {
+        model.userLists = UserLists(File(compose.activity.cacheDir,"menu-test")) {
+            javax.crypto.spec.SecretKeySpec(ByteArray(32) { 4 },"AES")
+        }
+        kotlinx.coroutines.runBlocking { model.userLists.load() }
+        model.api = Emby(Account("https://music.example.org","River","2","other","device"))
+        val song = Entry("1","测试曲目","歌手","专辑",null,240000,false,"FLAC","Audio",1)
+        model.current = song
+        model.queue = List(40) { song.copy(id = "$it", title = "队列歌曲 $it") }
+        model.lyricsCache.put("${model.api!!.account.keyId}|1",Lyrics(emptyList(),"测试",true))
+        compose.setContent { MaterialTheme(colorScheme = theme) { Surface { FullPlayer(model,song) } } }
+        compose.onNodeWithContentDescription("更多").performClick()
+        compose.onNodeWithText("播放队列").performClick()
+        compose.onNode(hasScrollToIndexAction()).performScrollToIndex(18)
+        compose.onNodeWithContentDescription("播放音质").performClick()
+        compose.onNodeWithContentDescription("返回播放队列").assertIsDisplayed()
+        sheetBack()
+        compose.onNodeWithText("队列歌曲 18").assertIsDisplayed()
+        compose.onNodeWithText("输出参数").performClick()
+        compose.onNodeWithText("音频路径").assertIsDisplayed()
+        compose.onNodeWithContentDescription("返回播放队列").performClick()
+        compose.onNodeWithText("队列歌曲 18").assertIsDisplayed()
+        sheetBack()
+        compose.onNodeWithText("播放音质").performClick()
+        compose.onNodeWithContentDescription("返回更多").performClick()
+        compose.onNodeWithText("定时停止").performClick()
+        sheetBack()
+        compose.onNodeWithText("添加到歌单").performClick()
+        compose.onNodeWithText("新建歌单").performClick()
+        compose.onNodeWithText("歌单名称").assertIsDisplayed()
+        sheetBack()
+        compose.onNodeWithText("歌单名称").assertDoesNotExist()
+        sheetBack()
+        compose.onNodeWithText("定时停止").assertIsDisplayed()
+        sheetBack()
+        compose.onNodeWithText("定时停止").assertDoesNotExist()
+        compose.onNodeWithContentDescription("更多").assertIsDisplayed()
+    }
+
     @Test fun localTrackHidesRemoteQualityAcrossSheets() {
         val app = ApplicationProvider.getApplicationContext<TideApp>()
         val phone = localSource(app)
@@ -1059,6 +1109,9 @@ class ScreenTest {
             compose.onNodeWithText("曲库中没有这首歌").assertIsDisplayed()
             compose.onNodeWithText("重复曲目").assertIsDisplayed()
             captureSheet("external-preview")
+            sheetBack()
+            compose.onNodeWithText("匹配 1 首").assertIsDisplayed()
+            compose.onNodeWithText("曲库中没有这首歌").assertIsDisplayed()
             Assert.assertTrue(store.lists.isEmpty())
             compose.onNodeWithText("确认导入 1 首").performClick()
             settle()
@@ -1165,6 +1218,52 @@ class ScreenTest {
         compose.onNodeWithText("生效引擎　AudioTrack").assertIsDisplayed()
         compose.onNodeWithText("已回退　Direct PCM · 设备未授予独占输出").assertIsDisplayed()
         capture("audio-path")
+    }
+
+    @Test fun reversingAnUnfinishedTransitionOnlyExposesTheTopLayer() {
+        val child = androidx.compose.runtime.mutableStateOf(false)
+        compose.setContent {
+            PageTurn(child.value,if (child.value) 1 else 0) { detail ->
+                androidx.compose.material3.Button(onClick = { child.value = !detail }) {
+                    androidx.compose.material3.Text(if (detail) "返回列表" else "打开详情")
+                }
+            }
+        }
+        compose.mainClock.autoAdvance = false
+        try {
+            compose.onNodeWithText("打开详情").performClick()
+            compose.mainClock.advanceTimeBy(80)
+            compose.onNodeWithText("打开详情").assertDoesNotExist()
+            compose.onNodeWithText("返回列表").performClick()
+            compose.mainClock.advanceTimeBy(80)
+            compose.onNodeWithText("返回列表").assertDoesNotExist()
+            compose.onNodeWithText("打开详情").assertExists()
+        } finally {
+            compose.mainClock.autoAdvance = true
+        }
+        compose.onNodeWithText("打开详情").assertIsDisplayed()
+    }
+
+    @Test fun tabPathsAndBackAreIndependent() {
+        val app = ApplicationProvider.getApplicationContext<TideApp>()
+        Shadows.shadowOf(app).grantPermissions(audioPermission)
+        model.api = localSource(app)
+        compose.setContent { MaterialTheme(colorScheme = theme) { Browse(model) } }
+        compose.onNodeWithText("音乐库").performClick()
+        compose.onNodeWithText("本地音乐").performClick()
+        compose.onNodeWithText("我的").performClick()
+        compose.onNodeWithText("播放历史").performClick()
+        compose.onNodeWithContentDescription("返回").assertIsDisplayed()
+        compose.onNodeWithText("音乐库").performClick()
+        compose.onNodeWithContentDescription("返回").assertIsDisplayed()
+        compose.onNodeWithText("搜索歌曲").assertDoesNotExist()
+        compose.runOnIdle { compose.activity.onBackPressedDispatcher.onBackPressed() }
+        compose.onNodeWithText("搜索歌曲").assertIsDisplayed()
+        compose.onNodeWithText("我的").performClick()
+        compose.onNodeWithText("播放历史").assertIsDisplayed()
+        compose.onNodeWithContentDescription("返回").performClick()
+        compose.onNodeWithText("我喜欢的音乐").assertIsDisplayed()
+        compose.onNodeWithContentDescription("返回").assertDoesNotExist()
     }
 
     @Test fun libraryLocalShortcut() {

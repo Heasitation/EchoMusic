@@ -87,9 +87,12 @@ import coil.compose.AsyncImage
             if (model.chartsLoading) CircularProgressIndicator(Modifier.padding(12.dp).size(19.dp),strokeWidth = 2.dp)
             else Glyph(Icons.Rounded.Refresh,"刷新榜单",Accent,20) { model.refreshCharts(true) }
         }
-        key(board.name) {
-            LazyColumn(Modifier.fillMaxSize(),contentPadding = PaddingValues(bottom = 16.dp)) {
-                itemsIndexed(board.tracks) { rank,hit ->
+        val positions = remember { mutableMapOf<String,LazyListState>() }
+        PageTurn(board.name,boards.indexOf(board),Modifier.fillMaxSize()) { name ->
+            val shown = boards.firstOrNull { it.name == name } ?: return@PageTurn
+            val position = positions.getOrPut(name) { LazyListState() }
+            LazyColumn(Modifier.fillMaxSize(),state = position,contentPadding = PaddingValues(bottom = 16.dp)) {
+                itemsIndexed(shown.tracks) { rank,hit ->
                     Row(Modifier.fillMaxWidth().clickable { model.chooseHit(hit) }.padding(horizontal = 19.dp,vertical = 7.dp),
                         verticalAlignment = Alignment.CenterVertically) {
                         Line((rank+1).toString().padStart(2,'0'),16,if (rank < 3) Accent else Soft,true,Modifier.width(35.dp))
