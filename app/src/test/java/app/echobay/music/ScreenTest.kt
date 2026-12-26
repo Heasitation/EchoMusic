@@ -27,6 +27,36 @@ import java.io.File
 @Config(sdk = [35], qualifiers = "zh-rCN-w384dp-h832dp-xxhdpi")
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
 class ScreenTest {
+    @Test fun compactLargeTextMiniControlsAndNavigationExposeDistinctTargets() {
+        val song = Entry("1","潮汐与海风".repeat(16),"歌手".repeat(20),"",null,200000,false,"FLAC","Audio",1)
+        val tab = androidx.compose.runtime.mutableIntStateOf(0)
+        compose.setContent {
+            val density = androidx.compose.ui.platform.LocalDensity.current
+            androidx.compose.runtime.CompositionLocalProvider(androidx.compose.ui.platform.LocalDensity provides
+                androidx.compose.ui.unit.Density(density.density,1.6f)) {
+                MaterialTheme(colorScheme = theme) {
+                    Column(Modifier.width(320.dp)) {
+                        MiniPlayer(model,song)
+                        GlassNav(tab.intValue) { tab.intValue = it }
+                    }
+                }
+            }
+        }
+        capture("compact-mini-tabs")
+        val controls = listOf("上一首","播放","下一首").map {
+            compose.onNodeWithContentDescription(it).assertHasClickAction().assertIsDisplayed()
+                .assertWidthIsAtLeast(48.dp).assertHeightIsAtLeast(48.dp).fetchSemanticsNode().boundsInRoot
+        }
+        controls.zipWithNext().forEach { (left,right) -> Assert.assertTrue(left.right <= right.left) }
+        compose.onNodeWithText("首页").assertIsSelected()
+        compose.onNodeWithText("音乐库").assertIsNotSelected().assertHeightIsAtLeast(48.dp).performClick()
+        compose.onNodeWithText("音乐库").assertIsSelected()
+        compose.onNodeWithText("首页").assertIsNotSelected()
+        Assert.assertFalse(model.expanded)
+        compose.onNodeWithText(song.title).performClick()
+        Assert.assertTrue(model.expanded)
+    }
+
     @get:Rule val compose = createAndroidComposeRule<ComponentActivity>()
     private val model by lazy { MusicModel(ApplicationProvider.getApplicationContext<TideApp>()) }
 
@@ -1191,6 +1221,7 @@ class ScreenTest {
         compose.setContent { MaterialTheme(colorScheme = theme) { Surface { FullPlayer(model,song) } } }
         settle()
         val bar = compose.onNodeWithContentDescription("播放进度")
+        bar.assertHeightIsAtLeast(48.dp)
         bar.assert(hasStateDescription("缓冲中，已播放 25%，已缓冲至 60%"))
         capture("buffered-track")
         bar.performTouchInput {
@@ -1233,6 +1264,7 @@ class ScreenTest {
         }
         compose.setContent { MaterialTheme(colorScheme = theme) { Surface { FullPlayer(model,model.current!!) } } }
         val bar = compose.onNodeWithContentDescription("播放进度")
+        bar.assertHeightIsAtLeast(48.dp)
         bar.assert(hasStateDescription("缓冲中，已播放 25%，已缓冲至 60%"))
         compose.runOnIdle {
             media = sources.media(local,0)
