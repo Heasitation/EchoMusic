@@ -102,7 +102,7 @@ class PortalMusicTest {
             {"id":2,"category":"MUSIC","sources":[{"id":4,"name":"C"}]},
             {"id":3,"category":"MUSIC","sources":[{"id":5,"name":"D"}]},
             {"id":4,"category":"MUSIC","sources":[{"id":6,"name":"E"}]}],"hasMore":true}""")
-        assertEquals(listOf("歌曲" to "待扫描","音乐目录" to "99"),api.resources().musicTotals())
+        assertEquals(listOf("歌曲" to "未统计","音乐目录" to "99"),api.resources().musicTotals())
     }
 
     @Test fun partialPageNeverPresentsEightAsATotalOrFetchesSongDetails() = runBlocking {
@@ -110,9 +110,9 @@ class PortalMusicTest {
         reply("""{"totalCount":11940,"items":[{"id":1,"sources":[$songs]}],"hasMore":true}""")
         val stats = api.resources()
         assertNull(stats.songs)
-        assertEquals(listOf("歌曲" to "待扫描","音乐目录" to "11,940"),stats.musicTotals())
+        assertEquals(listOf("歌曲" to "未统计","音乐目录" to "11,940"),stats.musicTotals())
         reply("""{"items":[{"id":1}],"hasMore":false}""")
-        assertEquals(listOf("歌曲" to "待扫描","音乐目录" to "—"),api.resources().musicTotals())
+        assertEquals(listOf("歌曲" to "未统计","音乐目录" to "未统计"),api.resources().musicTotals())
         assertEquals(2,server.requestCount)
     }
 

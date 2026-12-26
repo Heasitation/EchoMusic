@@ -135,6 +135,15 @@ class CatalogTest {
         repeat(server.requestCount) { assertFalse(server.takeRequest().path!!.contains("Counts")) }
     }
 
+    @Test fun unknownSongsKeepExactAlbumCountAndPermissionReason() = runBlocking {
+        server.enqueue(MockResponse().setResponseCode(403))
+        server.enqueue(MockResponse().setBody("""{"Items":[{"Type":"MusicAlbum","Id":"ab"}],"TotalRecordCount":39155}"""))
+        val problems = mutableMapOf<Kind,String>()
+        val stats = api.resources { kind, message -> problems[kind] = message }
+        assertEquals(listOf("歌曲" to "未统计","专辑" to "39,155"),stats.musicTotals())
+        assertTrue(problems.getValue(Kind.ALL).contains("403"))
+    }
+
     @Test fun unavailableStatisticsAreUnknown() = runBlocking {
         server.enqueue(MockResponse().setResponseCode(403))
         server.enqueue(MockResponse().setBody("""{"Items":[{"Type":"MusicAlbum","Id":"ab"}]}"""))

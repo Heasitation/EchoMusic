@@ -120,6 +120,7 @@ internal class MusicCatalog(private val api: Emby) {
             catch (e: CancellationException) { throw e }
             catch (e: Exception) {
                 if (e is ApiFailure && e.status in setOf(401,429)) throw e
+        onProblem(kind,e.userMessage())
                 problem = e
             }
         }
@@ -200,19 +201,19 @@ internal class MusicCatalog(private val api: Emby) {
 internal data class ResourceCounts(val songs: Long?, val albums: Long?,
                                    val directory: Long? = null, val portal: Boolean = false,
                                    val scannedSongs: Int? = null) {
-    private fun format(value: Long?) = value?.let { "%,d".format(java.util.Locale.US,it) } ?: "—"
+    private fun format(value: Long?) = value?.let { "%,d".format(java.util.Locale.US,it) } ?: "未统计"
 
     fun musicTotals(): List<Pair<String,String>> {
         val tracks = when {
-            !portal || songs != null -> "歌曲" to format(songs)
+            songs != null -> "歌曲" to format(songs)
             scannedSongs != null -> "上次扫描" to (format(scannedSongs.toLong()) + " 首")
-            else -> "歌曲" to "待扫描"
+            else -> "歌曲" to "未统计"
         }
         return listOf(tracks, if (portal) "音乐目录" to format(directory) else "专辑" to format(albums))
     }
 }
 
-internal suspend fun Emby.resources(): ResourceCounts {
+internal suspend fun Emby.resources(onProblem: (Kind,String) -> Unit = { _,_ -> }): ResourceCounts {
     if (local == null && sources.isEmpty() && account.portalMusic) return portal.resources()
     // Global Counts can describe the entire video library. Only accept totals
     // attached to a nonempty, type-checked first page visible to this account.
@@ -227,6 +228,7 @@ internal suspend fun Emby.resources(): ResourceCounts {
     } catch (e: CancellationException) { throw e }
     catch (e: Exception) {
         if (e is ApiFailure && e.status in setOf(401,429)) throw e
+        onProblem(kind,e.userMessage())
         null
     }
     return ResourceCounts(count(Kind.ALL), count(Kind.ALBUMS))
