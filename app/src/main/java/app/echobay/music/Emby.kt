@@ -317,7 +317,7 @@ class Emby(account: Account, private val http: OkHttpClient = Network.api,
         }
         args["MaxStreamingBitrate"] = if (target == AUTO_QUALITY) "140000000" else target.toString()
         if (target == AUTO_QUALITY) {
-            args["Container"] = "mp3,aac,m4a,flac,wav,ogg,oga,opus,mp4,webm"
+            args["Container"] = "mp3,aac,m4a,flac,wav,ogg,oga,opus,mp4,webm,mka,mkv,ac3,eac3,ec3"
             args["TranscodingContainer"] = "mp3"
             args["AudioCodec"] = "mp3"
             return buildUrl(account.base,"Audio/$id/universal", args)

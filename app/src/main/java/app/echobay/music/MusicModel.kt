@@ -420,9 +420,9 @@ class MusicModel(application: Application) : AndroidViewModel(application), Play
 
     fun supportsQuality(song: Entry? = current): Boolean {
         val server = api ?: return false
-        if (song == null) return server.leaves.any { it.local == null }
+        if (song == null) return server.leaves.any { it.local == null && !it.account.portalMusic }
         val source = if (server.sources.isEmpty()) server else server.routes[song.id.substringBefore(':')] ?: return false
-        return source.local == null
+        return source.local == null && !source.account.portalMusic
     }
 
     var shuffled by mutableStateOf(false)
@@ -774,7 +774,7 @@ class MusicModel(application: Application) : AndroidViewModel(application), Play
 
     fun canTranscode(): Boolean {
         val source = api ?: return false
-        val song = current ?: return source.leaves.any { it.local == null && it.account.canTranscodeAudio }
+        val song = current ?: return source.leaves.any { it.local == null && !it.account.portalMusic && it.account.canTranscodeAudio }
         return supportsQuality(song) && source.origin(song.id).account.canTranscodeAudio
     }
 

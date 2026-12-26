@@ -28,7 +28,10 @@ fun Emby.media(song: Entry, quality: Int, pinned: String = "", skip: Set<String>
     val key = UUID.randomUUID().toString().replace("-", "")
     val provider = origin(song.id)
     val id = raw(song.id)
-    val target = if (provider.local != null) AUTO_QUALITY else provider.account.playbackQuality(quality)
+    val requested = if (provider.local != null) AUTO_QUALITY else provider.account.playbackQuality(quality)
+    val original = requested == AUTO_QUALITY && provider.local == null && !provider.account.portalMusic &&
+        song.preferOriginal()
+    val target = if (original) DIRECT_QUALITY else requested
     val uri = if (provider.local != null) audioUri(id) else {
         if (sources.isNotEmpty() && target > 0) hlsOwners[key] = provider.account
         val url = provider.stream(id,key,target).withRoutes(song.portalRoutes,pinned,skip)
@@ -47,7 +50,8 @@ fun Emby.media(song: Entry, quality: Int, pinned: String = "", skip: Set<String>
         putString("format", song.format)
         if (song.signal != TrackSignal()) putString("signal", song.signal.pack().toString())
         putString("albumId", song.albumId)
-        putInt("quality", target)
+        putInt("quality", requested)
+        putBoolean("autoOriginal",original)
     }
     val metadata = MediaMetadata.Builder().setTitle(song.title).setArtist(song.artist)
         .setAlbumTitle(song.album).setArtworkUri(song.artwork?.let(Uri::parse))
@@ -110,7 +114,9 @@ class PlaybackService : MediaSessionService(), Player.Listener {
         val source = DefaultDataSource.Factory(this, OkHttpDataSource.Factory(app.client))
         player = ExoPlayer.Builder(this, app.output.renderers(this))
             .setMediaSourceFactory(DefaultMediaSourceFactory(DefaultDataSource.Factory(this, app.buffer.playback { app.api?.account?.keyId.orEmpty() })))
-            .setAudioAttributes(AudioAttributes.DEFAULT, true)
+            .setAudioAttributes(AudioAttributes.Builder().setUsage(C.USAGE_MEDIA)
+                .setContentType(C.AUDIO_CONTENT_TYPE_MUSIC)
+                .setSpatializationBehavior(C.SPATIALIZATION_BEHAVIOR_AUTO).build(), true)
             .setWakeMode(C.WAKE_MODE_NETWORK)
             .setHandleAudioBecomingNoisy(true).build()
         app.output.attach(player)
@@ -300,7 +306,34 @@ class PlaybackService : MediaSessionService(), Player.Listener {
         return true
     }
 
+    // Only an automatic original request may fall back. A deliberate direct
+    // request must fail visibly, and the AAC retry never sets autoOriginal.
+    private fun recoverUnsupportedOriginal(error: PlaybackException): Boolean {
+        if (error.errorCode !in setOf(PlaybackException.ERROR_CODE_DECODING_FORMAT_UNSUPPORTED,
+                PlaybackException.ERROR_CODE_DECODING_FORMAT_EXCEEDS_CAPABILITIES,
+                PlaybackException.ERROR_CODE_DECODER_INIT_FAILED,PlaybackException.ERROR_CODE_DECODING_FAILED,
+                PlaybackException.ERROR_CODE_PARSING_CONTAINER_UNSUPPORTED)) return false
+        val item = player.currentMediaItem ?: return false
+        if (item.mediaMetadata.extras?.getBoolean("autoOriginal") != true) return false
+        val api = app.api ?: return false
+        val song = item.entry()
+        val source = if (api.sources.isEmpty()) api else api.routes[song.id.substringBefore(':')] ?: return false
+        if (source.local != null || source.account.portalMusic || !source.account.canTranscodeAudio) return false
+        val index = player.currentMediaItemIndex
+        val position = player.currentPosition.coerceAtLeast(0L)
+        scope.launch {
+            yield()
+            if (player.playerError !== error || item != player.currentMediaItem ||
+                index != player.currentMediaItemIndex || app.api !== api) return@launch
+            player.replaceMediaItem(index,api.media(song,320000))
+            player.seekTo(index,position)
+            player.prepare()
+        }
+        return true
+    }
+
     override fun onPlayerError(error: PlaybackException) {
+        if (recoverUnsupportedOriginal(error)) return
         if (recoverPortal(error)) return
         if (error.errorCode != PlaybackException.ERROR_CODE_AUDIO_TRACK_INIT_FAILED &&
             error.errorCode != PlaybackException.ERROR_CODE_AUDIO_TRACK_WRITE_FAILED) return

@@ -68,6 +68,21 @@ class AudioTest {
         assertNull(pcmRate(android.media.AudioFormat.ENCODING_E_AC3_JOC,48000,6))
     }
 
+    @Test fun automaticOriginalKeepsSpatialAndHighResolutionMusic() {
+        val api = Emby(Account("https://music.example.org","River","2","other","device"))
+        val song = Entry("id","Test","Tide","",null,3000L,false,"M4A","Audio",1,
+            signal = TrackSignal("EAC3",channels = 6,atmos = true))
+        val item = api.media(song,AUTO_QUALITY)
+        assertEquals("true",item.localConfiguration!!.uri.getQueryParameter("Static"))
+        assertTrue(item.mediaMetadata.extras!!.getBoolean("autoOriginal"))
+        assertFalse(api.media(song,DIRECT_QUALITY).mediaMetadata.extras!!.getBoolean("autoOriginal"))
+        assertEquals("320000",api.media(song,320000).localConfiguration!!.uri.getQueryParameter("AudioBitRate"))
+        assertEquals(AudioGrade.ATMOS,item.entry().signal.grade)
+        assertTrue(song.copy(format = "FLAC",signal = TrackSignal("FLAC",depth = 24,rate = 96000)).preferOriginal())
+        assertFalse(song.copy(format = "STRM").preferOriginal())
+        assertFalse(song.copy(signal = TrackSignal("AAC")).preferOriginal())
+        assertEquals(AUTO_QUALITY,api.account.copy(usePortal = true).playbackQuality(320000))
+    }
 
     @Test fun sampleRateChangesAndUnknowns() {
         assertEquals("待检测",OutputInfo(streamHz = 48000).conversion)

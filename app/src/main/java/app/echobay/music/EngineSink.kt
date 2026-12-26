@@ -31,7 +31,11 @@ internal fun ExoPlayer.applyEngine(engine: Engine, reload: Boolean) {
     if (resume) stop()
     val mode = if (engine == Engine.DIRECT) AudioOffloadPreferences.AUDIO_OFFLOAD_MODE_ENABLED
         else AudioOffloadPreferences.AUDIO_OFFLOAD_MODE_DISABLED
+    // Preferences only. Media3 still checks the decoder, channel layout and current route.
+    val formats = if (engine.native) emptyArray() else arrayOf(
+        MimeTypes.AUDIO_E_AC3_JOC, MimeTypes.AUDIO_TRUEHD, MimeTypes.AUDIO_FLAC, MimeTypes.AUDIO_ALAC)
     trackSelectionParameters = trackSelectionParameters.buildUpon()
+        .setPreferredAudioMimeTypes(*formats)
         .setAudioOffloadPreferences(AudioOffloadPreferences.Builder().setAudioOffloadMode(mode).build()).build()
     if (resume) {
         seekTo(index, position)

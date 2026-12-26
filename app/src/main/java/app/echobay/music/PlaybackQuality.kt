@@ -9,14 +9,26 @@ internal val aacRates = linkedMapOf(
 )
 
 internal fun Account.playbackQuality(requested: Int) = when {
+    portalMusic -> AUTO_QUALITY
     requested == DIRECT_QUALITY -> DIRECT_QUALITY
     canTranscodeAudio && requested in aacRates -> requested
     else -> AUTO_QUALITY
 }
 
 internal fun directLabel(song: Entry?, info: SongInfo?): String {
+    if (song != null && (info?.grade(song) ?: song.signal.grade) == AudioGrade.ATMOS)
+        return "原文件直放 · Dolby Atmos"
     val codec = info?.let { TrackSignal.from(it.item).codec }.orEmpty()
         .ifBlank { song?.signal?.codec.orEmpty() }.ifBlank { song?.format.orEmpty() }.uppercase()
     val lossless = codec in setOf("FLAC","ALAC") || codec.startsWith("PCM_") || codec == "PCM"
     return if (lossless) "无损直放 · $codec" else "原文件直放"
+}
+
+// Only bypass the universal endpoint for supported containers. A STRM item's
+// extension describes the pointer, not necessarily the format of its target.
+internal fun Entry.preferOriginal(): Boolean {
+    if (format.uppercase() !in setOf("FLAC","WAV","MP4","M4A","MKA","MKV","AC3","EC3","EAC3")) return false
+    return signal.grade == AudioGrade.ATMOS || signal.grade == AudioGrade.HI_RES ||
+        (signal.grade == AudioGrade.HIFI && signal.depth >= 24) ||
+        (signal.channels > 2 && signal.codec.uppercase() in setOf("EAC3","AC3","TRUEHD","FLAC","ALAC"))
 }
