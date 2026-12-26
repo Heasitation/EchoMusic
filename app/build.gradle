@@ -100,10 +100,10 @@ dependencies {
 }
 tasks.withType(Test).configureEach {
     maxHeapSize = '1800m'
-    // Only numeric synthetic index measurements, never general test output.
+    // Only numeric synthetic index and queue measurements, never general test output.
     onOutput { descriptor, event ->
         def line = event.message.trim()
-        if (line ==~ /INDEX_SAMPLE [0-9 ]+/) logger.lifecycle(line)
+        if (line ==~ /(INDEX|QUEUE)_SAMPLE [0-9 ]+/) logger.lifecycle(line)
     }
     systemProperty 'robolectric.dependency.repo.url', 'https://repo.maven.apache.org/maven2'
     ['https.proxyHost', 'https.proxyPort', 'javax.net.ssl.trustStore', 'robolectric.dependency.dir'].each {

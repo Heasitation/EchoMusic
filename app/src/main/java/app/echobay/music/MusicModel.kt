@@ -887,7 +887,8 @@ class MusicModel(application: Application) : AndroidViewModel(application), Play
         queueBuild?.cancel()
         queueBuild = pageScope.launch {
             val media = withContext(Dispatchers.Default) {
-                snapshot.map { ensureActive(); server.media(it,value) }
+                val rows = (snapshot as? QueueRows)?.uncached() ?: snapshot
+                rows.map { ensureActive(); server.media(it,value) }
             }
             if (server !== api || player !== p || snapshot !== queue || !supportsQuality()) return@launch
             val start = p.playWhenReady || p.playerError != null
