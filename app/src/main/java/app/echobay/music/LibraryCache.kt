@@ -17,7 +17,8 @@ internal fun digest(value: String) = MessageDigest.getInstance("SHA-256")
 data class ShelfSnapshot(val items: List<Entry>, val albums: List<Entry>, val total: Int,
                          val discovery: Discovery? = null, val chartTime: Long = 0,
                          val cursor: Int = 0, val positionMs: Long = 0, val mode: String = "",
-                         val queueStamp: String = "", val queueCursor: Int = 0)
+                         val queueStamp: String = "", val queueCursor: Int = 0,
+                         val shuffleOrder: List<Int> = emptyList())
 
 internal fun packEntries(items: List<Entry>) = JSONArray().also { rows ->
     items.forEach { s ->
@@ -48,6 +49,7 @@ class LibraryCache(private val root: File, private val indexes: File = root, pri
                     .put("total",snapshot.total).put("time",snapshot.chartTime)
                     .put("cursor",snapshot.cursor).put("positionMs",snapshot.positionMs).put("mode",snapshot.mode)
                     .put("queueStamp",snapshot.queueStamp).put("queueCursor",snapshot.queueCursor)
+                if (snapshot.shuffleOrder.isNotEmpty()) obj.put("shuffleOrder",JSONArray(snapshot.shuffleOrder))
                 snapshot.discovery?.let { d ->
                     obj.put("daily",packEntries(d.daily)).put("picks",packEntries(d.picks)).put("live",packEntries(d.live))
                         .put("history",packEntries(d.history)).put("source",d.liveLabel).put("reason",d.reason)
@@ -80,7 +82,10 @@ class LibraryCache(private val root: File, private val indexes: File = root, pri
                     items("history"),items("live"),data.getString("source"),data.getString("reason")) else null
                 ShelfSnapshot(items("items"),items("albums"),data.getInt("total"),discovery,data.optLong("time"),
                     data.optInt("cursor"),data.optLong("positionMs"),data.optString("mode"),
-                    data.optString("queueStamp"),data.optInt("queueCursor"))
+                    data.optString("queueStamp"),data.optInt("queueCursor"),
+                    data.optJSONArray("shuffleOrder")?.let { order ->
+                        List(order.length()) { order.optInt(it,-1) }
+                    }.orEmpty())
             }.getOrNull()
         }
     }
