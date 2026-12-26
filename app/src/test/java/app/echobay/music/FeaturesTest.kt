@@ -24,6 +24,18 @@ class FeaturesTest {
         assertEquals(0L,TrackSignal.unpack(org.json.JSONArray("""["FLAC",123]""")).bytes)
     }
 
+    @Test fun partialDetailsFillFromTheSameSourceAndLibrary() {
+        val row = song("b","Test").copy(duration = 100000,signal = TrackSignal(channels = 2,bytes = 20000000))
+        val data = org.json.JSONObject("""{"MediaStreams":[{"Type":"Audio","SampleRate":44100}],
+            "MediaSources":[{"MediaStreams":[{"Type":"audio","Codec":"flac","BitsPerSample":16}]}]}""")
+        assertEquals("FLAC · 16 bit · 44.1 kHz · 立体声 · 约 1600 kbps",SongInfo(data).original(row))
+        assertFalse(SongInfo(data).original(row.copy(format = "strm")).contains("kbps"))
+        val multi = org.json.JSONObject("""{"MediaSources":[{"DefaultAudioStreamIndex":2,"MediaStreams":[
+            {"Type":"Audio","Index":1,"BitRate":320000},{"Type":"Audio","Index":2,"Bitrate":128000}]}]}""")
+        assertEquals(128000,TrackSignal.from(multi).bitrate)
+        assertEquals(0,averageBits(Long.MAX_VALUE,0))
+    }
+
     @Test fun oldSessionAndServiceIsolation() {
         val old = """{"base":"https://alpha.example.org","name":"Luna","id":"1","token":"LocalToken"}"""
         val profiles = Profiles.decode(old,"device")

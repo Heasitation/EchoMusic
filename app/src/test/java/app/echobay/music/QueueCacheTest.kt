@@ -19,6 +19,15 @@ import org.robolectric.annotation.Config
 @Config(sdk = [35])
 class QueueCacheTest {
     private val app get() = ApplicationProvider.getApplicationContext<TideApp>()
+    @Test fun shortResponsesCannotMasqueradeAsFullAudioFiles() {
+        val full = DataSpec(Uri.parse("https://example.org/file"))
+        val range = full.subrange(1024,2048)
+        assertEquals(4096L,resourceSize(full,4096L,emptyMap()))
+        assertEquals(0L,resourceSize(range,2048L,emptyMap()))
+        assertEquals(0L,resourceSize(full,2048L,mapOf("Content-Type" to listOf("application/vnd.apple.mpegurl"))))
+        assertEquals(8192L,resourceSize(range,2048L,mapOf("content-range" to listOf("bytes 1024-3071/8192"))))
+    }
+
     @Test fun cacheReusedAndSeparatedByAccount() = runBlocking {
         MockWebServer().use { web ->
             web.start()

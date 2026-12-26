@@ -42,20 +42,53 @@ data class TrackSignal(val codec: String = "", val bitrate: Int = 0, val depth: 
 
         fun from(item: JSONObject): TrackSignal {
             val source = item.audioSource()
-            val streams = item.optJSONArray("MediaStreams") ?: source?.optJSONArray("MediaStreams")
-            val audio = (0 until (streams?.length() ?: 0)).mapNotNull { streams?.optJSONObject(it) }
-                .firstOrNull { it.optString("Type").equals("Audio",true) }
+            val index = source?.optInt("DefaultAudioStreamIndex",-1) ?: -1
+            fun stream(row: JSONObject?): JSONObject? {
+                val tracks = row?.optJSONArray("MediaStreams") ?: return null
+                val audio = (0 until tracks.length()).mapNotNull { tracks.optJSONObject(it) }
+                    .filter { it.optString("Type").equals("Audio",true) }
+                return audio.firstOrNull { index >= 0 && it.optInt("Index",-1) == index }
+                    ?: audio.firstOrNull { it.optBoolean("IsDefault") } ?: audio.firstOrNull()
+            }
+            val primary = stream(source)
+            val other = stream(item)?.takeIf {
+                primary == null || (primary.optInt("Index",-1) == it.optInt("Index",-1) &&
+                    (primary.isNull("Codec") || it.isNull("Codec") ||
+                        primary.optString("Codec").equals(it.optString("Codec"),true)))
+            }
+            fun number(vararg fields: String): Int {
+                for (row in arrayOf(primary,other,source,item)) {
+                    if (row != null) for (key in fields) row.optInt(key).takeIf { it > 0 }?.let { return it }
+                }
+                return 0
+            }
             val ids = item.optJSONObject("ProviderIds")
             fun id(key: String) = (ids?.opt(key) as? String)?.trim()?.uppercase().orEmpty()
-            return TrackSignal((audio?.opt("Codec") as? String).orEmpty().uppercase(),
-                audio?.optInt("BitRate")?.takeIf { it > 0 } ?: item.optInt("Bitrate").takeIf { it > 0 }
-                    ?: item.optInt("BitRate").takeIf { it > 0 } ?: source?.optInt("Bitrate") ?: 0,
-                audio?.optInt("BitDepth") ?: 0, audio?.optInt("SampleRate") ?: 0, audio?.optInt("Channels") ?: 0,
+            val codec = (primary?.opt("Codec") as? String)?.takeIf { it.isNotBlank() }
+                ?: other?.opt("Codec") as? String
+            return TrackSignal(codec.orEmpty().trim().uppercase(),number("BitRate","Bitrate"),
+                number("BitDepth","BitsPerSample"),number("SampleRate","SamplingRate"),number("Channels"),
                 id("MusicBrainzTrack").ifEmpty { id("MusicBrainzRecording") },
                 id("ISRC").ifEmpty { id("Isrc") }.replace("-",""),bytes = item.audioBytes())
         }
     }
 }
+
+// File/container average, never the network transfer speed or a requested transcoding limit.
+internal fun averageBits(bytes: Long, durationMs: Long): Int {
+    if (bytes <= 0 || durationMs <= 0) return 0
+    return (bytes.toDouble() * 8000.0 / durationMs).takeIf { it in 1000.0..Int.MAX_VALUE.toDouble() }?.toInt() ?: 0
+}
+
+internal fun TrackSignal.fillFrom(fallback: TrackSignal): TrackSignal = copy(
+    codec = codec.ifBlank { fallback.codec },
+    depth = if (depth > 0) depth else fallback.depth,
+    rate = if (rate > 0) rate else fallback.rate,
+    channels = if (channels > 0) channels else fallback.channels,
+    bitrate = if (bitrate > 0) bitrate else fallback.bitrate,
+    estimated = if (bitrate > 0) estimated else fallback.estimated,
+    bytes = if (bytes > 0) bytes else fallback.bytes
+)
 
 private val Entry.encoding get() = signal.codec.ifBlank { format }.uppercase()
 private val losslessFormats = setOf("FLAC","ALAC","APE","WAVPACK","WV","TAK","TTA")

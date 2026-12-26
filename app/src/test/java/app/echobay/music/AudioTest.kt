@@ -32,6 +32,22 @@ class AudioTest {
         return wav
     }
 
+    @Test fun streamMeasurementsDoNotConfusePeakAverageAndDownloadRate() {
+        val aac = androidx.media3.common.Format.Builder().setSampleMimeType("audio/mp4a-latm")
+            .setChannelCount(2).setSampleRate(48000).setPeakBitrate(320000).build()
+        assertEquals("峰值 320 kbps",streamSignal(aac,0,60000).bitrate)
+        assertEquals("约 192 kbps",streamSignal(aac,1440000,60000).bitrate)
+        assertEquals("256 kbps",streamSignal(aac.buildUpon().setAverageBitrate(256000).build(),1440000,60000).bitrate)
+        val header = ByteArray(42)
+        "fLaC".toByteArray().copyInto(header)
+        header[7] = 34
+        java.nio.ByteBuffer.wrap(header).putInt(18,(96000 shl 12) or (1 shl 9) or (23 shl 4))
+        val flac = androidx.media3.common.Format.Builder().setSampleMimeType("audio/flac")
+            .setInitializationData(listOf(header)).build()
+        assertEquals("FLAC · 24 bit · 96 kHz · 立体声",streamDescription(flac))
+        assertEquals("FLAC",streamDescription(flac.buildUpon().setInitializationData(listOf(ByteArray(4))).build()))
+    }
+
     @Test fun sampleRateChangesAndUnknowns() {
         assertEquals("待检测",OutputInfo(streamHz = 48000).conversion)
         assertEquals("未检测到 · 44.1 kHz",OutputInfo(streamHz = 44100,decodedHz = 44100,outputHz = 44100).conversion)
@@ -110,6 +126,7 @@ class AudioTest {
                 if (app.output.snapshot().output.isNotEmpty()) break
                 Thread.sleep(8)
             }
+            assertTrue(app.output.snapshot("different-track").output.isEmpty())
             val info = app.output.snapshot()
             assertTrue(info.toString(), info.stream.contains("44.1 kHz"))
             assertEquals(if (rate == 0) "PCM 16 bit · 44.1 kHz · 单声道" else "PCM 16 bit · 48 kHz · 单声道",info.output)

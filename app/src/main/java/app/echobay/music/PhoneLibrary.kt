@@ -42,7 +42,7 @@ class PhoneLibrary(private val app: TideApp) {
                             "content://media/external/audio/albumart/$it"
                         }, rows.getLong(5), false, file.substringAfterLast('.', "").uppercase(),
                         "Audio", rows.getInt(6) % 1000, albumId, signal = TrackSignal(
-                            bitrate = if (rows.getLong(5) > 0) (rows.getLong(9) * 8000L / rows.getLong(5)).toInt() else 0,
+                            bitrate = averageBits(rows.getLong(9),rows.getLong(5)),
                             estimated = true,bytes = rows.getLong(9).coerceAtLeast(0))))
                 }
             }

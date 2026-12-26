@@ -335,6 +335,15 @@ class MusicModel(application: Application) : AndroidViewModel(application), Play
                 if (details.get(key) != null || provider.local != null) null else provider.metadata(id)
             }
             launch {
+                if (provider.local != null) {
+                    if (details.get(key) == null) {
+                        val local = readLocalSignal(app,id) ?: return@launch
+                        ensureActive()
+                        info = SongInfo(local = local)
+                        details.put(key,info)
+                    }
+                    return@launch
+                }
                 val item = metadata.await() ?: return@launch
                 info = SongInfo(item)
                 val artist = info.artistId?.let { provider.metadata(it) }
