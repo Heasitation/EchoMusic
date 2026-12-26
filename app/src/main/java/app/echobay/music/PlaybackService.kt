@@ -69,6 +69,9 @@ fun MediaItem.entry(): Entry = with(mediaMetadata) {
 }
 
 class PlaybackService : MediaSessionService(), Player.Listener {
+    private val network by lazy { PlaybackNetwork(this) }
+    private var reconnect: Job? = null
+    private var retriedSession: String? = null
     private val monitor by lazy { PlaybackMonitor(app.diagnostics) }
     private lateinit var session: MediaSession
     private lateinit var player: ExoPlayer
@@ -112,9 +115,11 @@ class PlaybackService : MediaSessionService(), Player.Listener {
 
     override fun onCreate() {
         super.onCreate()
+        network.start()
         val source = DefaultDataSource.Factory(this, OkHttpDataSource.Factory(app.client))
         player = ExoPlayer.Builder(this, app.output.renderers(this))
-            .setMediaSourceFactory(DefaultMediaSourceFactory(DefaultDataSource.Factory(this, app.buffer.playback { app.api?.account?.keyId.orEmpty() })))
+            .setMediaSourceFactory(DefaultMediaSourceFactory(DefaultDataSource.Factory(this, app.buffer.playback { app.api?.account?.keyId.orEmpty() }))
+                .setLoadErrorHandlingPolicy(PlaybackRetry()))
             .setAudioAttributes(AudioAttributes.Builder().setUsage(C.USAGE_MEDIA)
                 .setContentType(C.AUDIO_CONTENT_TYPE_MUSIC)
                 .setSpatializationBehavior(C.SPATIALIZATION_BEHAVIOR_AUTO).build(), true)
@@ -181,6 +186,7 @@ class PlaybackService : MediaSessionService(), Player.Listener {
     }
 
     override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
+        reconnect?.cancel()
         finish()
         last = 0
         app.embedded.value = null
@@ -244,6 +250,7 @@ class PlaybackService : MediaSessionService(), Player.Listener {
 
     override fun onIsPlayingChanged(isPlaying: Boolean) { startIfPlaying(); followLyrics() }
     override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
+        if (!playWhenReady) reconnect?.cancel()
         last = player.currentPosition
         send(if (playWhenReady) "Unpause" else "Pause")
     }
@@ -283,9 +290,7 @@ class PlaybackService : MediaSessionService(), Player.Listener {
                 PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_TIMEOUT,PlaybackException.ERROR_CODE_IO_UNSPECIFIED,
                 PlaybackException.ERROR_CODE_IO_BAD_HTTP_STATUS,PlaybackException.ERROR_CODE_PARSING_CONTAINER_MALFORMED,
                 PlaybackException.ERROR_CODE_PARSING_CONTAINER_UNSUPPORTED)) return false
-        val causes = generateSequence<Throwable>(error) { it.cause }.take(12)
-        if (causes.any { (it as? ApiFailure)?.status in setOf(401,403,429) ||
-                (it as? androidx.media3.datasource.HttpDataSource.InvalidResponseCodeException)?.responseCode in setOf(401,403,429) }) return false
+        if (error.tlsFailure() || error.transportStatus() in setOf(401,403,404,416,429)) return false
         val item = player.currentMediaItem ?: return false
         val extras = item.mediaMetadata.extras ?: return false
         if (!extras.getString("ccPinned").isNullOrEmpty()) return false
@@ -334,7 +339,25 @@ class PlaybackService : MediaSessionService(), Player.Listener {
         return true
     }
 
+    private fun waitForConnection(error: PlaybackException): Boolean {
+        val item = player.currentMediaItem ?: return false
+        val key = item.mediaMetadata.extras?.getString("session") ?: return false
+        if (network.link.value.validated || !item.isNetworkAudio || !player.playWhenReady ||
+            !error.connectionFailure() || retriedSession == key) return false
+        reconnect?.cancel()
+        val provider = app.api
+        reconnect = scope.launch {
+            if (!network.link.awaitStableLink() || !network.link.value.validated || player.playerError !== error || player.currentMediaItem != item ||
+                !player.playWhenReady || provider !== app.api) return@launch
+            retriedSession = key
+            // Keep current position (including seek), URI, selected quality and order.
+            player.prepare()
+        }
+        return true
+    }
+
     override fun onPlayerError(error: PlaybackException) {
+        if (waitForConnection(error)) return
         if (recoverUnsupportedOriginal(error)) return
         if (recoverPortal(error)) return
         if (error.errorCode != PlaybackException.ERROR_CODE_AUDIO_TRACK_INIT_FAILED &&
@@ -356,6 +379,7 @@ class PlaybackService : MediaSessionService(), Player.Listener {
     override fun onDestroy() {
         finish()
         app.prefs.unregisterOnSharedPreferenceChangeListener(observer)
+        network.close()
         scope.cancel()
         app.buffer.clear(null)
         player.removeAnalyticsListener(monitor)

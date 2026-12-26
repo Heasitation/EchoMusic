@@ -863,21 +863,24 @@ class MusicModel(application: Application) : AndroidViewModel(application), Play
             }
             return
         }
-        if (key != previousRetry && error.errorCode in listOf(
-                PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED,
+        val original = app.output.playbackError(key)?.takeIf { it.errorCode == error.errorCode } ?: error
+        if (key != previousRetry && original.connectionFailure() &&
+            original.errorCode in listOf(PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED,
                 PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_TIMEOUT)) {
             previousRetry = key
             viewModelScope.launch {
                 delay(2000)
                 if (p.playerError != null && p.currentMediaItem?.mediaMetadata?.extras?.getString("session") == key) {
                     val provider = current?.let { api?.origin(it.id) }
-                    if (provider != null && chooseAutomaticLine(provider,key)) return@launch
-                    if (p.playerError != null && p.currentMediaItem?.mediaMetadata?.extras?.getString("session") == key) p.prepare()
+                    if (provider != null && p.playWhenReady && chooseAutomaticLine(provider,key)) return@launch
+                    if (p.playerError != null && p.currentMediaItem?.mediaMetadata?.extras?.getString("session") == key) {
+                        failure = original.playbackMessage(supportsQuality())
+                        expanded = true
+                    }
                 }
             }
         } else {
-            val original = app.output.playbackError(key)?.takeIf { it.errorCode == error.errorCode }
-            failure = (original ?: error).playbackMessage(supportsQuality())
+            failure = original.playbackMessage(supportsQuality())
             expanded = true
         }
     }

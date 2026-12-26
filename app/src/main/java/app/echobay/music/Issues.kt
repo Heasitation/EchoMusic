@@ -53,7 +53,7 @@ internal fun Throwable.issue(fallback: Issue = Issue("E01","操作失败，请�
     for (cause in causes) when (cause) {
         is UnknownHostException -> return Issue("N01","找不到服务器，请检查域名和网络")
         is InterruptedIOException -> return Issue("N02","连接或读取超时，请换线路重试")
-        is SSLException -> return Issue("N03","安全连接失败，请检查证书和服务地址")
+        is SSLException, is java.security.cert.CertificateException -> return Issue("N03","安全连接失败，请检查证书和服务地址")
         is ConnectException, is NoRouteToHostException -> return Issue("N04","无法连接，请检查网络和端口")
         is SocketException -> return Issue("N05","连接中断，请换线路重试")
         is JSONException -> return Issue("D01","返回格式不兼容，请确认服务地址")
