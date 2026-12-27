@@ -62,7 +62,7 @@ internal fun Emby.authFor(url: HttpUrl): Account? {
 data class SourceOffset(val next: Int, val total: Int, val error: String? = null)
 
 internal suspend fun Emby.merged(query: Query, offset: Int, limit: Int,
-                                 cursor: Map<String,SourceOffset>?, retryFailed: Boolean = false): Page = coroutineScope {
+                                 cursor: Map<String,SourceOffset>?, retryFailed: Boolean = false, fresh: Boolean = false): Page = coroutineScope {
     if (query.kind in listOf(Kind.ALBUM, Kind.ARTIST, Kind.PLAYLIST)) {
         val src = origin(query.key)
         val page = src.load(query.copy(key = raw(query.key)), offset, limit)
@@ -78,7 +78,7 @@ internal suspend fun Emby.merged(query: Query, offset: Int, limit: Int,
         async {
             val start = cursor?.get(src.tag)?.next ?: 0
             try {
-                val page = browseSlots.withPermit { src.load(query, start, size) }
+                val page = browseSlots.withPermit { src.load(query, start, size, fresh = fresh || retryFailed) }
                 val end = start + page.items.size
                 val count = if (page.items.isEmpty()) end else maxOf(end, page.total)
                 Triple(src.tag, SourceOffset(end, count), page.items.map(src::scoped))
