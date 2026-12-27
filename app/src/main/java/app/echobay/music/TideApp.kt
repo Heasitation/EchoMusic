@@ -24,7 +24,7 @@ class TideApp : Application(), ImageLoaderFactory {
     } }
     @Volatile var api: Emby? = null
         private set
-    var profiles = Profiles()
+    @Volatile var profiles = Profiles()
         private set
     val client by lazy { Network.routedClient({
         val cm = getSystemService(android.net.ConnectivityManager::class.java)

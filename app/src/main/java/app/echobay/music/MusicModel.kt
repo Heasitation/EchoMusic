@@ -26,6 +26,7 @@ class MusicModel(application: Application) : AndroidViewModel(application), Play
     internal val countErrors = mutableStateMapOf<String, String>()
     internal val counting = mutableStateMapOf<String, Boolean>()
     private val countedAt = mutableMapOf<String, Long>()
+    private val countJobs = mutableMapOf<String,Job>()
     private val countSlots = kotlinx.coroutines.sync.Semaphore(2)
 
     var phoneAllowed by mutableStateOf(app.canReadSongs() && app.prefs.getBoolean("phone.enabled",false))
@@ -59,10 +60,16 @@ class MusicModel(application: Application) : AndroidViewModel(application), Play
             countErrors.remove(key)
             val server = api?.leaves?.find { it.account == account } ?: if (account == phone.account) phone else Emby(account)
             if (force) server.local?.invalidate()
-            viewModelScope.launch {
+            val job = viewModelScope.launch(start = CoroutineStart.LAZY) {
+                val owner = coroutineContext.job
+                fun current() = countJobs[key] === owner &&
+                    (if (server.local != null) phoneAllowed else account in profiles.saved)
                 try {
-                    val result = countSlots.withPermit { server.resources() }
-                    if (account in profiles.saved || server.local != null) {
+                    val result = countSlots.withPermit {
+                        if (!current()) return@launch
+                        server.resources()
+                    }
+                    if (current()) {
                         resources[key] = if (result.portal && result.songs == null) {
                             val scanned = app.prefs.getInt(scanKey(account),-1)
                             result.copy(scannedSongs = scanned.takeIf { it >= 0 })
@@ -71,12 +78,17 @@ class MusicModel(application: Application) : AndroidViewModel(application), Play
                     }
                 } catch (e: CancellationException) { throw e }
                 catch (e: Exception) {
-                    if (account in profiles.saved || server.local != null) { resources.remove(key); countErrors[key] = e.userMessage() }
+                    if (current()) { resources.remove(key); countErrors[key] = e.userMessage() }
                 } finally {
-                    counting.remove(key)
-                    if (profiles.saved.any { it.keyId == key && it != account }) refreshCounts()
+                    if (countJobs[key] === owner) {
+                        countJobs.remove(key)
+                        counting.remove(key)
+                        if (profiles.saved.any { it.keyId == key && it != account }) refreshCounts()
+                    }
                 }
             }
+            countJobs[key] = job
+            job.start()
         }
     }
 
@@ -556,6 +568,8 @@ class MusicModel(application: Application) : AndroidViewModel(application), Play
         val oldLabel = profiles.label(account)
         val old = if (account == api?.account) api else Emby(account)
         if (!updateProfiles(profiles.without(account),api?.account?.mode ?: SourceMode.SERVER)) return
+        countJobs.remove(account.keyId)?.cancel()
+        counting.remove(account.keyId)
         old?.let { downloads.removeSource(it.tag) }
         if (!expired && old != null) favorites.drop(old)
         resources.remove(account.keyId)
@@ -563,8 +577,9 @@ class MusicModel(application: Application) : AndroidViewModel(application), Play
         countErrors.remove(account.keyId)
         countedAt.remove(account.keyId)
         app.work.launch {
-            library.discard(account.keyId)
-            library.discard(account.keyId + PORTAL_CACHE_SUFFIX)
+            fun stillRemoved() = app.profiles.saved.none { it.keyId == account.keyId }
+            library.discard(account.keyId,::stillRemoved)
+            library.discard(account.keyId + PORTAL_CACHE_SUFFIX,::stillRemoved)
         }
         if (!expired && old != null) app.submit { old.logout() }
         if (expired) {
