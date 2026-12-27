@@ -99,7 +99,12 @@ class UpgradeTest {
             assertFalse(f.readText().contains("River"))
             f.appendBytes(byteArrayOf(1))
             assertNull(cache.read("one",q))
+            cache.write("two",q,snap)
+            cache.write("one",q,snap)
+            cache.discard("one") { false }
+            assertEquals(snap,cache.read("one",q))
             cache.discard("one")
+            assertEquals(snap,cache.read("two",q))
             assertFalse(f.exists())
         } finally { dir.deleteRecursively() }
     }
