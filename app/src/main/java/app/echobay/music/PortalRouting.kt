@@ -67,6 +67,7 @@ internal object PortalRouting {
         val url = request.url
         val id = url.pathSegments.dropLast(1).last()
         val session = url.queryParameter("PlaySessionId").orEmpty()
+        val guard = PortalGuard(url,owner.token)
         val group = owner.keyId + "|" + network
         val routes = url.queryParameter("ccRoutes")?.let { unpackRoutes(JSONArray(it)) }
             .orEmpty().ifEmpty { listOf(PortalRoute(id,id)) }
@@ -90,7 +91,7 @@ internal object PortalRouting {
             for (address in addresses) {
                 if (!tried.add(address)) continue
                 if (chain.call().isCanceled()) throw IOException("取消播放")
-                val stream = Request.Builder().url(address).apply {
+                val stream = Request.Builder().url(address).tag(PortalGuard::class.java,guard).apply {
                     for (key in listOf("Range","If-Range","Accept","Accept-Encoding","User-Agent"))
                         request.header(key)?.let { header(key,it) }
                 }.build()
