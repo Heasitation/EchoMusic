@@ -3,12 +3,9 @@ package app.echobay.music
 import android.content.ContentResolver
 import android.content.ContentValues
 import android.net.Uri
-import android.os.Build
 import android.os.Environment
 import android.provider.MediaStore
 import android.webkit.MimeTypeMap
-import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.*
 import androidx.compose.runtime.*
@@ -99,7 +96,7 @@ internal class SongDownloads(private val model: MusicModel) {
         jobs.keys.filter { it.startsWith("$tag:") }.forEach(::cancel)
     }
 
-    fun start(song: DownloadSong, chosen: Uri? = null) {
+    fun start(song: DownloadSong) {
         val key = song.key
         if (key in jobs) return
         val call = try { song.call() } catch (e: IllegalArgumentException) {
@@ -108,33 +105,30 @@ internal class SongDownloads(private val model: MusicModel) {
         val resolver = app.contentResolver
         status[key] = "等待下载"
         val job = model.viewModelScope.launch(start = CoroutineStart.LAZY) {
-            var target = chosen
+            var target: Uri? = null
             var published = false
             try {
                 slots.withPermit {
                     status[key] = "连接中"
                     val bytes = withContext(Dispatchers.IO) {
                         val size = copyOriginal(call,song.row.signal.bytes,{ type ->
-                            if (Build.VERSION.SDK_INT >= 29 && target == null)
-                                target = resolver.createSong(song,type ?: song.mime)
-                            resolver.openOutputStream(target ?: throw IOException(),"w") ?: throw IOException()
+                            val uri = resolver.createSong(song,type ?: song.mime) ?: throw IOException()
+                            target = uri
+                            resolver.openOutputStream(uri,"w") ?: throw IOException()
                         }) { count,total ->
                             ensureActive()
                             val value = fileSize(count) + if (total > 0) " / ${fileSize(total)}" else ""
                             app.mainExecutor.execute { if (jobs[key]?.first?.isActive == true) status[key] = value }
                         }
                         ensureActive()
-                        if (Build.VERSION.SDK_INT >= 29 && chosen == null) {
-                            val values = ContentValues().apply { put(MediaStore.Audio.Media.IS_PENDING,0) }
-                            writeDownload { if (resolver.update(target!!,values,null,null) != 1) throw IOException() }
-                        }
+                        val values = ContentValues().apply { put(MediaStore.Audio.Media.IS_PENDING,0) }
+                        writeDownload { if (resolver.update(target!!,values,null,null) != 1) throw IOException() }
                         published = true
                         size
                     }
                     model.phone.local?.invalidate()
                     model.api?.leaves?.forEach { it.local?.invalidate() }
-                    val where = if (chosen == null) "Music/EchoMusic" else "所选位置"
-                    model.toast("已保存至 $where · ${fileSize(bytes)}")
+                    model.toast("已保存至 Music/EchoMusic · ${fileSize(bytes)}")
                 }
             } catch (e: CancellationException) { throw e }
             catch (e: Exception) {
@@ -153,7 +147,6 @@ internal class SongDownloads(private val model: MusicModel) {
     }
 }
 
-@androidx.annotation.RequiresApi(29)
 private fun ContentResolver.createSong(song: DownloadSong, type: String): Uri? {
     val values = ContentValues().apply {
         put(MediaStore.Audio.Media.DISPLAY_NAME,song.name)
@@ -172,14 +165,7 @@ private fun ContentResolver.createSong(song: DownloadSong, type: String): Uri? {
     val status = downloads.status[song.key]
     if (status != null) {
         SheetAction("$status · 取消",Icons.Rounded.Cancel) { downloads.cancel(song.key) }
-    } else if (Build.VERSION.SDK_INT >= 29) {
-        SheetAction("下载原曲",Icons.Rounded.Download) { downloads.start(song) }
     } else {
-        var pending by remember { mutableStateOf<DownloadSong?>(null) }
-        val picker = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument(song.mime)) { uri ->
-            if (uri != null) pending?.let { downloads.start(it,uri) }
-            pending = null
-        }
-        SheetAction("下载原曲",Icons.Rounded.Download) { pending = song; picker.launch(song.name) }
+        SheetAction("下载原曲",Icons.Rounded.Download) { downloads.start(song) }
     }
 }
