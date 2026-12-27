@@ -700,8 +700,14 @@ class ScreenTest {
 
     @Test fun stoppedCountSurvivesReentryUntilExactRetryCompletes() {
         MockWebServer().use { web ->
-            web.enqueue(MockResponse().setBody("""{"totalCount":2,"items":[],"hasMore":true}"""))
-            web.enqueue(MockResponse().setBody("""{"totalCount":1,"items":[{"id":1,"sources":[{"id":1,"name":"One"}]}],"hasMore":false}"""))
+            val probes = java.util.concurrent.atomic.AtomicInteger()
+            web.dispatcher = object : Dispatcher() {
+                override fun dispatch(request: RecordedRequest): MockResponse {
+                    if (request.requestUrl!!.encodedPath != "/api/user/media") return MockResponse().setResponseCode(404)
+                    val more = probes.incrementAndGet() == 1
+                    return MockResponse().setBody("""{"totalCount":${if (more) 2 else 1},"items":[{"id":1,"sources":[{"id":1,"name":"One"}]}],"hasMore":$more}""")
+                }
+            }
             val account = Account(web.url("/").toString(),"demo","user","test","device",usePortal = true)
             model.profiles = Profiles(listOf(account))
             model.api = Emby(account)
@@ -722,12 +728,13 @@ class ScreenTest {
             compose.onNodeWithText("继续统计").assertDoesNotExist()
             compose.runOnIdle { visible.value = true }
             compose.onNodeWithText("统计已停止").assertExists()
-            Assert.assertEquals(1,web.requestCount)
+            Assert.assertEquals(1,probes.get())
             compose.onNodeWithText("继续统计").performScrollTo().performClick()
-            await { model.resources[account.keyId]?.songs == 1L }
+            await { model.counting.isEmpty() && probes.get() >= 2 }
+            Assert.assertEquals(1L,model.resources[account.keyId]?.songs)
             compose.onNodeWithText("统计已停止").assertDoesNotExist()
             compose.onNodeWithText("继续统计").assertDoesNotExist()
-            Assert.assertEquals(2,web.requestCount)
+            Assert.assertEquals(2,probes.get())
         }
     }
 
