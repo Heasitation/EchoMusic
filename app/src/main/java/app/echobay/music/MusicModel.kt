@@ -81,6 +81,7 @@ class MusicModel(application: Application) : AndroidViewModel(application), Play
                     if (current()) {
                         val scanned = app.prefs.getInt(scanKey(account),-1).takeIf { it >= 0 }
                         val previous = resources[key]
+                        if (result.songs != null) resourceScans.stopped.remove(key)
                         resources[key] = result.copy(
                             scannedSongs = scanned,
                             previousSongs = previous?.songs ?: previous?.previousSongs,
