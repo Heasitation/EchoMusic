@@ -1,8 +1,22 @@
 package app.echobay.music
 
+import okhttp3.HttpUrl
 import okhttp3.Interceptor
 import okhttp3.Request
 import okhttp3.Response
+
+private fun HttpUrl.containsLogin(token: String): Boolean = token.isNotBlank() &&
+    (pathSegments.any { token in it } || (0 until querySize).any { i ->
+        token in queryParameterName(i) || token in queryParameterValue(i).orEmpty()
+    })
+
+// Portal media requests deliberately have no authentication header. Keep the
+// check local to the interceptor, including after a switch to a signed CDN URL.
+internal class PortalGuard(private val origin: HttpUrl, private val token: String) {
+    fun rejects(url: HttpUrl): Boolean =
+        (url.scheme != origin.scheme || url.host != origin.host || url.port != origin.port) &&
+            url.containsLogin(token)
+}
 
 // Application interceptor: follow-ups share the original Call's cancellation and timeout.
 // OkHttp's automatic redirects cannot scope custom Emby headers or replay 307 POSTs.
@@ -11,6 +25,8 @@ internal enum class Redirects : Interceptor {
 
     override fun intercept(chain: Interceptor.Chain): Response {
         var request = chain.request()
+        val guard = request.tag(PortalGuard::class.java)
+        if (guard != null) request = request.newBuilder().tag(PortalGuard::class.java,null).build()
         val initial = request.url
         val token = request.header("X-Emby-Token")
         val root = initial.encodedPath.substringBeforeLast("/emby/") + "/emby/"
@@ -39,9 +55,7 @@ internal enum class Redirects : Interceptor {
                 if (this == DOWNLOAD && target.pathSegments.any {
                         it.lowercase() in setOf("login","login.html","signin","authenticatebyname")
                     }) stop("R06","下载跳转至登录页，请重新登录")
-                if (!trusted && !token.isNullOrBlank() &&
-                    (target.pathSegments.any { segment -> token in segment } ||
-                        (0 until target.querySize).any { i -> token in target.queryParameterValue(i).orEmpty() }))
+                if (guard?.rejects(target) == true || (!trusted && token != null && target.containsLogin(token)))
                     stop("R07","跳转地址包含登录凭据，请换线路")
                 request = if (trusted) {
                     request.newBuilder().url(target).build()
