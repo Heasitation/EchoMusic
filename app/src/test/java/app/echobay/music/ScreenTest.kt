@@ -1310,6 +1310,37 @@ class ScreenTest {
         capture("outputs")
     }
 
+    @Test fun portalRouteChangeDoesNotUndoPauseOrTreatFailureAsPlay() {
+        val server = Emby(Account("https://music.example.org","demo","user","test","device",usePortal = true))
+        model.api = server
+        val song = Entry("ep_11","One","Artist","Album",null,240000,false,"FLAC","Audio",1,
+            portalRoutes = listOf(PortalRoute("ep_11","A"),PortalRoute("ep_22","B")))
+        val actual = androidx.media3.exoplayer.ExoPlayer.Builder(compose.activity).build()
+        val error = androidx.media3.common.PlaybackException("output",null,
+            androidx.media3.common.PlaybackException.ERROR_CODE_AUDIO_TRACK_WRITE_FAILED)
+        var interrupt = false
+        try {
+            actual.setMediaItem(server.media(song,0),81234L)
+            model.player = object : androidx.media3.common.ForwardingPlayer(actual) {
+                override fun getPlayerError() = error
+                override fun prepare() { if (interrupt) actual.pause() }
+            }
+            model.selectPortalRoute("ep_22")
+            Assert.assertEquals("ep_22",actual.currentMediaItem!!.mediaMetadata.extras!!.getString("ccPinned"))
+            Assert.assertFalse(actual.playWhenReady)
+            actual.play()
+            model.selectPortalRoute("ep_11")
+            Assert.assertTrue(actual.playWhenReady)
+            interrupt = true
+            model.selectPortalRoute("ep_22")
+            Assert.assertFalse(actual.playWhenReady)
+            Assert.assertEquals(81234L,actual.currentPosition)
+        } finally {
+            model.player = null
+            actual.release()
+        }
+    }
+
     @Test fun remotePlaybackQualityUsesRealTargets() {
         val account = Account("https://music.example.org","River","2","other","device")
         model.api = Emby(account)
@@ -1318,12 +1349,14 @@ class ScreenTest {
         model.trackIndex = 1
         model.queue = listOf(song.copy(id = "41"),song)
         val actual = androidx.media3.exoplayer.ExoPlayer.Builder(compose.activity).build()
+        var priorError: androidx.media3.common.PlaybackException? = null
         var prepared = 0
         fun waitForQueue(count: Int) = compose.waitUntil(6000) {
             Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
             prepared == count
         }
         model.player = object : androidx.media3.common.ForwardingPlayer(actual) {
+            override fun getPlayerError() = priorError
             override fun getCurrentPosition() = 81234L
             override fun prepare() { prepared++ } // inspect the Media3 queue before any network access
         }
@@ -1332,6 +1365,8 @@ class ScreenTest {
             compose.onNodeWithText("无损直放 · FLAC").performClick()
             waitForQueue(1)
             Assert.assertEquals("true",actual.currentMediaItem!!.localConfiguration!!.uri.getQueryParameter("Static"))
+            priorError = androidx.media3.common.PlaybackException("network",null,
+                androidx.media3.common.PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_TIMEOUT)
             compose.onNodeWithText("高品质 · AAC 256 kbps").performClick()
             waitForQueue(2)
             Assert.assertEquals(1,actual.currentMediaItemIndex)
