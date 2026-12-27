@@ -17,7 +17,8 @@ internal fun digest(value: String) = MessageDigest.getInstance("SHA-256")
 data class ShelfSnapshot(val items: List<Entry>, val albums: List<Entry>, val total: Int,
                          val discovery: Discovery? = null, val chartTime: Long = 0,
                          val cursor: Int = 0, val positionMs: Long = 0, val mode: String = "",
-                         val queueStamp: String = "", val queueCursor: Int = 0)
+                         val queueStamp: String = "", val queueCursor: Int = 0,
+                         val shuffleOrder: List<Int> = emptyList())
 
 internal fun packEntries(items: List<Entry>) = JSONArray().also { rows ->
     items.forEach { s ->
@@ -48,6 +49,7 @@ class LibraryCache(private val root: File, private val indexes: File = root, pri
                     .put("total",snapshot.total).put("time",snapshot.chartTime)
                     .put("cursor",snapshot.cursor).put("positionMs",snapshot.positionMs).put("mode",snapshot.mode)
                     .put("queueStamp",snapshot.queueStamp).put("queueCursor",snapshot.queueCursor)
+                if (snapshot.shuffleOrder.isNotEmpty()) obj.put("shuffleOrder",JSONArray(snapshot.shuffleOrder))
                 snapshot.discovery?.let { d ->
                     obj.put("daily",packEntries(d.daily)).put("picks",packEntries(d.picks)).put("live",packEntries(d.live))
                         .put("history",packEntries(d.history)).put("source",d.liveLabel).put("reason",d.reason)
@@ -80,7 +82,10 @@ class LibraryCache(private val root: File, private val indexes: File = root, pri
                     items("history"),items("live"),data.getString("source"),data.getString("reason")) else null
                 ShelfSnapshot(items("items"),items("albums"),data.getInt("total"),discovery,data.optLong("time"),
                     data.optInt("cursor"),data.optLong("positionMs"),data.optString("mode"),
-                    data.optString("queueStamp"),data.optInt("queueCursor"))
+                    data.optString("queueStamp"),data.optInt("queueCursor"),
+                    data.optJSONArray("shuffleOrder")?.let { order ->
+                        List(order.length()) { order.optInt(it,-1) }
+                    }.orEmpty())
             }.getOrNull()
         }
     }
@@ -147,7 +152,18 @@ class LibraryCache(private val root: File, private val indexes: File = root, pri
         }
     }
 
-    internal suspend fun readIndex(owner: String, stamp: String? = null): List<Entry>? = withContext(Dispatchers.IO) {
+    internal suspend fun readIndex(owner: String, stamp: String? = null): List<Entry>? {
+        val rows = ArrayList<Entry>()
+        readIndexInto(owner,stamp,rows) ?: return null
+        return rows
+    }
+
+    // Counts must validate the same chunks and EOF as a full restore, but the
+    // service screen need not retain every decoded song just to get the size.
+    internal suspend fun readIndexCount(owner: String): Int? = readIndexInto(owner,null,null)
+
+    private suspend fun readIndexInto(owner: String, stamp: String?,
+                                      rows: MutableList<Entry>?): Int? = withContext(Dispatchers.IO) {
         mutex.withLock {
             val file = indexFile(owner)
             // Migrate the original encrypted snapshot without changing its timestamp.
@@ -166,7 +182,7 @@ class LibraryCache(private val root: File, private val indexes: File = root, pri
                     if (stamp != null && stamp != id) return@withLock null
                     val count = input.readInt()
                     require(count >= 0)
-                    val rows = ArrayList<Entry>()
+                    var decoded = 0
                     do {
                         ensureActive()
                         val size = input.readInt()
@@ -174,14 +190,15 @@ class LibraryCache(private val root: File, private val indexes: File = root, pri
                         val iv = ByteArray(12).also(input::readFully)
                         val cipher = Cipher.getInstance("AES/GCM/NoPadding")
                         cipher.init(Cipher.DECRYPT_MODE,secret,GCMParameterSpec(128,iv))
-                        cipher.updateAAD("songs-v1:$owner:$id:$count:${rows.size}".toByteArray())
+                        cipher.updateAAD("songs-v1:$owner:$id:$count:$decoded".toByteArray())
                         val bytes = cipher.doFinal(ByteArray(size).also(input::readFully))
                         val chunk = unpackEntries(JSONArray(String(bytes,Charsets.UTF_8)))
-                        require(chunk.size == minOf(300,count - rows.size))
-                        rows.addAll(chunk)
-                    } while (rows.size < count)
+                        require(chunk.size == minOf(300,count - decoded))
+                        rows?.addAll(chunk)
+                        decoded += chunk.size
+                    } while (decoded < count)
                     require(input.read() == -1)
-                    rows
+                    decoded
                 }
             } catch (e: CancellationException) { throw e }
             catch (_: Exception) { null }

@@ -41,7 +41,12 @@ private val OutputInfo.resampling: String? get() = when {
         }
         if (output != null) Line(output,14,White)
         if (input != null && input != output) {
-            Line((if (info.stream.isBlank()) "原曲  " else "输入  ") + input,13,Soft)
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                if (info.stream.isNotBlank()) info.streamGrade?.let {
+                    QualityMark(it, Modifier.padding(end = 6.dp))
+                }
+                Line((if (info.stream.isBlank()) "原曲  " else "输入  ") + input,13,Soft)
+            }
         }
         val change = info.resampling?.takeIf { '→' in it }
         if (size != null || change != null) Row(Modifier.fillMaxWidth(),verticalAlignment = Alignment.CenterVertically) {

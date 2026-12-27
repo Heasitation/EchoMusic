@@ -1,6 +1,10 @@
 package app.echobay.music
 
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.flow.toList
 import okhttp3.Request
 import okhttp3.mockwebserver.MockResponse
@@ -9,6 +13,20 @@ import org.junit.*
 import org.junit.Assert.*
 
 class PortalMusicTest {
+    @Test fun cancellingBlockedSearchReleasesCatalogForNextTerm() = runBlocking {
+        server.enqueue(MockResponse().setSocketPolicy(okhttp3.mockwebserver.SocketPolicy.NO_RESPONSE))
+        reply("""{"items":[{"id":8,"itemKind":"MUSIC_AUDIO","sources":[{"id":14,"name":"新歌"}]}],"hasMore":false}""")
+        val old = launch(Dispatchers.IO) { api.load(Query(Kind.SEARCH,"旧")) }
+        try {
+            val first = server.takeRequest(5,java.util.concurrent.TimeUnit.SECONDS)
+            assertEquals("旧",first?.requestUrl?.queryParameter("q"))
+            old.cancel()
+            val fresh = withTimeout(4000) { api.load(Query(Kind.SEARCH,"新")) }
+            assertEquals("ep_14",fresh.items.single().id)
+            assertEquals("新",server.takeRequest(1,java.util.concurrent.TimeUnit.SECONDS)?.requestUrl?.queryParameter("q"))
+        } finally { old.cancelAndJoin() }
+    }
+
     private val server = MockWebServer()
     private lateinit var api: Emby
     @Before fun setup() {
@@ -90,6 +108,17 @@ class PortalMusicTest {
         assertEquals("/api/user/media/4",server.takeRequest().path)
     }
 
+    @Test fun unknownDirectoryTotalFinishesOnlyAtARealEnd() = runBlocking {
+        reply("""{"items":[{"id":1,"sources":[{"id":11,"name":"One"}]}]}""")
+        reply("""{"items":[]}""")
+        val complete = api.scanLibrary(false).toList()
+        assertNull(complete.last().problem)
+        assertEquals(1,complete.sumOf { it.rows.size })
+        reply("""{"totalCount":2,"items":[{"id":1,"sources":[{"id":11,"name":"One"}]}],"hasMore":true}""")
+        reply("""{"items":[],"hasMore":false}""")
+        assertTrue(api.scanLibrary(false).toList().last().problem!!.startsWith("D05"))
+    }
+
     @Test fun stuckPortalIsReportedAsPartial() = runBlocking {
         repeat(2) { reply("""{"items":[{"id":9,"category":"MUSIC","sources":[{"id":10,"name":"A"}]}],"hasMore":true}""") }
         val events = api.scanLibrary(true).toList()
@@ -102,7 +131,7 @@ class PortalMusicTest {
             {"id":2,"category":"MUSIC","sources":[{"id":4,"name":"C"}]},
             {"id":3,"category":"MUSIC","sources":[{"id":5,"name":"D"}]},
             {"id":4,"category":"MUSIC","sources":[{"id":6,"name":"E"}]}],"hasMore":true}""")
-        assertEquals(listOf("歌曲" to "待扫描","音乐目录" to "99"),api.resources().musicTotals())
+        assertEquals(listOf("歌曲" to "未统计","音乐目录" to "99"),api.resources().musicTotals())
     }
 
     @Test fun partialPageNeverPresentsEightAsATotalOrFetchesSongDetails() = runBlocking {
@@ -110,9 +139,9 @@ class PortalMusicTest {
         reply("""{"totalCount":11940,"items":[{"id":1,"sources":[$songs]}],"hasMore":true}""")
         val stats = api.resources()
         assertNull(stats.songs)
-        assertEquals(listOf("歌曲" to "待扫描","音乐目录" to "11,940"),stats.musicTotals())
+        assertEquals(listOf("歌曲" to "未统计","音乐目录" to "11,940"),stats.musicTotals())
         reply("""{"items":[{"id":1}],"hasMore":false}""")
-        assertEquals(listOf("歌曲" to "待扫描","音乐目录" to "—"),api.resources().musicTotals())
+        assertEquals(listOf("歌曲" to "未统计","音乐目录" to "未统计"),api.resources().musicTotals())
         assertEquals(2,server.requestCount)
     }
 

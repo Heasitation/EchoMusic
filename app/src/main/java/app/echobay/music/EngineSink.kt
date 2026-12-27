@@ -24,19 +24,26 @@ internal enum class Engine(val title: String, val hint: String, val native: Bool
     }
 }
 
+// Hardware offload is optional. Preserve gapless album playback on routes
+// that cannot offload gapless audio; Media3 can use the normal PCM path instead.
+internal fun Engine.offloadPreferences(): AudioOffloadPreferences =
+    AudioOffloadPreferences.Builder()
+        .setAudioOffloadMode(if (this == Engine.DIRECT) AudioOffloadPreferences.AUDIO_OFFLOAD_MODE_ENABLED
+            else AudioOffloadPreferences.AUDIO_OFFLOAD_MODE_DISABLED)
+        .setIsGaplessSupportRequired(this == Engine.DIRECT)
+        .build()
+
 internal fun ExoPlayer.applyEngine(engine: Engine, reload: Boolean) {
     val resume = reload && currentMediaItem != null && playbackState != Player.STATE_IDLE && playbackState != Player.STATE_ENDED
     val index = currentMediaItemIndex
     val position = currentPosition
     if (resume) stop()
-    val mode = if (engine == Engine.DIRECT) AudioOffloadPreferences.AUDIO_OFFLOAD_MODE_ENABLED
-        else AudioOffloadPreferences.AUDIO_OFFLOAD_MODE_DISABLED
     // Preferences only. Media3 still checks the decoder, channel layout and current route.
     val formats = if (engine.native) emptyArray() else arrayOf(
         MimeTypes.AUDIO_E_AC3_JOC, MimeTypes.AUDIO_TRUEHD, MimeTypes.AUDIO_FLAC, MimeTypes.AUDIO_ALAC)
     trackSelectionParameters = trackSelectionParameters.buildUpon()
         .setPreferredAudioMimeTypes(*formats)
-        .setAudioOffloadPreferences(AudioOffloadPreferences.Builder().setAudioOffloadMode(mode).build()).build()
+        .setAudioOffloadPreferences(engine.offloadPreferences()).build()
     if (resume) {
         seekTo(index, position)
         prepare()
