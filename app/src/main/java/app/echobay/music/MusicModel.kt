@@ -581,7 +581,6 @@ class MusicModel(application: Application) : AndroidViewModel(application), Play
         val oldLabel = profiles.label(account)
         val old = if (account == api?.account) api else Emby(account)
         if (!updateProfiles(profiles.without(account),api?.account?.mode ?: SourceMode.SERVER)) return
-        old?.let { downloads.removeSource(it.tag) }
         if (!expired && old != null) favorites.drop(old)
         resourceScans.forget(account.keyId)
         resources.remove(account.keyId)
@@ -639,6 +638,8 @@ class MusicModel(application: Application) : AndroidViewModel(application), Play
             return false
         }
         profiles.saved.filter { it !in next.saved }.forEach {
+            // A successful sign-in can replace the same account without going through remove().
+            if (downloads.status.isNotEmpty()) downloads.removeSource(Emby(it).tag)
             resourceScans.forget(it.keyId)
             countedAt.remove(it.keyId)
         }
@@ -670,6 +671,7 @@ class MusicModel(application: Application) : AndroidViewModel(application), Play
     }
 
     override fun onCleared() {
+        downloads.cancelAll()
         player?.removeListener(this)
         connection?.let { MediaController.releaseFuture(it) }
         connection = null

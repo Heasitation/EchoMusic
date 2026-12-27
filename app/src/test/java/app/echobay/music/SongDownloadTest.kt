@@ -59,4 +59,19 @@ class SongDownloadTest {
             assertEquals(cases.size,web.requestCount)
         }
     }
+
+    @Test fun closeFailureIsLocalAndDoesNotMaskTruncation() {
+        MockWebServer().use { web ->
+            for (expected in listOf(4L,8L)) {
+                web.enqueue(MockResponse().setChunkedBody("fLaC",4))
+                val target = object : ByteArrayOutputStream() {
+                    override fun close() { throw java.io.IOException("/private/destination") }
+                }
+                val error = runCatching { copyOriginal(song(web).call(),expected,{ target }) { _,_ -> } }.exceptionOrNull()
+                assertTrue(error is ApiFailure)
+                assertEquals(if (expected == 4L) "F07" else "DL03",(error as ApiFailure).issue.code)
+                assertFalse(error.userMessage().contains("private"))
+            }
+        }
+    }
 }

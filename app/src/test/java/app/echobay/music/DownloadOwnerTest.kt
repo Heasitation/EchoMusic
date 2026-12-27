@@ -1,11 +1,12 @@
 package app.echobay.music
 
-import android.net.Uri
+import android.content.ContentUris
 import android.os.Looper
-import androidx.lifecycle.viewModelScope
+import android.provider.MediaStore.Audio.Media
+import androidx.lifecycle.ViewModelProvider
+import androidx.lifecycle.ViewModelStore
 import androidx.test.core.app.ApplicationProvider
 import kotlinx.coroutines.Job
-import kotlinx.coroutines.job
 import okhttp3.mockwebserver.Dispatcher
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
@@ -20,10 +21,11 @@ import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 
 @RunWith(RobolectricTestRunner::class)
-@Config(sdk = [28])
+@Config(sdk = [30])
 class DownloadOwnerTest {
     private val app = ApplicationProvider.getApplicationContext<TideApp>()
-    private val model = MusicModel(app)
+    private val store = ViewModelStore()
+    private val model = ViewModelProvider(store,ViewModelProvider.AndroidViewModelFactory(app))[MusicModel::class.java]
     private val row = Entry("song","One","Singer","Album",null,30000,false,"FLAC","Audio",1)
 
     private class Gate(slots: Int) : Dispatcher() {
@@ -36,15 +38,7 @@ class DownloadOwnerTest {
         }
     }
 
-    // The main looper stays paused while we capture jobs, including jobs waiting for a slot.
-    private fun start(song: DownloadSong, chosen: Uri? = null): Job? {
-        val root = model.viewModelScope.coroutineContext.job
-        val before = root.children.toSet()
-        model.downloads.start(song,chosen)
-        val started = root.children.filterNot { it in before }.toList()
-        assertTrue(started.size <= 1)
-        return started.firstOrNull()
-    }
+    private fun start(song: DownloadSong) = model.downloads.start(song)
 
     private fun finish(vararg jobs: Job) {
         val done = CountDownLatch(jobs.size)
@@ -57,7 +51,7 @@ class DownloadOwnerTest {
         fail("Download tasks did not finish")
     }
 
-    @Test fun removedAccountCannotDownloadThroughLatePickerResult() = verifyOwner(false)
+    @Test fun removedAccountCannotDownloadThroughLateAction() = verifyOwner(false)
     @Test fun renewedSessionRejectsOldDownloadEvenWithSameSourceTag() = verifyOwner(true)
     @Test fun switchedAwayFromSavedAccountRejectsLateDownload() = verifyOwner(false,true)
 
@@ -133,6 +127,116 @@ class DownloadOwnerTest {
             model.profiles = model.profiles.without(other.account)
             assertNull(start(selected))
             assertEquals(1,web.requestCount)
+        }
+    }
+
+    @Test fun clearingModelClosesBlockedCallBeforeServerResponds() = interruptDownload(clear = true)
+    @Test fun explicitCancelFinishesBeforeRetryWithRenewedSession() = interruptDownload(clear = false)
+
+    private fun interruptDownload(clear: Boolean) {
+        MockWebServer().use { web ->
+            val old = Account(web.url("/").toString().trimEnd('/'),"test","a","obsolete","device")
+            model.profiles = Profiles(listOf(old))
+            val source = Emby(old)
+            model.api = source
+            val song = DownloadSong(source,row)
+            val gate = Gate(1)
+            web.dispatcher = gate
+            try {
+                val active = checkNotNull(start(song))
+                assertTrue(gate.entered.await(15,TimeUnit.SECONDS))
+                assertNull(start(song))
+                if (clear) store.clear() else model.downloads.cancel(song.key)
+                finish(active)
+                assertTrue(active.isCancelled)
+                assertTrue(model.downloads.status.isEmpty())
+            } finally { gate.release.countDown() }
+            assertEquals(1,web.requestCount)
+            assertTrue(web.takeRequest().getHeader("X-Emby-Token") == old.token)
+            if (!clear) {
+                val live = old.copy(token = "current")
+                model.profiles = Profiles(listOf(live))
+                val current = Emby(live)
+                model.api = current
+                finish(checkNotNull(start(DownloadSong(current,row))))
+                assertEquals(2,web.requestCount)
+                assertTrue(web.takeRequest().getHeader("X-Emby-Token") == live.token)
+                assertTrue(model.downloads.status.isEmpty())
+            }
+        }
+    }
+
+    @Test fun revokeDuringCloseDiscardsOnlyTheOldPendingRow() {
+        MockWebServer().use { web ->
+            val old = Account(web.url("/").toString().trimEnd('/'),"test","a","old","device")
+            val source = Emby(old)
+            model.profiles = Profiles(listOf(old))
+            model.api = source
+            val resolver = Shadows.shadowOf(app.contentResolver)
+            resolver.setNextDatabaseIdForInserts(200)
+            val uri = ContentUris.withAppendedId(Media.EXTERNAL_CONTENT_URI,201)
+            val closing = CountDownLatch(1)
+            val release = CountDownLatch(1)
+            resolver.registerOutputStream(uri,object : java.io.ByteArrayOutputStream() {
+                override fun close() {
+                    closing.countDown()
+                    check(release.await(30,TimeUnit.SECONDS))
+                }
+            })
+            web.enqueue(MockResponse().setBody("fLaCdata"))
+            val job = try {
+                val active = checkNotNull(start(DownloadSong(source,row)))
+                assertTrue(closing.await(15,TimeUnit.SECONDS))
+                model.downloads.removeSource(source.tag)
+                val renewed = old.copy(token = "new")
+                model.profiles = Profiles(listOf(renewed))
+                model.api = Emby(renewed)
+                active
+            } finally { release.countDown() }
+            finish(job)
+            assertTrue(job.isCancelled)
+            assertEquals(listOf(uri),resolver.deleteStatements.map { it.uri })
+            assertTrue(resolver.updateStatements.isEmpty())
+            assertTrue(model.downloads.status.isEmpty())
+            web.enqueue(MockResponse().setResponseCode(403))
+            val current = checkNotNull(model.api)
+            finish(checkNotNull(start(DownloadSong(current,row))))
+            assertEquals(2,web.requestCount)
+            assertTrue(web.takeRequest().getHeader("X-Emby-Token") == old.token)
+            assertTrue(web.takeRequest().getHeader("X-Emby-Token") == current.account.token)
+        }
+    }
+
+    @Test @Config(sdk = [30,35])
+    fun truncatedTransferDeletesOnlyItsPendingRowAndRetryPublishesOnce() {
+        MockWebServer().use { web ->
+            val account = Account(web.url("/").toString().trimEnd('/'),"test","a","test","device")
+            val source = Emby(account)
+            model.profiles = Profiles(listOf(account))
+            model.api = source
+            val song = DownloadSong(source,row.copy(signal = TrackSignal(bytes = 8)))
+            val resolver = Shadows.shadowOf(app.contentResolver)
+            resolver.setNextDatabaseIdForInserts(100)
+            val partial = ContentUris.withAppendedId(Media.EXTERNAL_CONTENT_URI,101)
+            val retry = ContentUris.withAppendedId(Media.EXTERNAL_CONTENT_URI,102)
+            val saved = java.io.ByteArrayOutputStream()
+            resolver.registerOutputStream(partial,java.io.ByteArrayOutputStream())
+            resolver.registerOutputStream(retry,saved)
+            web.enqueue(MockResponse().setChunkedBody("fLaC",4))
+            web.enqueue(MockResponse().setBody("fLaCdata"))
+            finish(checkNotNull(start(song)))
+            assertEquals(listOf(partial),resolver.deleteStatements.map { it.uri })
+            assertTrue(resolver.updateStatements.isEmpty())
+            assertTrue(model.downloads.status.isEmpty())
+            finish(checkNotNull(start(song)))
+            assertEquals("fLaCdata",saved.toString())
+            assertEquals(2,web.requestCount)
+            assertTrue(model.downloads.status.isEmpty())
+            assertEquals(listOf(1,1),resolver.insertStatements.map { it.contentValues.getAsInteger(Media.IS_PENDING) })
+            assertEquals(listOf(partial),resolver.deleteStatements.map { it.uri })
+            val published = resolver.updateStatements.single()
+            assertEquals(retry,published.uri)
+            assertEquals(0,published.contentValues.getAsInteger(Media.IS_PENDING).toInt())
         }
     }
 }

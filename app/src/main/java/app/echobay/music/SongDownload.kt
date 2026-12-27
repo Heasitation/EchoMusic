@@ -18,6 +18,7 @@ import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 import okhttp3.Call
 import okhttp3.Request
+import java.io.Closeable
 import java.io.IOException
 import java.io.OutputStream
 
@@ -71,7 +72,8 @@ internal fun copyOriginal(call: Call, expected: Long, open: (String?) -> OutputS
     catch (_: java.net.ProtocolException) { throw ApiFailure(Issue("DL03","文件不完整，请重试")) }
     if (prefix.isEmpty() || prefix.startsWith("<") || prefix.startsWith("{"))
         throw ApiFailure(Issue("DL01","服务商没有返回音频文件"))
-    writeDownload { open(type?.takeIf { it.type == "audio" }?.toString()?.substringBefore(';')) }.use { out ->
+    val out = writeDownload { open(type?.takeIf { it.type == "audio" }?.toString()?.substringBefore(';')) }
+    Closeable { writeDownload { out.close() } }.use {
         while (true) {
             if (call.isCanceled()) throw CancellationException()
             val n = try { input.read(buffer) }
@@ -96,6 +98,7 @@ internal class SongDownloads(private val model: MusicModel) {
     val status = mutableStateMapOf<String,String>()
 
     fun cancel(key: String) { jobs[key]?.let { (job,call) -> job.cancel(); call.cancel() } }
+    fun cancelAll() { jobs.keys.toList().forEach(::cancel) }
     fun removeSource(tag: String) {
         jobs.keys.filter { it.startsWith("$tag:") }.forEach(::cancel)
     }
@@ -106,21 +109,22 @@ internal class SongDownloads(private val model: MusicModel) {
         return false
     }
 
-    fun start(song: DownloadSong, chosen: Uri? = null) {
+    // A rejected or duplicate action owns no job. Keep the exact handle even if IO finishes immediately.
+    fun start(song: DownloadSong, chosen: Uri? = null): Job? {
         // A document picker may return after the user has switched sources.
-        if (!saved(song)) return
+        if (!model.viewModelScope.isActive || !saved(song)) return null
         // Search can explicitly select a saved source outside the active library.
         val active = model.api
         val current = if (song.searchContext != null) active === song.searchContext
             else active?.leaves?.any { it.account == song.owner } == true
         if (!current) {
             model.toast("DL06 · 来源已切换，请重新选择歌曲下载")
-            return
+            return null
         }
         val key = song.key
-        if (key in jobs) return
+        if (key in jobs) return null
         val call = try { song.call() } catch (e: IllegalArgumentException) {
-            model.toast("DL04 · 此歌曲不能下载"); return
+            model.toast("DL04 · 此歌曲不能下载"); return null
         }
         val resolver = app.contentResolver
         status[key] = "等待下载"
@@ -131,17 +135,18 @@ internal class SongDownloads(private val model: MusicModel) {
                 slots.withPermit {
                     // Queued downloads survive browsing elsewhere, but not a replaced session.
                     if (!saved(song)) return@withPermit
-                    target = chosen
                     status[key] = "连接中"
                     val bytes = withContext(Dispatchers.IO) {
                         val size = copyOriginal(call,song.row.signal.bytes,{ type ->
-                            if (Build.VERSION.SDK_INT >= 29 && target == null)
+                            if (Build.VERSION.SDK_INT >= 29 && chosen == null)
                                 target = resolver.createSong(song,type ?: song.mime)
-                            resolver.openOutputStream(target ?: throw IOException(),"w") ?: throw IOException()
+                            resolver.openOutputStream(chosen ?: target ?: throw IOException(),"w") ?: throw IOException()
                         }) { count,total ->
                             ensureActive()
                             val value = fileSize(count) + if (total > 0) " / ${fileSize(total)}" else ""
-                            app.mainExecutor.execute { if (jobs[key]?.first?.isActive == true) status[key] = value }
+                            app.mainExecutor.execute {
+                                if (jobs[key]?.second === call && !call.isCanceled()) status[key] = value
+                            }
                         }
                         ensureActive()
                         if (Build.VERSION.SDK_INT >= 29 && chosen == null) {
@@ -160,16 +165,22 @@ internal class SongDownloads(private val model: MusicModel) {
             catch (e: Exception) {
                 if (isActive) model.toast(e.issue(Issue("DL05","下载失败，请检查网络和存储空间")).text)
             } finally {
-                if (!published) target?.let { uri -> withContext(NonCancellable + Dispatchers.IO) {
-                    runCatching { resolver.delete(uri,null,null) }
-                } }
-                jobs.remove(key)
-                status.remove(key)
+                // Returning from IO can throw cancellation even after deletion succeeded.
+                // Always release the key on Main so the same track can be retried.
+                try {
+                    if (!published) target?.let { uri -> withContext(NonCancellable + Dispatchers.IO) {
+                        runCatching { resolver.delete(uri,null,null) }
+                    } }
+                } finally {
+                    jobs.remove(key)
+                    status.remove(key)
+                }
             }
         }
         jobs[key] = job to call
         job.invokeOnCompletion { call.cancel() }
         job.start()
+        return job
     }
 }
 
