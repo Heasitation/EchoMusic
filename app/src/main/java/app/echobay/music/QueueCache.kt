@@ -334,19 +334,28 @@ internal class QueueCache(private val app: TideApp, private val client: OkHttpCl
     // satisfy playback and seeks, with no second parallel playlist preloader.
     suspend fun follow(player: Player, links: StateFlow<LinkState>) {
         val events = callbackFlow {
-            val listener = object : Player.Listener {
-                override fun onEvents(player: Player, events: Player.Events) { trySend(Unit) }
+            var tick = 0
+            val poll = PlaybackPoll(this,500) {
+                if (++tick % 8 == 0) measure()
+                trySend(Unit)
             }
-            player.addListener(listener)
-            val poll = launch {
-                var tick = 0
-                while (isActive) {
-                    if (tick++ % 8 == 0) measure()
-                    trySend(Unit)
-                    delay(500)
+            fun changed() {
+                poll.update(player.isPlaying)
+                trySend(Unit)
+            }
+            val listener = object : Player.Listener {
+                override fun onEvents(player: Player, events: Player.Events) {
+                    if (events.contains(Player.EVENT_IS_PLAYING_CHANGED) && player.isPlaying) {
+                        tick = 0
+                        measure()
+                    }
+                    changed()
                 }
             }
-            awaitClose { poll.cancel(); player.removeListener(listener) }
+            player.addListener(listener)
+            measure()
+            changed()
+            awaitClose { poll.update(false); player.removeListener(listener) }
         }.conflate()
         var failed: Plan? = null
         combine(events,links,changes) { _,link,_ ->
