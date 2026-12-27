@@ -211,8 +211,10 @@ class LibraryCache(private val root: File, private val indexes: File = root, pri
         }
     }
 
-    suspend fun discard(owner: String) = withContext(Dispatchers.IO) {
+    suspend fun discard(owner: String, stillRemoved: () -> Boolean = { true }) = withContext(Dispatchers.IO) {
         mutex.withLock {
+            // Recheck after waiting for IO and the lock shared with cache writers.
+            if (!stillRemoved()) return@withLock
             indexDir(resumeOwner(owner)).deleteRecursively()
             folder(owner).deleteRecursively()
             if (indexes != root) indexDir(owner).deleteRecursively()
