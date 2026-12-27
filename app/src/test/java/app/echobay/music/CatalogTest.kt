@@ -135,6 +135,30 @@ class CatalogTest {
         repeat(server.requestCount) { assertFalse(server.takeRequest().path!!.contains("Counts")) }
     }
 
+    @Test fun failedViewsProbeNeverConfirmsAnEmptyLibrary() = runBlocking {
+        server.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse {
+                val url = request.requestUrl!!
+                if (url.encodedPath.endsWith("/Views")) return MockResponse().setResponseCode(504)
+                return MockResponse().setBody(empty)
+            }
+        }
+        val issues = mutableMapOf<Kind,String>()
+        val counts = api.resources { kind,message -> issues[kind] = message }
+        assertNull(counts.songs)
+        assertTrue(issues.getValue(Kind.ALL).contains("504"))
+        assertEquals("上次统计" to "751 首",counts.copy(previousSongs = 751L).musicTotals().first())
+    }
+
+    @Test fun unknownSongsKeepExactAlbumCountAndPermissionReason() = runBlocking {
+        server.enqueue(MockResponse().setResponseCode(403))
+        server.enqueue(MockResponse().setBody("""{"Items":[{"Type":"MusicAlbum","Id":"ab"}],"TotalRecordCount":39155}"""))
+        val problems = mutableMapOf<Kind,String>()
+        val stats = api.resources { kind, message -> problems[kind] = message }
+        assertEquals(listOf("歌曲" to "未统计","专辑" to "39,155"),stats.musicTotals())
+        assertTrue(problems.getValue(Kind.ALL).contains("403"))
+    }
+
     @Test fun unavailableStatisticsAreUnknown() = runBlocking {
         server.enqueue(MockResponse().setResponseCode(403))
         server.enqueue(MockResponse().setBody("""{"Items":[{"Type":"MusicAlbum","Id":"ab"}]}"""))

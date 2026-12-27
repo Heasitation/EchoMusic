@@ -57,7 +57,8 @@ internal class AudioOutput {
     // Retry once using the default PCM path. Keep the preference for the next
     // device or service start, without reapplying it on every routing poll.
     fun recover(): Boolean {
-        if (rejected != null || (!floatAttempted && profile.rateHz == 0 && profile.bufferMs == 0)) return false
+        if (rejected != null || (!floatAttempted && profile.engine == Engine.TRACK &&
+                profile.rateHz == 0 && profile.bufferMs == 0)) return false
         rejected = profile
         profile = OutputProfile(levelDb = profile.levelDb)
         return true

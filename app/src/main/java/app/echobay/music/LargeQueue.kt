@@ -35,6 +35,27 @@ internal fun initialRange(size: Int, selected: Int): IntRange {
     return start until start + 32
 }
 
+// Use absolute queue indices: two occurrences of one recording are distinct.
+internal fun Timeline.shuffleSequence(): List<Int> {
+    val result = ArrayList<Int>(windowCount)
+    var index = getFirstWindowIndex(true)
+    while (index in 0 until windowCount && result.size < windowCount) {
+        result.add(index)
+        index = getNextWindowIndex(index,Player.REPEAT_MODE_OFF,true)
+    }
+    return result
+}
+
+internal fun List<Int>.validatedOrder(size: Int): IntArray? {
+    if (this.size != size) return null
+    val seen = BooleanArray(size)
+    for (index in this) {
+        if (index !in seen.indices || seen[index]) return null
+        seen[index] = true
+    }
+    return toIntArray()
+}
+
 internal fun randomOrder(size: Int, first: Int, random: Random = Random.Default): IntArray {
     val order = IntArray(size) { it }
     order.shuffle(random)
@@ -57,7 +78,8 @@ internal suspend fun Emby.buildPart(rows: List<Entry>, range: IntRange, quality:
 // thousands of signed playback URLs through the controller command channel.
 internal suspend fun Player.startQueue(api: Emby, rows: List<Entry>, selected: Int, quality: Int,
                                        mode: QueueMode, position: Long = 0,
-                                       started: () -> Unit = {}, valid: () -> Boolean = { true }): Boolean {
+                                       started: () -> Unit = {}, restoredOrder: List<Int> = emptyList(),
+                                       valid: () -> Boolean = { true }): Boolean {
     if (selected !in rows.indices) return false
     val range = initialRange(rows.size,selected)
     val first = if (rows.size < 100) range.map { api.media(rows[it],quality) }
@@ -84,8 +106,11 @@ internal suspend fun Player.startQueue(api: Emby, rows: List<Entry>, selected: I
     if (this is ExoPlayer && shuffleModeEnabled && mediaItemCount > 1) {
         val index = currentMediaItemIndex
         val size = mediaItemCount
-        val order = withContext(Dispatchers.Default) { randomOrder(size,index) }
-        if (valid() && shuffleModeEnabled && mediaItemCount == size && currentMediaItemIndex == index)
+        val item = currentMediaItem
+        val order = withContext(Dispatchers.Default) {
+            restoredOrder.validatedOrder(size) ?: randomOrder(size,index)
+        }
+        if (valid() && shuffleModeEnabled && mediaItemCount == size && currentMediaItemIndex == index && currentMediaItem == item)
             setShuffleOrder(ShuffleOrder.DefaultShuffleOrder(order,Random.nextLong()))
     }
     return true
