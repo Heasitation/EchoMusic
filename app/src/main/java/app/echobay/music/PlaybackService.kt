@@ -79,8 +79,11 @@ class PlaybackService : MediaSessionService(), Player.Listener {
     private lateinit var car: CarPlayer
     private val floating by lazy { FloatingLyrics(app) }
     private var lyricJob: Job? = null
+    private var followingOverlay = false
     private val overlayAccess = AppOpsManager.OnOpChangedListener { _,_ ->
-        scope.launch { if (app.prefs.getBoolean(OVERLAY_LYRICS,false)) followLyrics() }
+        scope.launch {
+            if (player.isPlaying && app.overlayEnabled() != followingOverlay) followLyrics()
+        }
     }
     private val outputs by lazy { OutputProfiles(app.prefs) }
     private var pendingOutput: Job? = null
@@ -206,13 +209,15 @@ class PlaybackService : MediaSessionService(), Player.Listener {
         lyricJob?.cancel()
         car.show(null)
         floating.hide()
+        followingOverlay = false
         app.widgets.showLyrics(null)
         val item = active ?: return
         val server = reporting ?: return
+        if (!player.isPlaying) return
         val vehicle = app.prefs.getBoolean(CAR_KEY,false)
         val notification = app.prefs.getBoolean(MEDIA_LYRICS,false)
-        val overlay = app.overlayEnabled()
-        if (!player.isPlaying || !(vehicle || notification || overlay || app.widgets.hasLyrics)) return
+        followingOverlay = app.overlayEnabled()
+        if (!(vehicle || notification || followingOverlay || app.widgets.hasLyrics)) return
         val song = item.entry()
         val key = "${server.account.keyId}|${song.id}"
         lyricJob = scope.launch {
@@ -220,7 +225,7 @@ class PlaybackService : MediaSessionService(), Player.Listener {
             var lastTag: Embedded? = null
             while (isActive && active == item && player.isPlaying && app.api === server) {
                 val project = notification || (vehicle && app.output.bluetoothActive())
-                val needed = project || overlay || app.widgets.hasLyrics
+                val needed = project || followingOverlay || app.widgets.hasLyrics
                 val lyrics = app.songLyrics.cache.get(key)
                 val tag = app.embedded.value
                 if (needed && lyrics?.timed != true && (!requested || tag != lastTag)) {
@@ -235,9 +240,15 @@ class PlaybackService : MediaSessionService(), Player.Listener {
                 }
                 val at = player.currentPosition + app.songLyrics.offset
                 car.show(if (project) lyrics?.carLine(at) else null)
-                if (overlay || app.widgets.hasLyrics) {
+                if (followingOverlay || app.widgets.hasLyrics) {
                     val line = lyrics?.desktopLine(at)
-                    if (overlay) floating.show(line)
+                    if (followingOverlay) {
+                        floating.show(line)
+                        if (floating.blocked) {
+                            followingOverlay = false
+                            if (!vehicle && !notification && !app.widgets.hasLyrics) break
+                        }
+                    }
                     if (app.widgets.hasLyrics) app.widgets.showLyrics(line)
                 }
                 delay(if (needed) 200L else 1000L)
