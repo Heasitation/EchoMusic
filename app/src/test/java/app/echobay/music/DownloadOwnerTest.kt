@@ -1,12 +1,17 @@
 package app.echobay.music
 
+import android.content.ContentProvider
 import android.content.ContentUris
+import android.content.ContentValues
+import android.database.MatrixCursor
+import android.net.Uri
 import android.os.Looper
 import android.provider.MediaStore.Audio.Media
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.ViewModelStore
 import androidx.test.core.app.ApplicationProvider
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.runBlocking
 import okhttp3.mockwebserver.Dispatcher
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
@@ -17,6 +22,8 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.Shadows
 import org.robolectric.annotation.Config
+import org.robolectric.shadows.ShadowContentResolver
+import org.robolectric.shadows.ShadowToast
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 
@@ -204,6 +211,79 @@ class DownloadOwnerTest {
             assertEquals(2,web.requestCount)
             assertTrue(web.takeRequest().getHeader("X-Emby-Token") == old.token)
             assertTrue(web.takeRequest().getHeader("X-Emby-Token") == current.account.token)
+        }
+    }
+
+    @Test @Config(sdk = [30,35])
+    fun lostPublishReplyDoesNotDeleteCompleteSong() = publishBeforeReply(cancel = false)
+
+    @Test @Config(sdk = [30,35])
+    fun cancellationAfterPublishStillInvalidatesPhoneLibrary() = publishBeforeReply(cancel = true)
+
+    @Test @Config(sdk = [30,35])
+    fun failedPublicationStillRemovesUnfinishedSong() = publishBeforeReply(cancel = false,commit = false)
+
+    private fun publishBeforeReply(cancel: Boolean, commit: Boolean = true) {
+        val target = audioUri("501")
+        val output = java.io.ByteArrayOutputStream()
+        val publishing = CountDownLatch(1)
+        val reply = CountDownLatch(1)
+        var visible = false
+        var deleted = false
+        Shadows.shadowOf(app).grantPermissions(audioPermission)
+        Shadows.shadowOf(app.contentResolver).registerOutputStream(target,output)
+        ShadowContentResolver.registerProviderInternal("media",object : ContentProvider() {
+            override fun onCreate() = true
+            override fun getType(uri: Uri): String? = null
+            override fun insert(uri: Uri, values: ContentValues?): Uri {
+                assertEquals(1,values!!.getAsInteger(Media.IS_PENDING).toInt())
+                return target
+            }
+            override fun update(uri: Uri, values: ContentValues?, selection: String?, args: Array<out String>?): Int {
+                assertEquals(target,uri)
+                assertEquals("fLaCdata",output.toString())
+                assertEquals(0,values!!.getAsInteger(Media.IS_PENDING).toInt())
+                visible = commit
+                publishing.countDown()
+                check(reply.await(30,TimeUnit.SECONDS))
+                // ContentResolver can return -1 on a lost IPC reply after the write committed.
+                return if (cancel) 1 else -1
+            }
+            override fun delete(uri: Uri, selection: String?, args: Array<out String>?): Int {
+                assertEquals(target,uri)
+                if (visible && selection == "${Media.IS_PENDING} = 1") return 0
+                deleted = true
+                return 1
+            }
+            override fun query(uri: Uri, projection: Array<out String>?, selection: String?,
+                               args: Array<out String>?, sort: String?) = MatrixCursor(projection).apply {
+                if (visible && !deleted) addRow(arrayOf<Any>(501,"One","","",0,30000,1,"One.flac","audio/flac",8L))
+            }
+        })
+        fun phoneIds() = runBlocking { model.phone.local!!.load(Query(Kind.LOCAL),0,10).items.map { it.id } }
+        assertTrue(phoneIds().isEmpty())
+        MockWebServer().use { web ->
+            val source = Emby(Account(web.url("/").toString().trimEnd('/'),"test","a","test","device"))
+            model.profiles = Profiles(listOf(source.account))
+            model.api = source
+            val song = DownloadSong(source,row)
+            web.enqueue(MockResponse().setBody("fLaCdata"))
+            val job = try {
+                val active = checkNotNull(start(song))
+                assertTrue(publishing.await(15,TimeUnit.SECONDS))
+                if (cancel) model.downloads.cancel(song.key)
+                active
+            } finally { reply.countDown() }
+            finish(job)
+            assertEquals(cancel,job.isCancelled)
+            assertEquals(!commit,deleted)
+            assertEquals(if (commit) listOf("501") else emptyList(),phoneIds())
+            Shadows.shadowOf(Looper.getMainLooper()).idle()
+            val message = ShadowToast.getTextOfLatestToast()?.toString().orEmpty()
+            if (cancel) assertFalse(message.contains("已保存"))
+            else assertTrue(message.startsWith("DL07"))
+            assertTrue(model.downloads.status.isEmpty())
+            assertEquals(1,web.requestCount)
         }
     }
 
