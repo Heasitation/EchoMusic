@@ -19,16 +19,21 @@ internal fun audioUri(id: String): Uri = ContentUris.withAppendedId(Audio.EXTERN
 class PhoneLibrary(private val app: TideApp) {
     private val prefs get() = app.prefs
     private val gate = Mutex()
-    @Volatile private var snapshot: List<Entry>? = null
     private val probes = Mutex()
-    private val signals = android.util.LruCache<String,TrackSignal>(512)
+    // An in-flight scan or header read may finish after a MediaStore change.
+    // It can populate only the cache it started with, never its replacement.
+    private class Cache {
+        var songs: List<Entry>? = null // guarded by gate
+        val signals = android.util.LruCache<String,TrackSignal>(512)
+    }
+    @Volatile private var cache = Cache()
     fun invalidate() {
-        snapshot = null
-        signals.evictAll()
+        cache = Cache()
     }
 
     // Serialize local header reads and reuse them for both rows and details.
-    suspend fun inspect(id: String): TrackSignal? = signals.get(id) ?: probes.withLock {
+    suspend fun inspect(id: String): TrackSignal? = cache.signals.get(id) ?: probes.withLock {
+        val signals = cache.signals
         signals.get(id) ?: readLocalSignal(app,id)?.also { signals.put(id,it) }
     }
 
@@ -76,7 +81,10 @@ class PhoneLibrary(private val app: TideApp) {
 
     suspend fun load(query: Query, offset: Int, limit: Int): Page = withContext(Dispatchers.IO) {
         if (!app.canReadSongs()) throw ApiFailure(Issue("F01","请在我的唱片中授权读取本地音乐"))
-        val songs = gate.withLock { snapshot ?: scan().also { snapshot = it } }
+        val songs = gate.withLock {
+            val current = cache
+            current.songs ?: scan().also { current.songs = it }
+        }
         val stars = likes()
         val list = when (query.kind) {
             Kind.LOCAL, Kind.ALL, Kind.RECENT -> songs
