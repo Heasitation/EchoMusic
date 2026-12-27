@@ -698,6 +698,39 @@ class ScreenTest {
         }
     }
 
+    @Test fun stoppedCountSurvivesReentryUntilExactRetryCompletes() {
+        MockWebServer().use { web ->
+            web.enqueue(MockResponse().setBody("""{"totalCount":2,"items":[],"hasMore":true}"""))
+            web.enqueue(MockResponse().setBody("""{"totalCount":1,"items":[{"id":1,"sources":[{"id":1,"name":"One"}]}],"hasMore":false}"""))
+            val account = Account(web.url("/").toString(),"demo","user","test","device",usePortal = true)
+            model.profiles = Profiles(listOf(account))
+            model.api = Emby(account)
+            model.resourceScans.links = kotlinx.coroutines.flow.MutableStateFlow(
+                LinkState(wifi = true,validated = true,metered = true))
+            val visible = androidx.compose.runtime.mutableStateOf(true)
+            compose.setContent {
+                if (visible.value) MaterialTheme(colorScheme = theme) { Services(model,{}) }
+            }
+            fun await(check: () -> Boolean) = compose.waitUntil(15000) {
+                Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
+                check()
+            }
+            await { model.resourceScans.status[account.keyId] == "等待非计费网络" }
+            compose.onNodeWithText("停止统计").performScrollTo().performClick()
+            await { model.resourceScans.status.isEmpty() }
+            compose.runOnIdle { visible.value = false }
+            compose.onNodeWithText("继续统计").assertDoesNotExist()
+            compose.runOnIdle { visible.value = true }
+            compose.onNodeWithText("统计已停止").assertExists()
+            Assert.assertEquals(1,web.requestCount)
+            compose.onNodeWithText("继续统计").performScrollTo().performClick()
+            await { model.resources[account.keyId]?.songs == 1L }
+            compose.onNodeWithText("统计已停止").assertDoesNotExist()
+            compose.onNodeWithText("继续统计").assertDoesNotExist()
+            Assert.assertEquals(2,web.requestCount)
+        }
+    }
+
     @Test fun serviceScreenResumesMissingCountAfterPlaybackAndRetriesOnlyIncompleteScan() {
         MockWebServer().use { web ->
             val probes = java.util.concurrent.atomic.AtomicInteger()
