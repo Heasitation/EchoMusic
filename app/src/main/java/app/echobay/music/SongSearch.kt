@@ -220,7 +220,7 @@ private class SearchView {
                     add()
                 }
                 sources.firstOrNull { it.tag == song.id.substringBefore(':') }?.let { provider ->
-                    provider.forPlayback(song)?.let { DownloadAction(model,provider,it) }
+                    provider.forPlayback(song)?.let { DownloadAction(model,provider,it,searchContext = active) }
                 }
                 if (actual != null) {
                     val liked = model.favorite(actual)

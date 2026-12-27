@@ -21,7 +21,9 @@ import okhttp3.Request
 import java.io.IOException
 import java.io.OutputStream
 
-internal data class DownloadSong(val source: Emby, val row: Entry) {
+internal data class DownloadSong(val source: Emby, val row: Entry, val searchContext: Emby? = null) {
+    // applyLines replaces source.account in place. Validate the same snapshot used by the call.
+    val owner = source.account
     val key = source.tag + ":" + row.id
     private val extension = row.format.lowercase().takeIf { it.matches(Regex("[a-z0-9]{1,8}")) }
     val name = listOf(row.artist,row.title).filter(String::isNotBlank).joinToString(" - ")
@@ -33,10 +35,9 @@ internal data class DownloadSong(val source: Emby, val row: Entry) {
     fun call(): Call {
         require(source.local == null && source.sources.isEmpty() && row.type == "Audio" &&
             row.id.matches(Regex("[A-Za-z0-9_-]+"))) { "此歌曲不能下载" }
-        val account = source.account
-        val url = account.endpoint + "/emby/Items/${row.id}/Download"
+        val url = owner.endpoint + "/emby/Items/${row.id}/Download"
         return Network.download.newCall(Request.Builder().url(url)
-            .header("X-Emby-Token",account.token).header("Accept-Encoding","identity").build())
+            .header("X-Emby-Token",owner.token).header("Accept-Encoding","identity").build())
     }
 }
 
@@ -100,7 +101,7 @@ internal class SongDownloads(private val model: MusicModel) {
     }
 
     private fun saved(song: DownloadSong): Boolean {
-        if (song.source.account in model.profiles.saved) return true
+        if (song.owner in model.profiles.saved) return true
         model.toast("DL06 · 登录或线路已变更，请重新选择歌曲下载")
         return false
     }
@@ -108,7 +109,11 @@ internal class SongDownloads(private val model: MusicModel) {
     fun start(song: DownloadSong, chosen: Uri? = null) {
         // A document picker may return after the user has switched sources.
         if (!saved(song)) return
-        if (model.api?.leaves?.any { it.account == song.source.account } != true) {
+        // Search can explicitly select a saved source outside the active library.
+        val active = model.api
+        val current = if (song.searchContext != null) active === song.searchContext
+            else active?.leaves?.any { it.account == song.owner } == true
+        if (!current) {
             model.toast("DL06 · 来源已切换，请重新选择歌曲下载")
             return
         }
@@ -179,10 +184,12 @@ private fun ContentResolver.createSong(song: DownloadSong, type: String): Uri? {
     return insert(MediaStore.Audio.Media.EXTERNAL_CONTENT_URI,values)
 }
 
-@Composable internal fun DownloadAction(model: MusicModel, source: Emby, row: Entry) {
+@Composable internal fun DownloadAction(model: MusicModel, source: Emby, row: Entry, searchContext: Emby? = null) {
     val provider = source.origin(row.id)
     if (provider.local != null || row.type != "Audio") return
-    val song = remember(provider,row) { DownloadSong(provider,row.copy(id = source.raw(row.id))) }
+    val song = remember(provider,provider.account,row,searchContext) {
+        DownloadSong(provider,row.copy(id = source.raw(row.id)),searchContext)
+    }
     val downloads = model.downloads
     val status = downloads.status[song.key]
     if (status != null) {
