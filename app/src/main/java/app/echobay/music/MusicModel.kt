@@ -858,12 +858,12 @@ class MusicModel(application: Application) : AndroidViewModel(application), Play
         if (song.portalRoutes.isEmpty() || (id.isNotEmpty() && song.portalRoutes.none { it.id == id })) return
         val index = p.currentMediaItemIndex
         val position = p.currentPosition.coerceAtLeast(0L)
-        val resume = p.playWhenReady || p.playerError != null
+        // Media3 owns playWhenReady. An error is not a play command, and a
+        // pause during replacement must survive prepare().
         failure = null
         p.replaceMediaItem(index,server.media(song,quality,pinned = id))
         p.seekTo(index,position)
         p.prepare()
-        p.playWhenReady = resume
     }
 
     fun changeQuality(value: Int) {
@@ -890,11 +890,10 @@ class MusicModel(application: Application) : AndroidViewModel(application), Play
                 snapshot.map { ensureActive(); server.media(it,value) }
             }
             if (server !== api || player !== p || snapshot !== queue || !supportsQuality()) return@launch
-            val start = p.playWhenReady || p.playerError != null
+            // Keep the live play intent, including any pause during queue replacement.
             failure = null
             p.setMediaItems(media, trackIndex, p.currentPosition)
             p.prepare()
-            p.playWhenReady = start
         }
     }
 
