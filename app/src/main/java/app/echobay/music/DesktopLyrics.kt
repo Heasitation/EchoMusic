@@ -13,6 +13,10 @@ import kotlin.math.roundToInt
 internal const val OVERLAY_LYRICS = "lyrics.overlay"
 internal const val MEDIA_LYRICS = "lyrics.notification"
 
+internal fun TideApp.canOverlay() = runCatching { Settings.canDrawOverlays(this) }.getOrDefault(false)
+
+internal fun TideApp.overlayEnabled() = prefs.getBoolean(OVERLAY_LYRICS,false) && canOverlay()
+
 internal data class DesktopLine(val text: String, val following: String?)
 
 internal fun Lyrics.desktopLine(at: Long): DesktopLine? {
@@ -43,7 +47,7 @@ internal class FloatingLyrics(private val app: TideApp) {
 
     fun show(line: DesktopLine?) {
         if (line == null || keyguard.isKeyguardLocked || !power.isInteractive ||
-            !Settings.canDrawOverlays(app) || !app.prefs.getBoolean(OVERLAY_LYRICS,false)) {
+            !app.overlayEnabled()) {
             if (view != null) hide()
             return
         }
