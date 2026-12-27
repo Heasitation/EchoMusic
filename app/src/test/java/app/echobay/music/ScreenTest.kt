@@ -204,6 +204,53 @@ class ScreenTest {
         compose.onNodeWithText("连接并登录").assertIsEnabled()
     }
 
+    @Test fun reusedThumbnailWaitsForPlaybackAndDropsObsoleteRows() {
+        val app = model.getApplication<TideApp>()
+        val first = Emby(Account("https://music.example","one","a","test","device"))
+        val owner = mutableStateOf(first)
+        val url = mutableStateOf("first")
+        val submissions = mutableListOf<Pair<String,String>>()
+        try {
+            compose.setContent {
+                val source = owner.value
+                val image = url.value
+                if (thumbnailReady(app,source,image)) {
+                    androidx.compose.runtime.LaunchedEffect(source,image) {
+                        submissions += source.account.user to image
+                    }
+                }
+            }
+            compose.mainClock.advanceTimeBy(200)
+            compose.runOnIdle {
+                Assert.assertEquals(listOf("a" to "first"),submissions)
+                app.playbackBusy.value = true
+                url.value = "skipped"
+            }
+            compose.mainClock.advanceTimeBy(200)
+            compose.runOnIdle { url.value = "last" }
+            compose.mainClock.advanceTimeBy(200)
+            compose.runOnIdle {
+                Assert.assertEquals(1,submissions.size)
+                app.playbackBusy.value = false
+            }
+            compose.mainClock.advanceTimeBy(200)
+            compose.runOnIdle {
+                Assert.assertEquals(listOf("a" to "first","a" to "last"),submissions)
+                app.playbackBusy.value = true
+                owner.value = Emby(first.account.copy(user = "b"))
+            }
+            compose.mainClock.advanceTimeBy(200)
+            compose.runOnIdle {
+                Assert.assertEquals(2,submissions.size)
+                app.playbackBusy.value = false
+            }
+            compose.mainClock.advanceTimeBy(200)
+            compose.runOnIdle {
+                Assert.assertEquals(listOf("a" to "first","a" to "last","b" to "last"),submissions)
+            }
+        } finally { app.playbackBusy.value = false }
+    }
+
     private fun cover(variant: Int = 0): String {
         val file = File(compose.activity.cacheDir, "test-cover-$variant.png")
         val image = Bitmap.createBitmap(840, 840, Bitmap.Config.ARGB_8888)
