@@ -66,6 +66,15 @@ class PhoneLibrary(private val app: TideApp) {
     }
 
     private fun history() = prefs.getString("phone.history", "").orEmpty().split(',').filter { it.isNotEmpty() }
+    private fun historySongs(songs: List<Entry>): List<Entry> {
+        val recent = history()
+        if (recent.isEmpty()) return emptyList()
+        // Index only the songs in the last 500 plays. Deleted files drop out in mapNotNull.
+        val wanted = recent.toHashSet()
+        val matches = songs.filter { it.id in wanted }.associateBy { it.id }
+        return recent.mapNotNull(matches::get)
+    }
+
     fun played(id: String) {
         prefs.edit().putString("phone.history", (listOf(id) + history()).distinct().take(500).joinToString(",")).apply()
     }
@@ -81,7 +90,7 @@ class PhoneLibrary(private val app: TideApp) {
         val list = when (query.kind) {
             Kind.LOCAL, Kind.ALL, Kind.RECENT -> songs
             Kind.FAVORITES -> songs.filter { it.id in stars }
-            Kind.HISTORY -> if (history().isEmpty()) emptyList() else history().mapNotNull(songs.associateBy { it.id }::get)
+            Kind.HISTORY -> historySongs(songs)
             Kind.SEARCH -> songs.filter { it.title.contains(query.key,true) || it.album.contains(query.key,true) ||
                 it.artist.contains(query.key,true) }
             Kind.ALBUMS, Kind.NEW_ALBUMS -> songs.filter { it.albumId.isNotBlank() }.distinctBy { it.albumId }.map {

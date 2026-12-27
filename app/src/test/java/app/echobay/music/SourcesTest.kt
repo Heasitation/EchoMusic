@@ -126,23 +126,50 @@ class SourcesTest {
         assertNull(app.source(Profiles(),SourceMode.PHONE))
     }
 
-    @Test fun localScanPlayFavoriteHistoryAndPermission() = runBlocking {
+    private fun provideLocalRows(rows: MatrixCursor.() -> Unit) {
         Shadows.shadowOf(app).grantPermissions(audioPermission)
         ShadowContentResolver.registerProviderInternal("media",object : ContentProvider() {
             override fun onCreate() = true
             override fun query(uri: Uri, projection: Array<out String>?, selection: String?, args: Array<out String>?, sort: String?): MatrixCursor {
                 assertTrue(selection!!.contains("is_music"))
                 assertTrue(selection.contains("is_ringtone"))
-                return MatrixCursor(projection).apply {
-                    addRow(arrayOf<Any>(31,"枫","歌手","秋天",77,33333,3,"song.flac","audio/flac",4000000L))
-                    addRow(arrayOf<Any>(47,"影片","导演","电影",78,44444,0,"film.mp4","video/mp4",5000000L))
-                }
+                return MatrixCursor(projection).apply(rows)
             }
             override fun getType(uri: Uri): String? = null
             override fun update(uri: Uri, values: ContentValues?, selection: String?, args: Array<out String>?) = 0
             override fun delete(uri: Uri, selection: String?, args: Array<out String>?) = 0
             override fun insert(uri: Uri, values: ContentValues?): Uri? = null
         })
+    }
+
+    @Test fun localHistoryPagesFollowPlayOrderAndSkipMissingFiles() = runBlocking {
+        provideLocalRows {
+            for (i in 1..20_000) addRow(arrayOf<Any>(i,"Track $i","","",0,60000,0,"$i.flac","audio/flac",1024L))
+        }
+        val local = PhoneLibrary(app)
+        suspend fun page(offset: Int) = local.load(Query(Kind.HISTORY),offset,50)
+        assertTrue(page(0).items.isEmpty())
+        // A full saved history in playback order. One file has since been removed.
+        val ids = (1..500).map { ((it * 997) % 20_000 + 1).toString() }
+        val missing = 24
+        val saved = ids.toMutableList().apply { set(missing,"30000") }
+        app.prefs.edit().putString("phone.history",saved.joinToString(",")).apply()
+        val expected = saved.filterNot { it == "30000" }
+        local.favorite(expected[50],true)
+        val pages = (0 until expected.size step 50).map { page(it) }
+        assertTrue(pages.all { it.total == expected.size })
+        assertEquals(expected,pages.flatMap { it.items }.map { it.id })
+        assertTrue(pages[1].items.first().favorite)
+        assertTrue(page(500).items.isEmpty())
+        local.played(expected.last())
+        assertEquals(expected.last(),page(0).items.first().id)
+    }
+
+    @Test fun localScanPlayFavoriteHistoryAndPermission() = runBlocking {
+        provideLocalRows {
+            addRow(arrayOf<Any>(31,"枫","歌手","秋天",77,33333,3,"song.flac","audio/flac",4000000L))
+            addRow(arrayOf<Any>(47,"影片","导演","电影",78,44444,0,"film.mp4","video/mp4",5000000L))
+        }
         val local = localSource(app)
         val row = local.load(Query(Kind.ALL)).items.single()
         assertEquals("枫",row.title)
