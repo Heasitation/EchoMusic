@@ -120,8 +120,99 @@ class ScreenTest {
             } finally { app.playbackBusy.value = false }
         }
     }
+
+    @Test fun shortLandscapeLargeTextKeepsTransportReachable() {
+        val song = Entry("1","海风".repeat(32),"艺术家".repeat(10),"",null,180000,false,"FLAC","Audio",1)
+        compose.setContent {
+            val density = androidx.compose.ui.platform.LocalDensity.current
+            androidx.compose.runtime.CompositionLocalProvider(androidx.compose.ui.platform.LocalDensity provides
+                androidx.compose.ui.unit.Density(density.density,1.6f)) {
+                MaterialTheme(colorScheme = theme) {
+                    Box(Modifier.fillMaxSize()) { Box(Modifier.size(380.dp,300.dp)) { FullPlayer(model,song) } }
+                }
+            }
+        }
+        compose.onNodeWithContentDescription("收起播放页").assertHeightIsAtLeast(48.dp).assertHasClickAction()
+        compose.onNodeWithContentDescription("播放进度").performScrollTo().assertIsDisplayed()
+            .assertHeightIsAtLeast(48.dp).assertIsNotEnabled()
+        for (label in listOf("上一首","播放","下一首")) {
+            compose.onNodeWithContentDescription(label).performScrollTo().assertIsDisplayed().assertHasClickAction()
+        }
+        capture("landscape-transport")
+        compose.onNodeWithContentDescription("媒体音量").performScrollTo().assertHeightIsAtLeast(48.dp)
+        capture("landscape-volume")
+        val handle = compose.onNodeWithContentDescription("展开播放队列和音频详情")
+        handle.assertIsDisplayed().assertHeightIsAtLeast(48.dp).assertHasClickAction()
+        val volume = compose.onNodeWithContentDescription("媒体音量").fetchSemanticsNode().boundsInRoot
+        Assert.assertTrue(volume.bottom <= handle.fetchSemanticsNode().boundsInRoot.top + 1f)
+    }
+
+    @Test fun compactLargeTextMiniControlsAndNavigationExposeDistinctTargets() {
+        val song = Entry("1","潮汐与海风".repeat(16),"歌手".repeat(20),"",null,200000,false,"FLAC","Audio",1)
+        val tab = androidx.compose.runtime.mutableIntStateOf(0)
+        compose.setContent {
+            val density = androidx.compose.ui.platform.LocalDensity.current
+            androidx.compose.runtime.CompositionLocalProvider(androidx.compose.ui.platform.LocalDensity provides
+                androidx.compose.ui.unit.Density(density.density,1.6f)) {
+                MaterialTheme(colorScheme = theme) {
+                    Column(Modifier.width(320.dp)) {
+                        MiniPlayer(model,song)
+                        GlassNav(tab.intValue) { tab.intValue = it }
+                    }
+                }
+            }
+        }
+        capture("compact-mini-tabs")
+        val controls = listOf("上一首","播放","下一首").map {
+            compose.onNodeWithContentDescription(it).assertHasClickAction().assertIsDisplayed()
+                .assertWidthIsAtLeast(48.dp).assertHeightIsAtLeast(48.dp).fetchSemanticsNode().boundsInRoot
+        }
+        controls.zipWithNext().forEach { (left,right) -> Assert.assertTrue(left.right <= right.left) }
+        compose.onNodeWithText("首页").assertIsSelected()
+        compose.onNodeWithText("音乐库").assertIsNotSelected().assertHeightIsAtLeast(48.dp).performClick()
+        compose.onNodeWithText("音乐库").assertIsSelected()
+        compose.onNodeWithText("首页").assertIsNotSelected()
+        Assert.assertFalse(model.expanded)
+        val expand = compose.onNodeWithText(song.title).assertHasClickAction().assertHeightIsAtLeast(48.dp)
+        Assert.assertTrue(expand.fetchSemanticsNode().boundsInRoot.right <= controls.first().left)
+        expand.performClick()
+        compose.waitForIdle()
+        Assert.assertTrue(model.expanded)
+    }
+
     @get:Rule val compose = createAndroidComposeRule<ComponentActivity>()
     private val model by lazy { MusicModel(ApplicationProvider.getApplicationContext<TideApp>()) }
+
+    @Test @Config(sdk = [30])
+    fun android11ShowsBaseNavigationWithoutOverwritingLightPreference() {
+        compose.setContent { MaterialTheme(colorScheme = theme) {
+            Column {
+                ThemePicker(model)
+                GlassNav(0,model.navigationLight) {}
+            }
+        } }
+        compose.onNodeWithText("导航高光").assertIsNotEnabled().assertIsOff()
+        compose.onNodeWithText("需要 Android 13",substring = true).assertIsDisplayed()
+        Assert.assertTrue(model.navigationLight)
+    }
+
+    @Test fun navigationLightRetainsChoiceWhenHardwareAccelerationIsUnavailable() {
+        val accelerated = mutableStateOf(true)
+        compose.setContent { MaterialTheme(colorScheme = theme) {
+            NavigationLightSetting(model,accelerated.value)
+        } }
+        val light = compose.onNodeWithText("导航高光")
+        light.assertIsEnabled().assertIsOn().performClick().assertIsOff()
+        Assert.assertFalse(model.navigationLight)
+        Assert.assertFalse(MusicModel(ApplicationProvider.getApplicationContext<TideApp>()).navigationLight)
+        light.performClick().assertIsOn()
+        compose.runOnIdle { accelerated.value = false }
+        light.assertIsNotEnabled().assertIsOff()
+        compose.onNodeWithText("没有硬件加速",substring = true).assertIsDisplayed()
+        Assert.assertTrue(model.navigationLight)
+        compose.runOnIdle { accelerated.value = true }
+        light.assertIsOn()
+    }
 
     @Test fun pollingStopsWhenCoveredOrStoppedAndRestartsOnceWhenVisible() {
         val owner = object : LifecycleOwner {
@@ -202,6 +293,53 @@ class ScreenTest {
         compose.onNodeWithText("服务器地址（含端口）").performTextInput("https://music.example.com")
         compose.onNodeWithText("用户名").performTextInput("listener")
         compose.onNodeWithText("连接并登录").assertIsEnabled()
+    }
+
+    @Test fun reusedThumbnailWaitsForPlaybackAndDropsObsoleteRows() {
+        val app = model.getApplication<TideApp>()
+        val first = Emby(Account("https://music.example","one","a","test","device"))
+        val owner = mutableStateOf(first)
+        val url = mutableStateOf("first")
+        val submissions = mutableListOf<Pair<String,String>>()
+        try {
+            compose.setContent {
+                val source = owner.value
+                val image = url.value
+                if (thumbnailReady(app,source,image)) {
+                    androidx.compose.runtime.LaunchedEffect(source,image) {
+                        submissions += source.account.user to image
+                    }
+                }
+            }
+            compose.mainClock.advanceTimeBy(200)
+            compose.runOnIdle {
+                Assert.assertEquals(listOf("a" to "first"),submissions)
+                app.playbackBusy.value = true
+                url.value = "skipped"
+            }
+            compose.mainClock.advanceTimeBy(200)
+            compose.runOnIdle { url.value = "last" }
+            compose.mainClock.advanceTimeBy(200)
+            compose.runOnIdle {
+                Assert.assertEquals(1,submissions.size)
+                app.playbackBusy.value = false
+            }
+            compose.mainClock.advanceTimeBy(200)
+            compose.runOnIdle {
+                Assert.assertEquals(listOf("a" to "first","a" to "last"),submissions)
+                app.playbackBusy.value = true
+                owner.value = Emby(first.account.copy(user = "b"))
+            }
+            compose.mainClock.advanceTimeBy(200)
+            compose.runOnIdle {
+                Assert.assertEquals(2,submissions.size)
+                app.playbackBusy.value = false
+            }
+            compose.mainClock.advanceTimeBy(200)
+            compose.runOnIdle {
+                Assert.assertEquals(listOf("a" to "first","a" to "last","b" to "last"),submissions)
+            }
+        } finally { app.playbackBusy.value = false }
     }
 
     private fun cover(variant: Int = 0): String {
@@ -509,9 +647,10 @@ class ScreenTest {
             compose.onNodeWithText("青屿").performClick()
             settle()
             Assert.assertEquals(2,model.palette)
-            compose.onNodeWithText("32 MB").performClick()
+            compose.onNodeWithText("导航高光").assertExists()
+            compose.onNodeWithText("32 MB").performScrollTo().performClick()
             Assert.assertEquals(32,model.buffer.settings.value.mb)
-            compose.onNodeWithContentDescription("返回我的唱片").performClick()
+            compose.onNodeWithContentDescription("返回我的唱片").performScrollTo().performClick()
             compose.onNodeWithText("添加服务").assertIsDisplayed()
             compose.onNodeWithText("添加服务").performClick()
             org.junit.Assert.assertTrue(model.adding)
@@ -846,6 +985,46 @@ class ScreenTest {
             Assert.assertEquals(1,model.resources[a.keyId]?.scannedSongs)
             Assert.assertEquals(17,model.resources[b.keyId]?.scannedSongs)
             Assert.assertEquals(b,model.api?.account)
+        }
+    }
+
+    @Test fun stoppedCountSurvivesReentryUntilExactRetryCompletes() {
+        MockWebServer().use { web ->
+            val probes = java.util.concurrent.atomic.AtomicInteger()
+            web.dispatcher = object : Dispatcher() {
+                override fun dispatch(request: RecordedRequest): MockResponse {
+                    if (request.requestUrl!!.encodedPath != "/api/user/media") return MockResponse().setResponseCode(404)
+                    val more = probes.incrementAndGet() == 1
+                    return MockResponse().setBody("""{"totalCount":${if (more) 2 else 1},"items":[{"id":1,"sources":[{"id":1,"name":"One"}]}],"hasMore":$more}""")
+                }
+            }
+            val account = Account(web.url("/").toString(),"demo","user","test","device",usePortal = true)
+            model.profiles = Profiles(listOf(account))
+            model.api = Emby(account)
+            model.resourceScans.links = kotlinx.coroutines.flow.MutableStateFlow(
+                LinkState(wifi = true,validated = true,metered = true))
+            val visible = androidx.compose.runtime.mutableStateOf(true)
+            compose.setContent {
+                if (visible.value) MaterialTheme(colorScheme = theme) { Services(model,{}) }
+            }
+            fun await(check: () -> Boolean) = compose.waitUntil(15000) {
+                Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
+                check()
+            }
+            await { model.resourceScans.status[account.keyId] == "等待非计费网络" }
+            compose.onNodeWithText("停止统计").performScrollTo().performClick()
+            await { model.resourceScans.status.isEmpty() }
+            compose.runOnIdle { visible.value = false }
+            compose.onNodeWithText("继续统计").assertDoesNotExist()
+            compose.runOnIdle { visible.value = true }
+            compose.onNodeWithText("统计已停止").assertExists()
+            Assert.assertEquals(1,probes.get())
+            compose.onNodeWithText("继续统计").performScrollTo().performClick()
+            await { model.counting.isEmpty() && probes.get() >= 2 }
+            Assert.assertEquals(1L,model.resources[account.keyId]?.songs)
+            compose.onNodeWithText("统计已停止").assertDoesNotExist()
+            compose.onNodeWithText("继续统计").assertDoesNotExist()
+            Assert.assertEquals(2,probes.get())
         }
     }
 
@@ -1310,6 +1489,37 @@ class ScreenTest {
         capture("outputs")
     }
 
+    @Test fun portalRouteChangeDoesNotUndoPauseOrTreatFailureAsPlay() {
+        val server = Emby(Account("https://music.example.org","demo","user","test","device",usePortal = true))
+        model.api = server
+        val song = Entry("ep_11","One","Artist","Album",null,240000,false,"FLAC","Audio",1,
+            portalRoutes = listOf(PortalRoute("ep_11","A"),PortalRoute("ep_22","B")))
+        val actual = androidx.media3.exoplayer.ExoPlayer.Builder(compose.activity).build()
+        val error = androidx.media3.common.PlaybackException("output",null,
+            androidx.media3.common.PlaybackException.ERROR_CODE_AUDIO_TRACK_WRITE_FAILED)
+        var interrupt = false
+        try {
+            actual.setMediaItem(server.media(song,0),81234L)
+            model.player = object : androidx.media3.common.ForwardingPlayer(actual) {
+                override fun getPlayerError() = error
+                override fun prepare() { if (interrupt) actual.pause() }
+            }
+            model.selectPortalRoute("ep_22")
+            Assert.assertEquals("ep_22",actual.currentMediaItem!!.mediaMetadata.extras!!.getString("ccPinned"))
+            Assert.assertFalse(actual.playWhenReady)
+            actual.play()
+            model.selectPortalRoute("ep_11")
+            Assert.assertTrue(actual.playWhenReady)
+            interrupt = true
+            model.selectPortalRoute("ep_22")
+            Assert.assertFalse(actual.playWhenReady)
+            Assert.assertEquals(81234L,actual.currentPosition)
+        } finally {
+            model.player = null
+            actual.release()
+        }
+    }
+
     @Test fun remotePlaybackQualityUsesRealTargets() {
         val account = Account("https://music.example.org","River","2","other","device")
         model.api = Emby(account)
@@ -1318,12 +1528,14 @@ class ScreenTest {
         model.trackIndex = 1
         model.queue = listOf(song.copy(id = "41"),song)
         val actual = androidx.media3.exoplayer.ExoPlayer.Builder(compose.activity).build()
+        var priorError: androidx.media3.common.PlaybackException? = null
         var prepared = 0
         fun waitForQueue(count: Int) = compose.waitUntil(6000) {
             Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
             prepared == count
         }
         model.player = object : androidx.media3.common.ForwardingPlayer(actual) {
+            override fun getPlayerError() = priorError
             override fun getCurrentPosition() = 81234L
             override fun prepare() { prepared++ } // inspect the Media3 queue before any network access
         }
@@ -1332,6 +1544,8 @@ class ScreenTest {
             compose.onNodeWithText("无损直放 · FLAC").performClick()
             waitForQueue(1)
             Assert.assertEquals("true",actual.currentMediaItem!!.localConfiguration!!.uri.getQueryParameter("Static"))
+            priorError = androidx.media3.common.PlaybackException("network",null,
+                androidx.media3.common.PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_TIMEOUT)
             compose.onNodeWithText("高品质 · AAC 256 kbps").performClick()
             waitForQueue(2)
             Assert.assertEquals(1,actual.currentMediaItemIndex)
@@ -1504,6 +1718,7 @@ class ScreenTest {
         compose.runOnIdle { actual.release() }
     }
 
+    @OptIn(androidx.compose.ui.test.ExperimentalTestApi::class)
     @Test fun progressShowsBufferedEndpointAndKeepsSeeking() {
         val song = Entry("99","夏日回声","潮汐乐队","海边",cover(),200000,false,"FLAC","Audio",1)
         model.api = Emby(Account("https://music.example.org","River","2","other","device"))
@@ -1525,6 +1740,7 @@ class ScreenTest {
         compose.setContent { MaterialTheme(colorScheme = theme) { Surface { FullPlayer(model,song) } } }
         settle()
         val bar = compose.onNodeWithContentDescription("播放进度")
+        bar.assertHeightIsAtLeast(48.dp)
         bar.assert(hasStateDescription("缓冲中，已播放 25%，已缓冲至 60%"))
         capture("buffered-track")
         bar.performTouchInput {
@@ -1537,6 +1753,10 @@ class ScreenTest {
         bar.performSemanticsAction(androidx.compose.ui.semantics.SemanticsActions.SetProgress) { it(.75f) }
         Assert.assertEquals(150000L,position)
         bar.assert(hasStateDescription("缓冲中，已播放 75%"))
+        bar.performSemanticsAction(androidx.compose.ui.semantics.SemanticsActions.RequestFocus)
+        bar.performKeyInput { pressKey(androidx.compose.ui.input.key.Key.DirectionLeft) }
+        Assert.assertEquals(145000L,position)
+        Assert.assertTrue(model.playing)
         compose.runOnIdle { actual.release() }
     }
 
@@ -1567,6 +1787,7 @@ class ScreenTest {
         }
         compose.setContent { MaterialTheme(colorScheme = theme) { Surface { FullPlayer(model,model.current!!) } } }
         val bar = compose.onNodeWithContentDescription("播放进度")
+        bar.assertHeightIsAtLeast(48.dp)
         bar.assert(hasStateDescription("缓冲中，已播放 25%，已缓冲至 60%"))
         compose.runOnIdle {
             media = sources.media(local,0)
@@ -1646,7 +1867,12 @@ class ScreenTest {
         captureSheet("import-loaded")
         checkLetterRail()
         compose.onNodeWithText(song.title).performClick()
+        compose.onNodeWithText("搜索歌名、艺人、专辑").performTextInput("月光")
+        settle()
+        compose.onNodeWithText(song.title).assertDoesNotExist()
         compose.onNodeWithText("月光海岸").performClick()
+        compose.onNode(hasSetTextAction()).performTextClearance()
+        settle()
         captureSheet("list-import")
         compose.onNodeWithText("导入 2 首").performClick()
         settle()

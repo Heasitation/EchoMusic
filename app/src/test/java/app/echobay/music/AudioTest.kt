@@ -230,6 +230,7 @@ class AudioTest {
     @Test fun nativeUnavailableFallsBackToSystem() = playWav(Engine.AAUDIO)
     @Test fun directUnavailableFallsBackToSystem() = playWav(Engine.DIRECT)
     @Test fun exoplayerBuffersAudioFromUniversalEndpoint() = playWav(Engine.TRACK)
+    @Test fun repeatedUniversalOutputProbe() { repeat(12) { playWav(Engine.TRACK) } }
     @Test fun fixedRateWavReachesAudioTrack() = playWav(Engine.TRACK,48000)
 
     @Test fun packed24ReachesFloatOutput() = playWav(Engine.TRACK,bits = 24)

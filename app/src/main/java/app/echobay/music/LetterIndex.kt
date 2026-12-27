@@ -23,6 +23,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.*
 import java.util.Locale
 import kotlin.math.roundToInt
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
@@ -35,34 +37,53 @@ internal data class LetterIndex(val songs: List<Entry>, val groups: List<Section
 
 // Android's Chinese ICU collation buckets group Han and Latin titles together.
 // Only build these on the worker dispatcher, never during a drag or recomposition.
-internal fun letterIndex(entries: List<Entry>, grid: Boolean): LetterIndex {
+internal fun letterIndex(entries: List<Entry>, grid: Boolean, job: Job? = null): LetterIndex {
+    job?.ensureActive()
     if (entries.isEmpty()) return LetterIndex(emptyList(),emptyList())
-    val buckets = AlphabeticIndex<Unit>(Locale.SIMPLIFIED_CHINESE).addLabels(Locale.ENGLISH)
-        .buildImmutableIndex()
+    val buckets by lazy(LazyThreadSafetyMode.NONE) {
+        AlphabeticIndex<Unit>(Locale.SIMPLIFIED_CHINESE).addLabels(Locale.ENGLISH).buildImmutableIndex()
+    }
     val collator = java.text.Collator.getInstance(Locale.SIMPLIFIED_CHINESE)
-    val groups = entries.groupBy { song ->
+    // A..Z followed by #. Only the private buckets are ever sorted in place.
+    val groups = Array(27) { ArrayList<Entry>() }
+    entries.forEachIndexed { i,song ->
+        if (i % 256 == 0) job?.ensureActive()
         val title = song.title.trimStart { !it.isLetterOrDigit() }
         val first = title.firstOrNull()?.uppercaseChar()
-        when {
-            first == null || first.isDigit() -> "#"
-            first in 'A'..'Z' -> first.toString()
+        val label = when {
+            first == null || first.isDigit() -> '#'
+            first in 'A'..'Z' -> first
             else -> buckets.getBucket(buckets.getBucketIndex(title))?.label?.uppercase()
-                ?.takeIf { it.length == 1 && it.first() in 'A'..'Z' } ?: "#"
+                ?.singleOrNull()?.takeIf { it in 'A'..'Z' } ?: '#'
         }
+        groups[if (label == '#') 26 else label - 'A'].add(song)
     }
     val sorted = ArrayList<Entry>(entries.size)
+    val sections = ArrayList<Section>()
     var row = 0
-    val sections = groups.keys.sortedBy { if (it == "#") "~" else it }.map { label ->
-        val songs = groups.getValue(label)
-        val section = Section(label, sorted.size, songs.size, row)
+    for ((slot,songs) in groups.withIndex()) {
+        if (songs.isEmpty()) continue
+        job?.ensureActive()
+        val label = if (slot == 26) "#" else ('A' + slot).toString()
+        sections.add(Section(label,sorted.size,songs.size,row))
         row += 1 + if (grid) (songs.size+1)/2 else songs.size
-        if (songs.size < 128) sorted.addAll(songs.sortedWith { a,b -> collator.compare(a.title,b.title) })
-        else {
-            // Compute each ICU key once, retaining at most one bucket of keys.
-            val keyed = songs.map { collator.getCollationKey(it.title) to it }
-            keyed.sortedBy { it.first }.mapTo(sorted) { it.second }
+        if (songs.size < 128) {
+            songs.sortWith { a,b -> collator.compare(a.title,b.title) }
+            sorted.addAll(songs)
+        } else {
+            val keyed = Array(songs.size) { i ->
+                if (i % 256 == 0) job?.ensureActive()
+                val song = songs[i]
+                collator.getCollationKey(song.title) to song
+            }
+            var comparisons = 0
+            keyed.sortWith { a,b ->
+                if (++comparisons % 2048 == 0) job?.ensureActive()
+                a.first.compareTo(b.first)
+            }
+            job?.ensureActive()
+            keyed.mapTo(sorted) { it.second }
         }
-        section
     }
     return LetterIndex(sorted,sections)
 }
@@ -73,7 +94,7 @@ internal fun letterIndex(entries: List<Entry>, grid: Boolean): LetterIndex {
     if (entries.size < 2) return null
     var index by remember(entries,grid) { mutableStateOf<LetterIndex?>(null) }
     LaunchedEffect(entries,grid) {
-        index = withContext(Dispatchers.Default) { letterIndex(entries,grid) }
+        index = withContext(Dispatchers.Default) { letterIndex(entries,grid,coroutineContext[Job]) }
     }
     return index
 }

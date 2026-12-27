@@ -170,8 +170,14 @@ class Emby(account: Account, private val http: OkHttpClient = Network.api,
     fun url(path: String, args: Map<String, String> = emptyMap()): HttpUrl =
         buildUrl(account.endpoint,path,args)
 
+    // Only the immutable account base is reused. Each song still gets a fresh
+    // builder, and API requests to a selected alternate line use its own root.
+    private fun rootUrl(base: String) = (base.trimEnd('/') + "/emby/").toHttpUrlOrNull()!!
+    private val accountRoot by lazy { rootUrl(this.account.base) }
+
     private fun buildUrl(base: String, path: String, args: Map<String,String>): HttpUrl {
-        val builder = (base.trimEnd('/') + "/emby/").toHttpUrlOrNull()!!.newBuilder().addPathSegments(path)
+        val root = if (base == account.base) accountRoot else rootUrl(base)
+        val builder = root.newBuilder().addPathSegments(path)
         args.forEach { (key, value) -> builder.addQueryParameter(key, value) }
         return builder.build()
     }
@@ -235,16 +241,16 @@ class Emby(account: Account, private val http: OkHttpClient = Network.api,
             "IncludeItemTypes" to "Audio", "SortBy" to "SortName", "SortOrder" to "Ascending",
             "Fields" to "Genres,ProviderIds,MediaStreams", "EnableTotalRecordCount" to "true")
 
-    suspend fun load(query: Query, offset: Int = 0, limit: Int = 50, cursor: Map<String,SourceOffset>? = null): Page {
+    suspend fun load(query: Query, offset: Int = 0, limit: Int = 50, cursor: Map<String,SourceOffset>? = null, fresh: Boolean = false): Page {
         if (query.kind == Kind.LOCAL) {
             val phone = leaves.firstOrNull { it.local != null } ?: throw ApiFailure(Issue("F01","请先授权本地音乐"))
             val page = phone.local!!.load(query,offset,limit)
             return if (sources.isEmpty()) page else page.copy(items = page.items.map(phone::scoped))
         }
         local?.let { return it.load(query,offset,limit) }
-        if (sources.isNotEmpty()) return merged(query,offset,limit,cursor)
+        if (sources.isNotEmpty()) return merged(query,offset,limit,cursor,fresh = fresh)
         if (account.portalMusic && query.kind in setOf(Kind.ALL,Kind.RECENT,Kind.SEARCH))
-            return portal.load(query,offset,limit)
+            return portal.load(query,offset,limit,fresh)
         val p = songArgs(offset,limit)
         var path = "Users/${account.user}/Items"
         when (query.kind) {

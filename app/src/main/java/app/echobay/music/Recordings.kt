@@ -1,5 +1,7 @@
 package app.echobay.music
 
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.ensureActive
 import org.json.JSONArray
 import org.json.JSONObject
 import java.text.Normalizer
@@ -140,17 +142,21 @@ internal data class Recordings(val songs: List<Entry>, val variants: Map<String,
 }
 
 // Keep the first occurrence's position and every playable source. Never collapse two items from one library.
-internal fun recordings(rows: List<Entry>): Recordings {
+internal fun recordings(rows: List<Entry>, job: Job? = null): Recordings {
     val buckets = HashMap<Pair<String,String>, MutableList<MutableList<Entry>>>()
     val order = mutableListOf<MutableList<Entry>>()
-    for (row in rows.distinctBy { it.id }) {
+    val seen = HashSet<String>()
+    for ((i,row) in rows.withIndex()) {
+        if (i % 256 == 0) job?.ensureActive()
+        if (!seen.add(row.id)) continue
         val groups = buckets.getOrPut(row.recordKey()) { mutableListOf() }
         val existing = groups.firstOrNull { group -> group.all { compatible(it,row) } }
         if (existing != null) existing.add(row)
         else mutableListOf(row).also { order.add(it); groups.add(it) }
     }
     val variants = mutableMapOf<String,List<Entry>>()
-    val songs = order.map { group ->
+    val songs = order.mapIndexed { i,group ->
+        if (i % 256 == 0) job?.ensureActive()
         if (group.size > 1) {
             group.sortWith(signalOrder)
             variants[group.first().id] = group

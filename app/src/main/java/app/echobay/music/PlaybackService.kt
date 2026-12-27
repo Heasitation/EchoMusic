@@ -1,6 +1,7 @@
 @file:androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
 package app.echobay.music
 
+import android.app.AppOpsManager
 import android.app.PendingIntent
 import android.content.Intent
 import android.net.Uri
@@ -78,6 +79,12 @@ class PlaybackService : MediaSessionService(), Player.Listener {
     private lateinit var car: CarPlayer
     private val floating by lazy { FloatingLyrics(app) }
     private var lyricJob: Job? = null
+    private var followingOverlay = false
+    private val overlayAccess = AppOpsManager.OnOpChangedListener { _,_ ->
+        scope.launch {
+            if (player.isPlaying && app.overlayEnabled() != followingOverlay) followLyrics()
+        }
+    }
     private val outputs by lazy { OutputProfiles(app.prefs) }
     private var pendingOutput: Job? = null
     private val observer = android.content.SharedPreferences.OnSharedPreferenceChangeListener { _,key ->
@@ -130,6 +137,11 @@ class PlaybackService : MediaSessionService(), Player.Listener {
         updateOutput(true)
         car = CarPlayer(player)
         app.prefs.registerOnSharedPreferenceChangeListener(observer)
+        // An overlay permission can change while the settings screen is closed.
+        runCatching {
+            getSystemService(AppOpsManager::class.java)?.startWatchingMode(
+                AppOpsManager.OPSTR_SYSTEM_ALERT_WINDOW,packageName,overlayAccess)
+        }
         player.addListener(this)
         val intent = PendingIntent.getActivity(this, 0, Intent(this, MainActivity::class.java),
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
@@ -139,27 +151,22 @@ class PlaybackService : MediaSessionService(), Player.Listener {
         app.widgets.lyricPresenceChanged = ::followLyrics
         app.controls.bind(player)
         scope.launch { app.buffer.follow(player,network.link) }
-        scope.launch {
-            // Picks up Android's media output switcher even if both devices
-            // stay connected. Ignore unavailable routes while a sink restarts.
-            while (isActive) {
-                delay(700)
-                updateHeadroom(player)
-                if (player.isPlaying && pendingOutput?.isActive != true) updateOutput(routeChangedOnly = true)
-            }
-        }
-        scope.launch {
-            var seconds = 0
-            while (isActive) {
-                delay(1000)
-                if (player.isPlaying) {
-                    last = player.currentPosition
-                    if (++seconds >= 10) {
-                        send("TimeUpdate")
-                        app.controls.checkpoint(player)
-                        seconds = 0
-                    }
-                }
+    }
+
+    // Detect route changes while both devices stay connected. Buffering and
+    // pause transitions still update headroom immediately through onEvents.
+    private val routePoll = PlaybackPoll(scope,700) {
+        updateHeadroom(player)
+        if (player.isPlaying && pendingOutput?.isActive != true) updateOutput(routeChangedOnly = true)
+    }
+    private var seconds = 0
+    private val progressPoll = PlaybackPoll(scope,1000) {
+        if (player.isPlaying) {
+            last = player.currentPosition
+            if (++seconds >= 10) {
+                send("TimeUpdate")
+                app.controls.checkpoint(player)
+                seconds = 0
             }
         }
     }
@@ -202,13 +209,15 @@ class PlaybackService : MediaSessionService(), Player.Listener {
         lyricJob?.cancel()
         car.show(null)
         floating.hide()
+        followingOverlay = false
         app.widgets.showLyrics(null)
         val item = active ?: return
         val server = reporting ?: return
+        if (!player.isPlaying) return
         val vehicle = app.prefs.getBoolean(CAR_KEY,false)
         val notification = app.prefs.getBoolean(MEDIA_LYRICS,false)
-        val overlay = app.prefs.getBoolean(OVERLAY_LYRICS,false)
-        if (!player.isPlaying || !(vehicle || notification || overlay || app.widgets.hasLyrics)) return
+        followingOverlay = app.overlayEnabled()
+        if (!(vehicle || notification || followingOverlay || app.widgets.hasLyrics)) return
         val song = item.entry()
         val key = "${server.account.keyId}|${song.id}"
         lyricJob = scope.launch {
@@ -216,7 +225,7 @@ class PlaybackService : MediaSessionService(), Player.Listener {
             var lastTag: Embedded? = null
             while (isActive && active == item && player.isPlaying && app.api === server) {
                 val project = notification || (vehicle && app.output.bluetoothActive())
-                val needed = project || overlay || app.widgets.hasLyrics
+                val needed = project || followingOverlay || app.widgets.hasLyrics
                 val lyrics = app.songLyrics.cache.get(key)
                 val tag = app.embedded.value
                 if (needed && lyrics?.timed != true && (!requested || tag != lastTag)) {
@@ -231,9 +240,15 @@ class PlaybackService : MediaSessionService(), Player.Listener {
                 }
                 val at = player.currentPosition + app.songLyrics.offset
                 car.show(if (project) lyrics?.carLine(at) else null)
-                if (overlay || app.widgets.hasLyrics) {
+                if (followingOverlay || app.widgets.hasLyrics) {
                     val line = lyrics?.desktopLine(at)
-                    if (overlay) floating.show(line)
+                    if (followingOverlay) {
+                        floating.show(line)
+                        if (floating.blocked) {
+                            followingOverlay = false
+                            if (!vehicle && !notification && !app.widgets.hasLyrics) break
+                        }
+                    }
                     if (app.widgets.hasLyrics) app.widgets.showLyrics(line)
                 }
                 delay(if (needed) 200L else 1000L)
@@ -256,7 +271,12 @@ class PlaybackService : MediaSessionService(), Player.Listener {
     }
     override fun onEvents(player: Player, events: Player.Events) = updateHeadroom(player)
 
-    override fun onIsPlayingChanged(isPlaying: Boolean) { startIfPlaying(); followLyrics() }
+    override fun onIsPlayingChanged(isPlaying: Boolean) {
+        routePoll.update(isPlaying)
+        progressPoll.update(isPlaying)
+        startIfPlaying()
+        followLyrics()
+    }
     override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
         if (!playWhenReady) reconnect?.cancel()
         last = player.currentPosition
@@ -387,6 +407,7 @@ class PlaybackService : MediaSessionService(), Player.Listener {
     override fun onDestroy() {
         finish()
         app.prefs.unregisterOnSharedPreferenceChangeListener(observer)
+        runCatching { getSystemService(AppOpsManager::class.java)?.stopWatchingMode(overlayAccess) }
         app.playbackBusy.value = false
         network.close()
         scope.cancel()

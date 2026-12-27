@@ -13,6 +13,10 @@ import kotlin.math.roundToInt
 internal const val OVERLAY_LYRICS = "lyrics.overlay"
 internal const val MEDIA_LYRICS = "lyrics.notification"
 
+internal fun TideApp.canOverlay() = runCatching { Settings.canDrawOverlays(this) }.getOrDefault(false)
+
+internal fun TideApp.overlayEnabled() = prefs.getBoolean(OVERLAY_LYRICS,false) && canOverlay()
+
 internal data class DesktopLine(val text: String, val following: String?)
 
 internal fun Lyrics.desktopLine(at: Long): DesktopLine? {
@@ -25,8 +29,10 @@ internal fun Lyrics.desktopLine(at: Long): DesktopLine? {
 
 // The playback service owns the window. Never display lyrics over the lock
 // screen. This path is opt-in and independent of the permission-free widget.
-internal class FloatingLyrics(private val app: TideApp) {
-    private val windows = app.getSystemService(WindowManager::class.java)
+internal class FloatingLyrics(
+    private val app: TideApp,
+    private val windows: WindowManager? = app.getSystemService(WindowManager::class.java)
+) {
     private val keyguard = app.getSystemService(KeyguardManager::class.java)
     private val power = app.getSystemService(PowerManager::class.java)
     private var view: LinearLayout? = null
@@ -35,18 +41,23 @@ internal class FloatingLyrics(private val app: TideApp) {
     private var mode = -1
     private var width = 0
 
+    var blocked = false
+        private set
+
     fun hide() {
-        view?.let { runCatching { windows.removeViewImmediate(it) } }
+        blocked = false
+        view?.let { runCatching { windows?.removeViewImmediate(it) } }
         view = null
         shown = null
     }
 
     fun show(line: DesktopLine?) {
         if (line == null || keyguard.isKeyguardLocked || !power.isInteractive ||
-            !Settings.canDrawOverlays(app) || !app.prefs.getBoolean(OVERLAY_LYRICS,false)) {
+            !app.overlayEnabled()) {
             if (view != null) hide()
             return
         }
+        if (blocked) return
         val current = app.prefs.getInt("colors",0)
         val available = app.resources.displayMetrics.widthPixels
         if (mode != current || available != width) hide()
@@ -93,7 +104,7 @@ internal class FloatingLyrics(private val app: TideApp) {
                 MotionEvent.ACTION_MOVE -> {
                     params.y = (origin + event.rawY - start).roundToInt()
                         .coerceIn(0,(app.resources.displayMetrics.heightPixels - v.height).coerceAtLeast(0))
-                    if (v.isAttachedToWindow) runCatching { windows.updateViewLayout(v,params) }
+                    if (v.isAttachedToWindow) runCatching { windows?.updateViewLayout(v,params) }
                 }
                 MotionEvent.ACTION_UP -> {
                     app.prefs.edit().putInt("lyrics.y",params.y).apply()
@@ -103,11 +114,13 @@ internal class FloatingLyrics(private val app: TideApp) {
             true
         }
         return try {
-            windows.addView(row,params)
+            checkNotNull(windows).addView(row,params)
             view = row
             row
         } catch (_: RuntimeException) {
-            app.prefs.edit().putBoolean(OVERLAY_LYRICS,false).apply()
+            // Permission or display availability may change between the check and addView.
+            // Suppress retries until the service resets the display, preserving user intent.
+            blocked = true
             null
         }
     }

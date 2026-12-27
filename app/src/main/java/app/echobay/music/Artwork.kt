@@ -24,6 +24,8 @@ import kotlinx.coroutines.sync.withPermit
 import okhttp3.Request
 import java.util.concurrent.TimeUnit
 
+internal const val COVER_THUMB_PX = 192
+
 class Artwork(private val app: TideApp) {
     val blurred = mutableStateMapOf<String,ImageBitmap>()
     private val order = ArrayDeque<String>()
@@ -44,7 +46,7 @@ class Artwork(private val app: TideApp) {
         val key = (app.api?.account?.keyId.orEmpty() + "|" + url)
         return ImageRequest.Builder(app).data(url).allowHardware(false)
             .diskCacheKey(key).memoryCacheKey(if (thumbnail) "thumb|$key" else key)
-            .size(if (thumbnail) 192 else 820).build()
+            .size(if (thumbnail) COVER_THUMB_PX else 820).build()
     }
 
     fun warm(url: String?, bitmap: Bitmap? = null) {
@@ -67,7 +69,7 @@ class Artwork(private val app: TideApp) {
         job.start()
     }
 
-    // Repeated small box filters keep the same backdrop on Android 9 through 15.
+    // Repeated small box filters keep the same backdrop across supported Android versions.
     private fun blur(source: Bitmap): ImageBitmap {
         val n = 48
         val small = Bitmap.createScaledBitmap(source,n,n,true)
@@ -131,18 +133,22 @@ class Artwork(private val app: TideApp) {
     icon?.let { Image(it, label, modifier) } ?: Image(painterResource(R.drawable.emby), label, modifier)
 }
 
+// produceState restarts its producer on a key change but retains the previous
+// value. Reset the state itself before a reused row can submit another request.
+@Composable internal fun thumbnailReady(app: TideApp, owner: Emby?, url: String): Boolean =
+    key(owner,url) {
+        produceState(false) {
+            delay(60)
+            app.awaitPlaybackHeadroom()
+            value = true
+        }.value
+    }
+
 @Composable fun AlbumImage(url: String?, thumbnail: Boolean = false) {
     if (url == null) return
     val app = LocalContext.current.applicationContext as TideApp
     val owner = app.api
-    if (thumbnail) {
-        val ready by produceState(false,owner,url) {
-            delay(60)
-            app.awaitPlaybackHeadroom()
-            value = true
-        }
-        if (!ready) return
-    }
+    if (thumbnail && !thumbnailReady(app,owner,url)) return
     val request = remember(owner,url,thumbnail) { app.art.request(url,thumbnail) }
     AsyncImage(request,null,Modifier.fillMaxSize(),contentScale = ContentScale.Crop,
         onSuccess = { state ->

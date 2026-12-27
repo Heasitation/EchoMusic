@@ -170,7 +170,7 @@ private enum class SettingsPage { SERVICES, PREFERENCES }
             }
         }
         model.current?.let { MiniPlayer(model,it) }
-        GlassNav(tab,::select)
+        GlassNav(tab,model.navigationLight,::select)
     }
     if (LocalLayerActive.current) {
         settings?.let { Settings(model,it == SettingsPage.PREFERENCES) { settings = null } }

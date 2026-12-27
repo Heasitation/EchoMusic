@@ -26,6 +26,7 @@ class MusicModel(application: Application) : AndroidViewModel(application), Play
     internal val countErrors = mutableStateMapOf<String, String>()
     internal val counting = mutableStateMapOf<String, Boolean>()
     private val countedAt = mutableMapOf<String, Long>()
+    private val countJobs = mutableMapOf<String,Job>()
     private val countSlots = kotlinx.coroutines.sync.Semaphore(2)
 
     var phoneAllowed by mutableStateOf(app.canReadSongs() && app.prefs.getBoolean("phone.enabled",false))
@@ -66,14 +67,21 @@ class MusicModel(application: Application) : AndroidViewModel(application), Play
                 resources[key] = ResourceCounts(null,null,portal = account.portalMusic,scannedSongs = saved)
             val server = api?.leaves?.find { it.account == account } ?: if (account == phone.account) phone else Emby(account)
             if (force) server.local?.invalidate()
-            viewModelScope.launch {
+            val job = viewModelScope.launch(start = CoroutineStart.LAZY) {
+                val owner = coroutineContext.job
+                fun current() = countJobs[key] === owner &&
+                    (if (server.local != null) phoneAllowed else account in profiles.saved)
                 try {
                     val issues = mutableMapOf<Kind,String>()
-                    val result = countSlots.withPermit { server.resources { kind,message -> issues[kind] = message } }
+                    val result = countSlots.withPermit {
+                        if (!current()) return@launch
+                        server.resources(fresh = force) { kind,message -> issues[kind] = message }
+                    }
                     ensureActive()
-                    if (account in profiles.saved || server.local != null) {
+                    if (current()) {
                         val scanned = app.prefs.getInt(scanKey(account),-1).takeIf { it >= 0 }
                         val previous = resources[key]
+                        if (result.songs != null) resourceScans.stopped.remove(key)
                         resources[key] = result.copy(
                             scannedSongs = scanned,
                             previousSongs = previous?.songs ?: previous?.previousSongs,
@@ -83,18 +91,24 @@ class MusicModel(application: Application) : AndroidViewModel(application), Play
                         }
                         if (result.songs == null && Kind.ALL !in issues && server.local == null) {
                             val pending = library.journal(server.libraryCacheKey).pending()
+                            if (!current()) return@launch
                             if (force || scanned == null || pending) resourceScans.start(server,force)
                         }
                         countedAt[key] = android.os.SystemClock.elapsedRealtime()
                     }
                 } catch (e: CancellationException) { throw e }
                 catch (e: Exception) {
-                    if (account in profiles.saved || server.local != null) { countErrors[key] = e.userMessage() }
+                    if (current()) { countErrors[key] = e.userMessage() }
                 } finally {
-                    counting.remove(key)
-                    if (profiles.saved.any { it.keyId == key && it != account }) refreshCounts()
+                    if (countJobs[key] === owner) {
+                        countJobs.remove(key)
+                        counting.remove(key)
+                        if (profiles.saved.any { it.keyId == key && it != account }) refreshCounts()
+                    }
                 }
             }
+            countJobs[key] = job
+            job.start()
         }
     }
 
@@ -105,6 +119,12 @@ class MusicModel(application: Application) : AndroidViewModel(application), Play
         palette = index
         app.prefs.edit().putInt("colors",index).apply()
         app.widgets.refresh()
+    }
+    internal var navigationLight by mutableStateOf(app.prefs.getBoolean("navigationLight",true))
+        private set
+    internal fun enableNavigationLight(enabled: Boolean) {
+        navigationLight = enabled
+        app.prefs.edit().putBoolean("navigationLight",enabled).apply()
     }
     var adding by mutableStateOf(false)
     internal var lyricAlign by mutableIntStateOf(app.prefs.getInt("lyricAlign",0).coerceIn(0,2))
@@ -406,11 +426,12 @@ class MusicModel(application: Application) : AndroidViewModel(application), Play
                 }
                 delay(650)
                 uploads.tryReceive()
-                if (favorites.flush(saved) > 0) {
+                val active = profiles.saved.map { Emby(it) }
+                if (favorites.flush(active) { it in profiles.saved } > 0) {
                     revision++
                     retry = 10_000L
                 }
-                if (saved.any { favorites.pending(it) > 0 }) {
+                if (active.any { favorites.pending(it) > 0 }) {
                     val wake = withTimeoutOrNull(retry) { uploads.receive() }
                     retry = if (wake != null) 10_000L else (retry*2).coerceAtMost(300_000L)
                 }
@@ -544,18 +565,16 @@ class MusicModel(application: Application) : AndroidViewModel(application), Play
         return true
     }
 
-    private suspend fun chooseAutomaticLine(provider: Emby, failedSession: String? = null): Boolean {
+    private suspend fun chooseAutomaticLine(provider: Emby, retryCurrent: (() -> Boolean)? = null): Boolean {
         val account = provider.account
         if (!account.lines.automatic || account.lines.extra.isEmpty() || !testingLines.add(account.keyId)) return false
         try {
             val result = lineTester.check(account)
             // A healthy information endpoint does not guarantee that the audio stream works.
-            if (failedSession != null) {
-                val p = player ?: return false
-                if (p.playerError == null || p.currentMediaItem?.mediaMetadata?.extras?.getString("session") != failedSession)
-                    return false
+            if (retryCurrent != null) {
+                if (!retryCurrent()) return false
             } else if (player?.isPlaying == true) return false
-            val best = result.best(account.endpoint, excludeCurrent = failedSession != null) ?: return false
+            val best = result.best(account.endpoint, excludeCurrent = retryCurrent != null) ?: return false
             if (best == account.endpoint || account !in profiles.saved || api?.leaves?.contains(provider) != true) return false
             val next = account.lines.copy(serverId = result.serverId,selected = best.takeUnless { it == account.base })
             return saveLines(account, next)
@@ -581,7 +600,8 @@ class MusicModel(application: Application) : AndroidViewModel(application), Play
         val oldLabel = profiles.label(account)
         val old = if (account == api?.account) api else Emby(account)
         if (!updateProfiles(profiles.without(account),api?.account?.mode ?: SourceMode.SERVER)) return
-        old?.let { downloads.removeSource(it.tag) }
+        countJobs.remove(account.keyId)?.cancel()
+        counting.remove(account.keyId)
         if (!expired && old != null) favorites.drop(old)
         resourceScans.forget(account.keyId)
         resources.remove(account.keyId)
@@ -589,8 +609,9 @@ class MusicModel(application: Application) : AndroidViewModel(application), Play
         countErrors.remove(account.keyId)
         countedAt.remove(account.keyId)
         app.work.launch {
-            library.discard(account.keyId)
-            library.discard(account.keyId + PORTAL_CACHE_SUFFIX)
+            fun stillRemoved() = app.profiles.saved.none { it.keyId == account.keyId }
+            library.discard(account.keyId,::stillRemoved)
+            library.discard(account.keyId + PORTAL_CACHE_SUFFIX,::stillRemoved)
         }
         if (!expired && old != null) app.submit { old.logout() }
         if (expired) {
@@ -639,6 +660,8 @@ class MusicModel(application: Application) : AndroidViewModel(application), Play
             return false
         }
         profiles.saved.filter { it !in next.saved }.forEach {
+            // A successful sign-in can replace the same account without going through remove().
+            if (downloads.status.isNotEmpty()) downloads.removeSource(Emby(it).tag)
             resourceScans.forget(it.keyId)
             countedAt.remove(it.keyId)
         }
@@ -670,6 +693,7 @@ class MusicModel(application: Application) : AndroidViewModel(application), Play
     }
 
     override fun onCleared() {
+        downloads.cancelAll()
         player?.removeListener(this)
         connection?.let { MediaController.releaseFuture(it) }
         connection = null
@@ -858,12 +882,12 @@ class MusicModel(application: Application) : AndroidViewModel(application), Play
         if (song.portalRoutes.isEmpty() || (id.isNotEmpty() && song.portalRoutes.none { it.id == id })) return
         val index = p.currentMediaItemIndex
         val position = p.currentPosition.coerceAtLeast(0L)
-        val resume = p.playWhenReady || p.playerError != null
+        // Media3 owns playWhenReady. An error is not a play command, and a
+        // pause during replacement must survive prepare().
         failure = null
         p.replaceMediaItem(index,server.media(song,quality,pinned = id))
         p.seekTo(index,position)
         p.prepare()
-        p.playWhenReady = resume
     }
 
     fun changeQuality(value: Int) {
@@ -887,14 +911,14 @@ class MusicModel(application: Application) : AndroidViewModel(application), Play
         queueBuild?.cancel()
         queueBuild = pageScope.launch {
             val media = withContext(Dispatchers.Default) {
-                snapshot.map { ensureActive(); server.media(it,value) }
+                val rows = (snapshot as? QueueRows)?.uncached() ?: snapshot
+                rows.map { ensureActive(); server.media(it,value) }
             }
             if (server !== api || player !== p || snapshot !== queue || !supportsQuality()) return@launch
-            val start = p.playWhenReady || p.playerError != null
+            // Keep the live play intent, including any pause during queue replacement.
             failure = null
             p.setMediaItems(media, trackIndex, p.currentPosition)
             p.prepare()
-            p.playWhenReady = start
         }
     }
 
@@ -930,15 +954,23 @@ class MusicModel(application: Application) : AndroidViewModel(application), Play
         if (p.playerError == null && p.playbackState == Player.STATE_READY) failure = null
     }
 
+    private var errorGeneration = 0L
+
     override fun onPlayerError(error: PlaybackException) {
+        val generation = ++errorGeneration
         val p = player ?: return
         val key = p.currentMediaItem?.mediaMetadata?.extras?.getString("session").orEmpty()
+        // A retry can fail again without changing the media session. Controllers
+        // may deserialize the same error repeatedly, so track callbacks by generation.
+        fun stillCurrent() = generation == errorGeneration && player === p &&
+            p.playerError?.errorCode == error.errorCode &&
+            p.currentMediaItem?.mediaMetadata?.extras?.getString("session") == key
         if (current?.portalRoutes?.isNotEmpty() == true) {
             // The playback service owns route recovery, including background playback.
             val original = app.output.playbackError(key) ?: error
             viewModelScope.launch {
                 delay(500)
-                if (p.playerError != null && p.currentMediaItem?.mediaMetadata?.extras?.getString("session") == key) {
+                if (stillCurrent()) {
                     failure = original.playbackMessage(supportsQuality())
                     expanded = true
                 }
@@ -952,10 +984,10 @@ class MusicModel(application: Application) : AndroidViewModel(application), Play
             previousRetry = key
             viewModelScope.launch {
                 delay(2000)
-                if (p.playerError != null && p.currentMediaItem?.mediaMetadata?.extras?.getString("session") == key) {
+                if (stillCurrent()) {
                     val provider = current?.let { api?.origin(it.id) }
-                    if (provider != null && p.playWhenReady && chooseAutomaticLine(provider,key)) return@launch
-                    if (p.playerError != null && p.currentMediaItem?.mediaMetadata?.extras?.getString("session") == key) {
+                    if (provider != null && p.playWhenReady && chooseAutomaticLine(provider) { stillCurrent() && p.playWhenReady }) return@launch
+                    if (stillCurrent()) {
                         failure = original.playbackMessage(supportsQuality())
                         expanded = true
                     }
@@ -1038,8 +1070,8 @@ class Collection(val query: Query) {
 
     private suspend fun publishIndex(api: Emby, rows: List<Entry>) {
         val (index, alternatives) = withContext(Dispatchers.Default) {
-            val groups = if (api.sources.isNotEmpty()) recordings(rows) else Recordings(rows,emptyMap())
-            letterIndex(groups.songs,false) to groups.variants
+            val groups = if (api.sources.isNotEmpty()) recordings(rows,coroutineContext[Job]) else Recordings(rows,emptyMap())
+            letterIndex(groups.songs,false,coroutineContext[Job]) to groups.variants
         }
         letters = index
         variants = alternatives
@@ -1228,7 +1260,7 @@ class Collection(val query: Query) {
                 } else null
                 val count = if (append || indexed || letters != null) 50 else maxOf(50, offset)
                 val result = if (indexed && !manual && rev == loadedRevision && first != null) first!!
-                    else api.load(query, if (append) offset else 0, count, if (append) cursor else null)
+                    else api.load(query, if (append) offset else 0, count, if (append) cursor else null, fresh = manual)
                 ensureActive()
                 if (!current()) return@coroutineScope
                 if (indexed && !manual && letters != null && generation == version && result == first && notice == null) {
@@ -1287,8 +1319,8 @@ class Collection(val query: Query) {
                         }
                         val rows = rowsById.values.toList()
                         val groups = if (api.sources.isNotEmpty() && query.kind == Kind.SEARCH)
-                            recordings(rows) else Recordings(rows,emptyMap())
-                        letterIndex(groups.songs,query.kind.grid) to groups.variants
+                            recordings(rows,coroutineContext[Job]) else Recordings(rows,emptyMap())
+                        letterIndex(groups.songs,query.kind.grid,coroutineContext[Job]) to groups.variants
                     }
                     if (processed == null || !current()) return@coroutineScope
                     val (index, versions) = processed
@@ -1296,7 +1328,7 @@ class Collection(val query: Query) {
                     completeFavorites = favPage && notice == null
                     val merged = model.favorites.overlay(api,query.kind,index.songs,completeFavorites)
                     val indexedRows = if (merged === index.songs || merged == index.songs) index
-                        else withContext(Dispatchers.Default) { letterIndex(merged,query.kind.grid) }
+                        else withContext(Dispatchers.Default) { letterIndex(merged,query.kind.grid,coroutineContext[Job]) }
                     if (!current()) return@coroutineScope
                     val latest = model.favorites.overlay(api,query.kind,indexedRows.songs)
                     first = result

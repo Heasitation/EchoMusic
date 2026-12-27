@@ -27,18 +27,29 @@ internal fun packEntries(items: List<Entry>) = JSONArray().also { rows ->
             .put(JSONArray(s.genres)).put(s.plays).put(s.rating).put(s.signal.pack()).put(s.portalRoutes.packRoutes()))
     }
 }
+// Empty metadata is common in queue snapshots. Share only immutable defaults,
+// never pool server-supplied text, track identifiers or nonempty routes.
+private val emptySignal = TrackSignal()
+
 internal fun unpackEntries(rows: JSONArray) = List(rows.length()) { index ->
     val r = rows.getJSONArray(index)
     Entry(r.getString(0),r.getString(1),r.getString(2),r.getString(3),r.getString(4).ifEmpty { null },
         r.getLong(5),r.getBoolean(6),r.getString(7),r.getString(8),r.getInt(9),r.getString(10),
-        r.getJSONArray(11).let { g -> List(g.length()) { g.getString(it) } },r.getInt(12),r.getDouble(13),
-        TrackSignal.unpack(r.optJSONArray(14)),unpackRoutes(r.optJSONArray(15)))
+        r.getJSONArray(11).let { g -> if (g.length() == 0) emptyList() else List(g.length()) { g.getString(it) } },
+        r.getInt(12),r.getDouble(13),
+        TrackSignal.unpack(r.optJSONArray(14)).let { if (it == emptySignal) emptySignal else it },
+        r.optJSONArray(15)?.takeIf { it.length() > 0 }?.let(::unpackRoutes) ?: emptyList())
 }
+
+private const val MAX_INDEX_CHUNK = 8 * 1024 * 1024
+private const val SHELF_LIMIT = 36
+private fun shelfName(query: Query) = digest("music-v2:${query.kind}:${query.key}")
+private val queueFiles by lazy { setOf(shelfName(resumeQuery),shelfName(orderQuery)) }
 
 class LibraryCache(private val root: File, private val indexes: File = root, private val key: () -> SecretKey) {
     private val mutex = Mutex()
     private fun folder(owner: String) = File(root, digest(owner))
-    private fun file(owner: String, query: Query) = File(folder(owner), digest("music-v2:${query.kind}:${query.key}"))
+    private fun file(owner: String, query: Query) = File(folder(owner),shelfName(query))
     suspend fun write(owner: String, query: Query, snapshot: ShelfSnapshot) = withContext(Dispatchers.IO) {
         if (query.kind == Kind.SEARCH) return@withContext
         mutex.withLock {
@@ -58,9 +69,21 @@ class LibraryCache(private val root: File, private val indexes: File = root, pri
                 cipher.init(Cipher.ENCRYPT_MODE, key())
                 cipher.updateAAD((owner+f.name).toByteArray())
                 val tmp = File(dir, f.name+".tmp")
-                tmp.writeBytes(cipher.iv + cipher.doFinal(obj.toString().toByteArray()))
-                tmp.renameTo(f)
-                dir.listFiles()?.filterNot { it.name.endsWith(".idx") }?.sortedByDescending { it.lastModified() }?.drop(36)?.forEach { it.delete() }
+                try {
+                    tmp.writeBytes(cipher.iv + cipher.doFinal(obj.toString().toByteArray()))
+                    ensureActive()
+                    check(tmp.renameTo(f))
+                } catch (e: Exception) {
+                    tmp.delete()
+                    throw e
+                }
+                // Keep the queue cursor and shuffle order inside the same budget.
+                // Only committed shelves compete for space, never a partial write.
+                val shelves = dir.listFiles { entry -> entry.name.length == 64 }.orEmpty()
+                if (shelves.size > SHELF_LIMIT) {
+                    shelves.filterNot { it == f || it.name in queueFiles }
+                        .sortedBy { it.lastModified() }.take(shelves.size - SHELF_LIMIT).forEach { it.delete() }
+                }
             }
         }
         Unit
@@ -137,6 +160,8 @@ class LibraryCache(private val root: File, private val indexes: File = root, pri
                         cipher.init(Cipher.ENCRYPT_MODE,secret)
                         cipher.updateAAD("songs-v1:$owner:$id:${rows.size}:$start".toByteArray())
                         val bytes = cipher.doFinal(packEntries(rows.subList(start,end)).toString().toByteArray())
+                        // Never replace a readable index with a chunk the reader rejects.
+                        require(bytes.size in 16..MAX_INDEX_CHUNK)
                         out.writeInt(bytes.size)
                         out.write(cipher.iv)
                         out.write(bytes)
@@ -186,7 +211,7 @@ class LibraryCache(private val root: File, private val indexes: File = root, pri
                     do {
                         ensureActive()
                         val size = input.readInt()
-                        require(size in 16..(8 * 1024 * 1024))
+                        require(size in 16..MAX_INDEX_CHUNK)
                         val iv = ByteArray(12).also(input::readFully)
                         val cipher = Cipher.getInstance("AES/GCM/NoPadding")
                         cipher.init(Cipher.DECRYPT_MODE,secret,GCMParameterSpec(128,iv))
@@ -205,8 +230,10 @@ class LibraryCache(private val root: File, private val indexes: File = root, pri
         }
     }
 
-    suspend fun discard(owner: String) = withContext(Dispatchers.IO) {
+    suspend fun discard(owner: String, stillRemoved: () -> Boolean = { true }) = withContext(Dispatchers.IO) {
         mutex.withLock {
+            // Recheck after waiting for IO and the lock shared with cache writers.
+            if (!stillRemoved()) return@withLock
             indexDir(resumeOwner(owner)).deleteRecursively()
             folder(owner).deleteRecursively()
             if (indexes != root) indexDir(owner).deleteRecursively()
