@@ -12,6 +12,7 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.*
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.*
 import kotlinx.coroutines.*
 
@@ -169,7 +170,8 @@ private class ImportSelection {
                         }.padding(horizontal = 20.dp,vertical = 9.dp),verticalAlignment = Alignment.CenterVertically) {
                             val first = item.grouped.songs.firstOrNull()
                             val cover = first?.let { model.api?.forPlayback(it) }
-                            if (cover != null) Cover(cover,Modifier.size(58.dp),12)
+                            if (cover != null) Cover(cover,Modifier.size(58.dp),12,
+                                thumbnail = with(LocalDensity.current) { 58.dp.roundToPx() <= COVER_THUMB_PX })
                             else Box(Modifier.size(58.dp).glass(RoundedCornerShape(12.dp),Accent.copy(.16f)),
                                 contentAlignment = Alignment.Center) { Icon(Icons.AutoMirrored.Rounded.QueueMusic,null,tint = Accent) }
                             Column(Modifier.weight(1f).padding(horizontal = 13.dp)) {
