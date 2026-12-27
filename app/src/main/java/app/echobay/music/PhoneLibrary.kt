@@ -36,7 +36,7 @@ class PhoneLibrary(private val app: TideApp) {
         val columns = arrayOf(Audio._ID, Audio.TITLE, Audio.ARTIST, Audio.ALBUM, Audio.ALBUM_ID,
             Audio.DURATION, Audio.TRACK, Audio.DISPLAY_NAME, Audio.MIME_TYPE, Audio.SIZE)
         val where = "${Audio.IS_MUSIC} != 0 AND ${Audio.IS_RINGTONE} = 0 AND ${Audio.IS_ALARM} = 0 AND ${Audio.IS_NOTIFICATION} = 0" +
-            if (Build.VERSION.SDK_INT >= 29) " AND ${Audio.IS_PENDING} = 0" else ""
+            " AND ${Audio.IS_PENDING} = 0"
         val rows = app.contentResolver.query(Audio.EXTERNAL_CONTENT_URI, columns, where, null,
             "${Audio.DATE_ADDED} DESC, ${Audio._ID} DESC") ?: throw ApiFailure(Issue("F03","无法读取手机音乐库"))
         return rows.use {

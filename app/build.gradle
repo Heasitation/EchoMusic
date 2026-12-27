@@ -8,7 +8,7 @@ android {
     compileSdk 35
     defaultConfig {
         applicationId 'app.echobay.music'
-        minSdk 28
+        minSdk 30
         targetSdk 35
         versionCode 16
         versionName '0.7.6'

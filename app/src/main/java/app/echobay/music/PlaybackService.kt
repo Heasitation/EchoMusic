@@ -1,6 +1,7 @@
 @file:androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
 package app.echobay.music
 
+import android.app.AppOpsManager
 import android.app.PendingIntent
 import android.content.Intent
 import android.net.Uri
@@ -78,6 +79,9 @@ class PlaybackService : MediaSessionService(), Player.Listener {
     private lateinit var car: CarPlayer
     private val floating by lazy { FloatingLyrics(app) }
     private var lyricJob: Job? = null
+    private val overlayAccess = AppOpsManager.OnOpChangedListener { _,_ ->
+        scope.launch { if (app.prefs.getBoolean(OVERLAY_LYRICS,false)) followLyrics() }
+    }
     private val outputs by lazy { OutputProfiles(app.prefs) }
     private var pendingOutput: Job? = null
     private val observer = android.content.SharedPreferences.OnSharedPreferenceChangeListener { _,key ->
@@ -130,6 +134,11 @@ class PlaybackService : MediaSessionService(), Player.Listener {
         updateOutput(true)
         car = CarPlayer(player)
         app.prefs.registerOnSharedPreferenceChangeListener(observer)
+        // An overlay permission can change while the settings screen is closed.
+        runCatching {
+            getSystemService(AppOpsManager::class.java)?.startWatchingMode(
+                AppOpsManager.OPSTR_SYSTEM_ALERT_WINDOW,packageName,overlayAccess)
+        }
         player.addListener(this)
         val intent = PendingIntent.getActivity(this, 0, Intent(this, MainActivity::class.java),
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
@@ -202,7 +211,7 @@ class PlaybackService : MediaSessionService(), Player.Listener {
         val server = reporting ?: return
         val vehicle = app.prefs.getBoolean(CAR_KEY,false)
         val notification = app.prefs.getBoolean(MEDIA_LYRICS,false)
-        val overlay = app.prefs.getBoolean(OVERLAY_LYRICS,false)
+        val overlay = app.overlayEnabled()
         if (!player.isPlaying || !(vehicle || notification || overlay || app.widgets.hasLyrics)) return
         val song = item.entry()
         val key = "${server.account.keyId}|${song.id}"
@@ -387,6 +396,7 @@ class PlaybackService : MediaSessionService(), Player.Listener {
     override fun onDestroy() {
         finish()
         app.prefs.unregisterOnSharedPreferenceChangeListener(observer)
+        runCatching { getSystemService(AppOpsManager::class.java)?.stopWatchingMode(overlayAccess) }
         app.playbackBusy.value = false
         network.close()
         scope.cancel()

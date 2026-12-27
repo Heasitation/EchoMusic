@@ -13,7 +13,7 @@ for abi in arm64-v8a armeabi-v7a x86_64 x86; do
     esac
     out="$output/$abi"
     mkdir -p "$out"
-    "$llvm/bin/clang++" --target="${target}28" -O2 -shared -fPIC -std=c++17 \
+    "$llvm/bin/clang++" --target="${target}30" -O2 -shared -fPIC -std=c++17 \
         -Wl,-z,max-page-size=16384 -Wl,-z,defs -Wl,-soname,libechobay.so \
         -I"$oboe/include" app/src/main/cpp/NativeAudio.cpp \
         -L"$oboe/libs/android.$abi" -loboe -o "$out/libechobay.so"
