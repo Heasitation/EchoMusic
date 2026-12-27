@@ -23,6 +23,18 @@ import java.util.concurrent.TimeUnit
 class CountSessionTest {
     private val model = MusicModel(ApplicationProvider.getApplicationContext<TideApp>())
 
+    private class ResponseGate : Dispatcher() {
+        val entered = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        val responded = CountDownLatch(1)
+
+        override fun dispatch(request: RecordedRequest): MockResponse {
+            entered.countDown()
+            check(release.await(30,TimeUnit.SECONDS))
+            return MockResponse().setResponseCode(401).also { responded.countDown() }
+        }
+    }
+
     private fun startCounts(): List<Job> {
         val scope = model.viewModelScope.coroutineContext.job
         val existing = scope.children.toSet()
@@ -45,12 +57,18 @@ class CountSessionTest {
     @Test fun removedWhileQueuedMakesNoRequest() {
         MockWebServer().use { web ->
             val accounts = (1..3).map { Account(web.url("/").toString(),"a","$it","session$it","d") }
-            repeat(12) { web.enqueue(MockResponse().setResponseCode(401)) }
+            val gate = ResponseGate()
+            web.dispatcher = gate
             model.profiles = Profiles(accounts)
-            val jobs = startCounts()
-            assertEquals(3,jobs.size)
-            assertEquals(3,model.counting.size)
-            model.profiles = Profiles(accounts.take(2))
+            val jobs = try {
+                val started = startCounts()
+                assertEquals(3,started.size)
+                assertEquals(3,model.counting.size)
+                model.profiles = Profiles(accounts.take(2))
+                started
+            } finally {
+                gate.release.countDown()
+            }
             awaitCompletion(jobs)
             assertTrue(model.counting.isEmpty())
             val owners = List(web.requestCount) { web.takeRequest().getHeader("X-Emby-Token") }.toSet()
@@ -61,20 +79,12 @@ class CountSessionTest {
     @Test fun removedAndReaddedAccountRejectsPriorResponse() {
         MockWebServer().use { web ->
             val account = Account(web.url("/").toString(),"a","a","test","d")
-            val entered = CountDownLatch(1)
-            val release = CountDownLatch(1)
-            val responded = CountDownLatch(1)
-            web.dispatcher = object : Dispatcher() {
-                override fun dispatch(request: RecordedRequest): MockResponse {
-                    entered.countDown()
-                    check(release.await(30,TimeUnit.SECONDS))
-                    return MockResponse().setResponseCode(401).also { responded.countDown() }
-                }
-            }
+            val gate = ResponseGate()
+            web.dispatcher = gate
             model.profiles = Profiles(listOf(account))
             val old = try {
                 val job = startCounts().single()
-                assertTrue("Old request never arrived",entered.await(15,TimeUnit.SECONDS))
+                assertTrue("Old request never arrived",gate.entered.await(15,TimeUnit.SECONDS))
                 assertTrue(job.isActive)
                 model.remove(account,expired = true)
                 assertTrue(model.profiles.saved.isEmpty())
@@ -82,9 +92,9 @@ class CountSessionTest {
                 model.resources[account.keyId] = ResourceCounts(42L,7L)
                 job
             } finally {
-                release.countDown()
+                gate.release.countDown()
             }
-            assertTrue("Old response not released",responded.await(15,TimeUnit.SECONDS))
+            assertTrue("Old response not released",gate.responded.await(15,TimeUnit.SECONDS))
             awaitCompletion(listOf(old))
             assertTrue(old.isCancelled)
             assertTrue(model.counting.isEmpty())
