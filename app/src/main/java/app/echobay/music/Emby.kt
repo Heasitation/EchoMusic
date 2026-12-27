@@ -34,7 +34,7 @@ data class Page(val items: List<Entry>, val total: Int, val notice: String? = nu
     val cursor: Map<String,SourceOffset>? = null,
     // Filtering videos/folders must not change the server-side page boundary.
     val rawCount: Int = items.size, val reportedTotal: Int? = if (exactTotal) total else null,
-    val filteredIds: List<String>? = null)
+    val filteredIds: List<String>? = null, val probeError: String? = null)
 
 private fun JSONObject.str(key: String) = if (isNull(key)) "" else optString(key)
 private val audioFiles = setOf("mp3","flac","wav","m4a","aac","ogg","opus","alac","ape","dsf","dff","wma")

@@ -147,7 +147,18 @@ class LibraryCache(private val root: File, private val indexes: File = root, pri
         }
     }
 
-    internal suspend fun readIndex(owner: String, stamp: String? = null): List<Entry>? = withContext(Dispatchers.IO) {
+    internal suspend fun readIndex(owner: String, stamp: String? = null): List<Entry>? {
+        val rows = ArrayList<Entry>()
+        readIndexInto(owner,stamp,rows) ?: return null
+        return rows
+    }
+
+    // Counts must validate the same chunks and EOF as a full restore, but the
+    // service screen need not retain every decoded song just to get the size.
+    internal suspend fun readIndexCount(owner: String): Int? = readIndexInto(owner,null,null)
+
+    private suspend fun readIndexInto(owner: String, stamp: String?,
+                                      rows: MutableList<Entry>?): Int? = withContext(Dispatchers.IO) {
         mutex.withLock {
             val file = indexFile(owner)
             // Migrate the original encrypted snapshot without changing its timestamp.
@@ -166,7 +177,7 @@ class LibraryCache(private val root: File, private val indexes: File = root, pri
                     if (stamp != null && stamp != id) return@withLock null
                     val count = input.readInt()
                     require(count >= 0)
-                    val rows = ArrayList<Entry>()
+                    var decoded = 0
                     do {
                         ensureActive()
                         val size = input.readInt()
@@ -174,14 +185,15 @@ class LibraryCache(private val root: File, private val indexes: File = root, pri
                         val iv = ByteArray(12).also(input::readFully)
                         val cipher = Cipher.getInstance("AES/GCM/NoPadding")
                         cipher.init(Cipher.DECRYPT_MODE,secret,GCMParameterSpec(128,iv))
-                        cipher.updateAAD("songs-v1:$owner:$id:$count:${rows.size}".toByteArray())
+                        cipher.updateAAD("songs-v1:$owner:$id:$count:$decoded".toByteArray())
                         val bytes = cipher.doFinal(ByteArray(size).also(input::readFully))
                         val chunk = unpackEntries(JSONArray(String(bytes,Charsets.UTF_8)))
-                        require(chunk.size == minOf(300,count - rows.size))
-                        rows.addAll(chunk)
-                    } while (rows.size < count)
+                        require(chunk.size == minOf(300,count - decoded))
+                        rows?.addAll(chunk)
+                        decoded += chunk.size
+                    } while (decoded < count)
                     require(input.read() == -1)
-                    rows
+                    decoded
                 }
             } catch (e: CancellationException) { throw e }
             catch (_: Exception) { null }

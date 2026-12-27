@@ -82,6 +82,22 @@ class LargeLibraryTest {
         } finally { actual.release() }
     }
 
+    @Test fun countOnlyRestoreValidatesEvenTheLastChunk() = runBlocking {
+        val dir = java.nio.file.Files.createTempDirectory("count-only").toFile()
+        val cache = LibraryCache(dir) { javax.crypto.spec.SecretKeySpec(ByteArray(32) { 7 },"AES") }
+        try {
+            assertNull(cache.readIndexCount("other"))
+            assertTrue(cache.writeIndex("test",emptyList()))
+            assertEquals(0,cache.readIndexCount("test"))
+            assertTrue(cache.writeIndex("test",rows))
+            assertEquals(rows.size,cache.readIndexCount("test"))
+            val file = dir.walk().single { it.extension == "idx" }
+            java.io.RandomAccessFile(file,"rw").use { it.setLength(it.length()-1) }
+            assertNull(cache.readIndexCount("test"))
+            assertNull(cache.readIndex("test"))
+        } finally { dir.deleteRecursively() }
+    }
+
     @Test fun fullEncryptedResumeKeepsAbsoluteCursorAndFallsBackOnMismatchedArchive() = runBlocking {
         val dir = java.nio.file.Files.createTempDirectory("queue-restart").toFile()
         val cache = LibraryCache(dir) { javax.crypto.spec.SecretKeySpec(ByteArray(32) { 7 },"AES") }

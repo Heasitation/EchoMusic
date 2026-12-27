@@ -38,40 +38,58 @@ class MusicModel(application: Application) : AndroidViewModel(application), Play
         }
         if (updateProfiles(profiles,mode)) phoneAllowed = app.canReadSongs() && app.prefs.getBoolean("phone.enabled",false)
     }
-    private fun scanKey(account: Account) = "portal.songs." + digest(account.keyId)
+    internal val resourceScans = ResourceScans(this)
+    private fun scanKey(account: Account) =
+        (if (account.portalMusic) "portal.songs." else "library.songs.") + digest(account.keyId)
 
-    internal fun recordPortalCount(account: Account, count: Int) {
-        if (!account.portalMusic || account !in profiles.saved) return
+    internal fun recordScanCount(account: Account, count: Int) {
+        if (account !in profiles.saved) return
+        if (count == 0 && api?.leaves?.any { it.account == account && it.hasSearchResults } == true) return
         app.prefs.edit().putInt(scanKey(account),count).apply()
         val key = account.keyId
         val previous = resources[key]
-        resources[key] = ResourceCounts(null,null,previous?.directory,portal = true,scannedSongs = count)
+        resources[key] = (previous ?: ResourceCounts(null,null,portal = account.portalMusic)).copy(scannedSongs = count)
+        resourceScans.stopped.remove(key)
     }
 
-    internal fun refreshCounts(force: Boolean = false) {
+    internal fun refreshCounts(force: Boolean = false, only: String? = null) {
         val accounts = if (phoneAllowed) profiles.saved + phone.account else profiles.saved
         for (account in accounts) {
             val key = account.keyId
-            if (counting[key] == true) continue
+            if (only != null && key != only || counting[key] == true || key in resourceScans.status) continue
             val last = countedAt[key]
             if (!force && last != null && android.os.SystemClock.elapsedRealtime() - last < 300_000) continue
             counting[key] = true
             countErrors.remove(key)
+            val saved = app.prefs.getInt(scanKey(account),-1).takeIf { it >= 0 }
+            if (saved != null && key !in resources)
+                resources[key] = ResourceCounts(null,null,portal = account.portalMusic,scannedSongs = saved)
             val server = api?.leaves?.find { it.account == account } ?: if (account == phone.account) phone else Emby(account)
             if (force) server.local?.invalidate()
             viewModelScope.launch {
                 try {
-                    val result = countSlots.withPermit { server.resources() }
+                    val issues = mutableMapOf<Kind,String>()
+                    val result = countSlots.withPermit { server.resources { kind,message -> issues[kind] = message } }
+                    ensureActive()
                     if (account in profiles.saved || server.local != null) {
-                        resources[key] = if (result.portal && result.songs == null) {
-                            val scanned = app.prefs.getInt(scanKey(account),-1)
-                            result.copy(scannedSongs = scanned.takeIf { it >= 0 })
-                        } else result
+                        val scanned = app.prefs.getInt(scanKey(account),-1).takeIf { it >= 0 }
+                        val previous = resources[key]
+                        resources[key] = result.copy(
+                            scannedSongs = scanned,
+                            previousSongs = previous?.songs ?: previous?.previousSongs,
+                            albums = result.albums ?: previous?.albums)
+                        if (issues.isNotEmpty()) countErrors[key] = issues.entries.joinToString(" · ") {
+                            (if (it.key == Kind.ALL) "歌曲" else "专辑") + "：" + it.value
+                        }
+                        if (result.songs == null && Kind.ALL !in issues && server.local == null) {
+                            val pending = library.journal(server.libraryCacheKey).pending()
+                            if (force || scanned == null || pending) resourceScans.start(server,force)
+                        }
                         countedAt[key] = android.os.SystemClock.elapsedRealtime()
                     }
                 } catch (e: CancellationException) { throw e }
                 catch (e: Exception) {
-                    if (account in profiles.saved || server.local != null) { resources.remove(key); countErrors[key] = e.userMessage() }
+                    if (account in profiles.saved || server.local != null) { countErrors[key] = e.userMessage() }
                 } finally {
                     counting.remove(key)
                     if (profiles.saved.any { it.keyId == key && it != account }) refreshCounts()
@@ -500,6 +518,7 @@ class MusicModel(application: Application) : AndroidViewModel(application), Play
         provider?.applyLines(lines)
         profiles = next
         if (changed) {
+            resourceScans.forget(account.keyId)
             countedAt.remove(account.keyId)
             countErrors.remove(account.keyId)
             refreshCounts()
@@ -558,6 +577,7 @@ class MusicModel(application: Application) : AndroidViewModel(application), Play
         if (!updateProfiles(profiles.without(account),api?.account?.mode ?: SourceMode.SERVER)) return
         old?.let { downloads.removeSource(it.tag) }
         if (!expired && old != null) favorites.drop(old)
+        resourceScans.forget(account.keyId)
         resources.remove(account.keyId)
         app.prefs.edit().remove(scanKey(account)).apply()
         countErrors.remove(account.keyId)
@@ -611,6 +631,10 @@ class MusicModel(application: Application) : AndroidViewModel(application), Play
             loginError = "F06 · 保存服务失败，请解锁手机后重试"
             toast(loginError!!)
             return false
+        }
+        profiles.saved.filter { it !in next.saved }.forEach {
+            resourceScans.forget(it.keyId)
+            countedAt.remove(it.keyId)
         }
         profiles = next
         api = app.api
@@ -1037,6 +1061,7 @@ class Collection(val query: Query) {
         scanSources = api.leaves.associate { it.tag to ScanSource() }
         val collected = ArrayList<Entry>()
         try {
+            model.resourceScans.yieldToLibrary(api.leaves)
             if (items.isEmpty() && !hydrated && !manual) {
                 val preview = model.library.read(api.libraryCacheKey,query)
                 if (serial != request || api !== model.api) throw CancellationException()
@@ -1061,7 +1086,7 @@ class Collection(val query: Query) {
                     val changed = model.libraryChanges[batch.tag]
                     if (changed != null && changed <= generation && !batch.saveFailed)
                         model.libraryChanges.remove(batch.tag)
-                    model.recordPortalCount(source.account,scanSources.getValue(batch.tag).count)
+                    model.recordScanCount(source.account,scanSources.getValue(batch.tag).count)
                 }
                 collected.addAll(batch.rows)
                 indexedCount = collected.size
