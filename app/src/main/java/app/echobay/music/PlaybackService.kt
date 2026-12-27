@@ -139,27 +139,22 @@ class PlaybackService : MediaSessionService(), Player.Listener {
         app.widgets.lyricPresenceChanged = ::followLyrics
         app.controls.bind(player)
         scope.launch { app.buffer.follow(player,network.link) }
-        scope.launch {
-            // Picks up Android's media output switcher even if both devices
-            // stay connected. Ignore unavailable routes while a sink restarts.
-            while (isActive) {
-                delay(700)
-                updateHeadroom(player)
-                if (player.isPlaying && pendingOutput?.isActive != true) updateOutput(routeChangedOnly = true)
-            }
-        }
-        scope.launch {
-            var seconds = 0
-            while (isActive) {
-                delay(1000)
-                if (player.isPlaying) {
-                    last = player.currentPosition
-                    if (++seconds >= 10) {
-                        send("TimeUpdate")
-                        app.controls.checkpoint(player)
-                        seconds = 0
-                    }
-                }
+    }
+
+    // Detect route changes while both devices stay connected. Buffering and
+    // pause transitions still update headroom immediately through onEvents.
+    private val routePoll = PlaybackPoll(scope,700) {
+        updateHeadroom(player)
+        if (player.isPlaying && pendingOutput?.isActive != true) updateOutput(routeChangedOnly = true)
+    }
+    private var seconds = 0
+    private val progressPoll = PlaybackPoll(scope,1000) {
+        if (player.isPlaying) {
+            last = player.currentPosition
+            if (++seconds >= 10) {
+                send("TimeUpdate")
+                app.controls.checkpoint(player)
+                seconds = 0
             }
         }
     }
@@ -256,7 +251,12 @@ class PlaybackService : MediaSessionService(), Player.Listener {
     }
     override fun onEvents(player: Player, events: Player.Events) = updateHeadroom(player)
 
-    override fun onIsPlayingChanged(isPlaying: Boolean) { startIfPlaying(); followLyrics() }
+    override fun onIsPlayingChanged(isPlaying: Boolean) {
+        routePoll.update(isPlaying)
+        progressPoll.update(isPlaying)
+        startIfPlaying()
+        followLyrics()
+    }
     override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
         if (!playWhenReady) reconnect?.cancel()
         last = player.currentPosition
