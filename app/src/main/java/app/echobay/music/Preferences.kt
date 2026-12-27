@@ -1,5 +1,9 @@
 package app.echobay.music
 
+import android.content.ActivityNotFoundException
+import android.content.Intent
+import android.net.Uri
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.*
@@ -30,7 +34,7 @@ import androidx.compose.foundation.selection.selectable
 @Composable internal fun Preferences(model: MusicModel, backLabel: String = "返回我的唱片", back: () -> Unit) {
     val config by model.buffer.settings.collectAsState()
     val status by model.buffer.state.collectAsState()
-    LaunchedEffect(Unit) { while (true) { model.buffer.measure(); kotlinx.coroutines.delay(4000) } }
+    VisiblePolling(model.buffer) { while (true) { model.buffer.measure(); kotlinx.coroutines.delay(4000) } }
     Row(Modifier.fillMaxWidth().padding(start = 4.dp,bottom = 10.dp),verticalAlignment = Alignment.CenterVertically) {
         Glyph(Icons.AutoMirrored.Rounded.ArrowBack,backLabel,Accent) { back() }
         Line("设置",22,bold = true)
@@ -93,6 +97,43 @@ import androidx.compose.foundation.selection.selectable
         Line("播放音质",17,bold = true,modifier = Modifier.padding(horizontal = 20.dp))
         QualityOptions(model) {}
     }
+    HorizontalDivider(Modifier.padding(18.dp),color = White.copy(.1f))
+    AboutMusic()
+}
+
+internal fun openRepository(launch: (Intent) -> Unit): Boolean = try {
+    launch(Intent(Intent.ACTION_VIEW, Uri.parse("https://github.com/Heasitation/EchoMusic")))
+    true
+} catch (_: ActivityNotFoundException) {
+    false
+} catch (_: SecurityException) {
+    false
+}
+
+@Composable private fun AboutMusic() {
+    var show by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(false) }
+    SheetAction("关于潮音", Icons.Rounded.Info) { show = true }
+    if (!show) return
+    val context = LocalContext.current
+    val version = remember(context) {
+        try {
+            context.packageManager.getPackageInfo(context.packageName, 0).versionName?.takeIf { it.isNotBlank() }
+        } catch (_: android.content.pm.PackageManager.NameNotFoundException) { null }
+    }
+    var failed by remember { mutableStateOf(false) }
+    AlertDialog(onDismissRequest = { show = false }, containerColor = Panel,
+        title = { Text("潮音", color = White) },
+        text = {
+            Column(Modifier.verticalScroll(rememberScrollState())) {
+                Text(version?.let { "当前版本 $it" } ?: "版本未知", color = Soft)
+                Text("GitHub · Heasitation/EchoMusic", color = Accent, modifier = Modifier
+                    .fillMaxWidth().clickable(role = Role.Button, onClickLabel = "打开 GitHub 仓库") {
+                        failed = !openRepository { context.startActivity(it) }
+                    }.padding(vertical = 16.dp))
+                if (failed) Text("无法打开链接，请检查浏览器或系统限制。", color = Soft)
+            }
+        },
+        confirmButton = { TextButton(onClick = { show = false }) { Text("关闭") } })
 }
 
 
@@ -246,7 +287,7 @@ internal fun capacityLabel(mb: Int): String = when {
                         model.updateOutput(route,profile.copy(bufferMs = it))
                     }
             } else {
-                Text("Direct 优先硬件卸载，采样率和缓冲由系统管理。",color = Soft,fontSize = 13.sp)
+                Text("Direct 优先兼容的硬件卸载；不支持无缝播放时使用系统输出。采样率和缓冲由系统管理。",color = Soft,fontSize = 13.sp)
             }
             AudioChoices("音量衰减 · dB",levelsDb,profile.levelDb,{ if (it == 0) "关闭" else it.toString() },
                 "只降低潮音的播放音量，系统媒体音量保持不变。") {

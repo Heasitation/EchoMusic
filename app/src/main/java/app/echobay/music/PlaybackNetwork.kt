@@ -37,25 +37,43 @@ internal suspend fun StateFlow<LinkState>.awaitStableLink(timeoutMs: Long = 20_0
         true
     } ?: false
 
+// Default-network callbacks are ordered on the connectivity handler. Do not
+// query activeNetwork/getNetworkCapabilities from a callback: the synchronous
+// snapshot may describe a different network during a Wi-Fi/cellular handover.
+internal class DefaultLinkTracker {
+    private val mutable = MutableStateFlow(LinkState())
+    val link = mutable.asStateFlow()
+
+    fun available(handle: Long) {
+        mutable.value = LinkState(handle = handle)
+    }
+
+    fun capabilities(state: LinkState) {
+        mutable.update { current -> if (current.handle == state.handle) state else current }
+    }
+
+    fun lost(handle: Long) {
+        mutable.update { current -> if (current.handle == handle) LinkState() else current }
+    }
+}
+
 internal class PlaybackNetwork(context: Context) : ConnectivityManager.NetworkCallback() {
     private val manager = context.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
-    val link = MutableStateFlow(LinkState())
-    private fun refresh() {
-        val network = manager.activeNetwork
-        val caps = manager.getNetworkCapabilities(network)
-        link.value = if (network == null || caps == null) LinkState() else LinkState(
-            network.networkHandle,caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI),
-            caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED),
-            !caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED))
-    }
-    fun start() {
-        refresh()
-        manager.registerDefaultNetworkCallback(this)
-    }
+    private val tracker = DefaultLinkTracker()
+    val link = tracker.link
+
+    // minSdk is 28. onAvailable is followed by onCapabilitiesChanged, so
+    // wait for that callback before treating the new route as validated.
+    fun start() = manager.registerDefaultNetworkCallback(this)
     fun close() = manager.unregisterNetworkCallback(this)
-    override fun onLost(network: AndroidNetwork) = refresh()
-    override fun onAvailable(network: AndroidNetwork) = refresh()
-    override fun onCapabilitiesChanged(network: AndroidNetwork, caps: NetworkCapabilities) = refresh()
+    override fun onLost(network: AndroidNetwork) = tracker.lost(network.networkHandle)
+    override fun onAvailable(network: AndroidNetwork) = tracker.available(network.networkHandle)
+    override fun onCapabilitiesChanged(network: AndroidNetwork, caps: NetworkCapabilities) {
+        tracker.capabilities(LinkState(network.networkHandle,
+            caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI),
+            caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED),
+            !caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED)))
+    }
 }
 
 internal fun Throwable.transportStatus(): Int? = generateSequence(this) { it.cause }.take(12)

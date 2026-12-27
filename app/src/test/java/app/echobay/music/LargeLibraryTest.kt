@@ -82,6 +82,97 @@ class LargeLibraryTest {
         } finally { actual.release() }
     }
 
+    @Test fun differentShuffleHistoriesCannotCollapseToTheSameCheckpoint() {
+        val player = ExoPlayer.Builder(ApplicationProvider.getApplicationContext<TideApp>()).build()
+        try {
+            player.setMediaItems(rows.take(4).map { api.media(it,DIRECT_QUALITY) },1,12345)
+            player.useMode(QueueMode.RANDOM)
+            fun order(vararg indices: Int) = player.setShuffleOrder(
+                androidx.media3.exoplayer.source.ShuffleOrder.DefaultShuffleOrder(indices,17L))
+            order(0,1,3,2)
+            val before = player.resumeWindow()!!
+            assertEquals(3,player.nextMediaItemIndex)
+            order(2,1,0,3)
+            assertEquals(0,player.nextMediaItemIndex)
+            assertNotEquals(before,player.resumeWindow())
+            assertFalse(player.playWhenReady)
+        } finally { player.release() }
+    }
+
+    @Test fun encryptedShuffleRestoresDuplicatePositionsAndOnlyStartsOnRequest() = runBlocking {
+        val dir = java.nio.file.Files.createTempDirectory("shuffle-restart").toFile()
+        val cache = LibraryCache(dir) { javax.crypto.spec.SecretKeySpec(ByteArray(32) { 9 },"AES") }
+        val app = ApplicationProvider.getApplicationContext<TideApp>()
+        val provider = localSource(app)
+        val owner = provider.account.keyId
+        val original = ExoPlayer.Builder(app).build()
+        val restored = ExoPlayer.Builder(app).build()
+        try {
+            for (size in listOf(32,601)) {
+                val cursor = size / 2
+                val songs = rows.take(size).toMutableList()
+                songs[cursor] = songs[cursor-1]
+                val order = (size-1 downTo 0).toList()
+                original.setMediaItems(songs.map { provider.media(it,0) },cursor,12345L)
+                original.useMode(QueueMode.RANDOM)
+                original.setShuffleOrder(androidx.media3.exoplayer.source.ShuffleOrder.DefaultShuffleOrder(order.toIntArray(),17L))
+                val window = original.resumeWindow()!!
+                val preview = if (size <= 50) window else {
+                    assertTrue(cache.archiveQueue(owner,original.currentTimeline,"large",true))
+                    window.copy(queueStamp = "large",queueCursor = cursor)
+                }
+                cache.write(owner,resumeQuery,preview)
+                assertNull(cache.restoreQueue("another-user"))
+                val saved = checkNotNull(cache.restoreQueue(owner))
+                assertEquals(order,saved.shuffleOrder)
+                assertEquals(cursor,saved.cursor)
+                assertFalse(restored.playWhenReady)
+                assertTrue(restored.startQueue(provider,saved.items,saved.cursor,AUTO_QUALITY,
+                    QueueMode.valueOf(saved.mode),saved.positionMs,restoredOrder = saved.shuffleOrder))
+                assertEquals(order,restored.currentTimeline.shuffleSequence())
+                assertEquals(cursor,restored.currentMediaItemIndex)
+                assertEquals(cursor-1,restored.nextMediaItemIndex)
+                assertEquals(12345L,restored.currentPosition)
+                restored.pause()
+                restored.clearMediaItems()
+            }
+            assertNull(listOf(0,0).validatedOrder(2))
+            assertNull(listOf(0,2).validatedOrder(2))
+            assertNull(emptyList<Int>().validatedOrder(2))
+        } finally { original.release(); restored.release(); dir.deleteRecursively() }
+    }
+
+    @Test fun resumeRebuildsDirectStreamsForTheCurrentAccountWithoutReusingSessionIds() {
+        val player = ExoPlayer.Builder(ApplicationProvider.getApplicationContext<TideApp>()).build()
+        try {
+            val old = api.media(rows[0],DIRECT_QUALITY)
+            player.setMediaItem(old)
+            val snap = player.resumeWindow()!!
+            val refreshed = Emby(api.account.copy(token = "rotated"))
+            val rebuilt = refreshed.media(snap.items.single(),DIRECT_QUALITY)
+            assertNotEquals(old.mediaMetadata.extras!!.getString("session"),rebuilt.mediaMetadata.extras!!.getString("session"))
+            assertEquals("true",rebuilt.localConfiguration!!.uri.getQueryParameter("Static"))
+            assertFalse(rebuilt.localConfiguration!!.uri.toString().contains("rotated"))
+            assertFalse(player.playWhenReady)
+        } finally { player.release() }
+    }
+
+    @Test fun countOnlyRestoreValidatesEvenTheLastChunk() = runBlocking {
+        val dir = java.nio.file.Files.createTempDirectory("count-only").toFile()
+        val cache = LibraryCache(dir) { javax.crypto.spec.SecretKeySpec(ByteArray(32) { 7 },"AES") }
+        try {
+            assertNull(cache.readIndexCount("other"))
+            assertTrue(cache.writeIndex("test",emptyList()))
+            assertEquals(0,cache.readIndexCount("test"))
+            assertTrue(cache.writeIndex("test",rows))
+            assertEquals(rows.size,cache.readIndexCount("test"))
+            val file = dir.walk().single { it.extension == "idx" }
+            java.io.RandomAccessFile(file,"rw").use { it.setLength(it.length()-1) }
+            assertNull(cache.readIndexCount("test"))
+            assertNull(cache.readIndex("test"))
+        } finally { dir.deleteRecursively() }
+    }
+
     @Test fun fullEncryptedResumeKeepsAbsoluteCursorAndFallsBackOnMismatchedArchive() = runBlocking {
         val dir = java.nio.file.Files.createTempDirectory("queue-restart").toFile()
         val cache = LibraryCache(dir) { javax.crypto.spec.SecretKeySpec(ByteArray(32) { 7 },"AES") }

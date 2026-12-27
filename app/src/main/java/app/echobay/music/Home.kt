@@ -195,14 +195,28 @@ private data class ServicePage(val id: String, val alias: Boolean, val line: Ser
                     }
                 } else if (error == null) Text("正在统计…", color = Soft, fontSize = 12.sp)
             }
+            val key = account.keyId
+            val phase = model.resourceScans.status[key]
+            val stopped = model.resourceScans.stopped[key] == true
             if (error != null) Text(error, color = Accent, fontSize = 12.sp)
+            if (phase != null || stopped || error != null || stats?.songs == null && stats?.scannedSongs == null ||
+                stats != null && !stats.portal && stats.albums == null) {
+                Row(Modifier.fillMaxWidth(),verticalAlignment = Alignment.CenterVertically) {
+                    val hint = phase ?: when {
+                        stopped -> "统计已停止"
+                        model.counting[key] == true -> "正在查询数量"
+                        error != null -> "可切换线路后重试"
+                        else -> "服务未返回精确数量"
+                    }
+                    Text(hint,Modifier.weight(1f),color = Soft,fontSize = 12.sp)
+                    if (phase != null) PulseTextButton({ model.resourceScans.stop(key) }) { Text("停止统计") }
+                    else if (model.counting[key] != true) PulseTextButton({ model.refreshCounts(true,key) }) {
+                        Text(if (stopped) "继续统计" else "重试统计")
+                    }
+                }
+            }
         }
     }
-    if (model.resources.values.any { it.portal && it.songs == null && it.scannedSongs == null })
-        Text("进入「音乐库 → 全部歌曲」完成全库扫描后显示歌曲数", color = Soft, fontSize = 12.sp,
-            modifier = Modifier.padding(start = 24.dp, top = 4.dp))
-    if (model.resources.values.any { stats -> stats.musicTotals().any { it.second == "—" } })
-        Text("— 表示服务商未返回该项统计", color = Soft, fontSize = 12.sp, modifier = Modifier.padding(start = 24.dp, top = 4.dp))
     SheetAction("添加服务", Icons.Rounded.AddCircleOutline) {
         close(); model.loginError = null; model.adding = true
     }

@@ -4,6 +4,8 @@ import android.graphics.Bitmap
 import android.media.AudioManager
 import android.content.Context
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.Modifier
 import okhttp3.mockwebserver.*
@@ -13,6 +15,13 @@ import org.robolectric.Shadows
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.activity.ComponentActivity
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.mutableStateOf
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleOwner
+import androidx.lifecycle.LifecycleRegistry
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import kotlinx.coroutines.awaitCancellation
 import androidx.core.view.drawToBitmap
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
@@ -27,8 +36,127 @@ import java.io.File
 @Config(sdk = [35], qualifiers = "zh-rCN-w384dp-h832dp-xxhdpi")
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
 class ScreenTest {
+    @Test fun replacingSearchCancelsBlockedCallAndKeepsNewResults() {
+        val entered = java.util.concurrent.CountDownLatch(1)
+        val release = java.util.concurrent.CountDownLatch(1)
+        val blocked = java.util.concurrent.atomic.AtomicReference<okhttp3.Call>()
+        val client = okhttp3.OkHttpClient.Builder().addInterceptor { chain ->
+            if (chain.request().url.queryParameter("SearchTerm") == "旧") blocked.set(chain.call())
+            chain.proceed(chain.request())
+        }.build()
+        MockWebServer().use { web ->
+            web.dispatcher = object : Dispatcher() {
+                override fun dispatch(request: RecordedRequest): MockResponse {
+                    val term = request.requestUrl?.queryParameter("SearchTerm") ?: return MockResponse().setResponseCode(404)
+                    if (term == "旧") {
+                        entered.countDown()
+                        release.await(15,java.util.concurrent.TimeUnit.SECONDS)
+                    }
+                    return MockResponse().setBody("""{"Items":[{"Id":"1","Name":"$term-result","Type":"Audio"}],"TotalRecordCount":1}""")
+                }
+            }
+            val one = Account(web.url("/a").toString(),"one","u","test","device")
+            model.profiles = Profiles(listOf(one))
+            model.api = Emby(one,client)
+            val term = androidx.compose.runtime.mutableStateOf("旧")
+            try {
+                compose.setContent { MaterialTheme(colorScheme = theme) {
+                    Column(Modifier.fillMaxSize()) { SongSearch(model,term.value) {} }
+                } }
+                compose.waitUntil(8000) {
+                    Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
+                    entered.count == 0L
+                }
+                compose.runOnIdle { term.value = "新" }
+                compose.waitUntil(8000) {
+                    Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
+                    compose.onAllNodesWithText("新-result").fetchSemanticsNodes().isNotEmpty()
+                }
+                compose.onNodeWithText("旧-result").assertDoesNotExist()
+                Assert.assertTrue("Superseded search still occupies a connection",blocked.get().isCanceled())
+            } finally { release.countDown() }
+        }
+    }
+
+
+    @Test fun meteringAndLowPlaybackBufferStopNewPortalBatchesMidScan() {
+        MockWebServer().use { web ->
+            val app = model.getApplication<TideApp>()
+            val link = kotlinx.coroutines.flow.MutableStateFlow(LinkState(wifi = true,validated = true,metered = false))
+            model.resourceScans.links = link
+            val account = Account(web.url("/").toString(),"demo","u","test","device",usePortal = true)
+            model.profiles = Profiles(listOf(account))
+            val server = Emby(account)
+            model.api = server
+            val key = account.keyId
+            web.dispatcher = object : Dispatcher() {
+                override fun dispatch(request: RecordedRequest): MockResponse {
+                    val id = request.requestUrl!!.pathSegments.last().toIntOrNull()
+                    if (id == null) {
+                        link.value = link.value.copy(metered = true)
+                        val rows = (1..8).joinToString(",") { """{"id":$it}""" }
+                        return MockResponse().setBody("""{"items":[$rows],"hasMore":false,"totalCount":8}""")
+                    }
+                    if (id <= 4) app.playbackBusy.value = true
+                    return MockResponse().setBody("""{"item":{"id":$id,"sources":[{"id":$id,"name":"Track $id"}]}}""")
+                }
+            }
+            fun await(check: () -> Boolean) = compose.waitUntil(15000) {
+                Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
+                check()
+            }
+            try {
+                compose.runOnIdle { model.resourceScans.start(server,true) }
+                await { model.resourceScans.status[key] == "等待非计费网络" }
+                Assert.assertEquals(1,web.requestCount)
+                link.value = link.value.copy(metered = false)
+                await { model.resourceScans.status[key]?.contains("播放缓冲") == true }
+                Assert.assertEquals(5,web.requestCount)
+                Assert.assertNull(model.resources[key]?.scannedSongs)
+                app.playbackBusy.value = false
+                await { key !in model.resourceScans.status }
+                Assert.assertEquals(9,web.requestCount)
+                Assert.assertEquals(8,model.resources[key]?.scannedSongs)
+            } finally { app.playbackBusy.value = false }
+        }
+    }
     @get:Rule val compose = createAndroidComposeRule<ComponentActivity>()
     private val model by lazy { MusicModel(ApplicationProvider.getApplicationContext<TideApp>()) }
+
+    @Test fun pollingStopsWhenCoveredOrStoppedAndRestartsOnceWhenVisible() {
+        val owner = object : LifecycleOwner {
+            override val lifecycle = LifecycleRegistry.createUnsafe(this)
+        }
+        val active = mutableStateOf(true)
+        var starts = 0
+        var stops = 0
+        compose.setContent {
+            CompositionLocalProvider(LocalLifecycleOwner provides owner, LocalLayerActive provides active.value) {
+                VisiblePolling(Unit) {
+                    starts++
+                    try { awaitCancellation() } finally { stops++ }
+                }
+            }
+        }
+        fun checkCounts(expectedStarts: Int, expectedStops: Int) = compose.runOnIdle {
+            Assert.assertEquals(expectedStarts, starts)
+            Assert.assertEquals(expectedStops, stops)
+        }
+        checkCounts(0, 0)
+        compose.runOnIdle { owner.lifecycle.currentState = Lifecycle.State.STARTED }
+        checkCounts(1, 0)
+        compose.runOnIdle { active.value = false }
+        checkCounts(1, 1)
+        compose.runOnIdle { owner.lifecycle.currentState = Lifecycle.State.CREATED }
+        compose.runOnIdle { active.value = true }
+        checkCounts(1, 1)
+        compose.runOnIdle { owner.lifecycle.currentState = Lifecycle.State.RESUMED }
+        checkCounts(2, 1)
+        compose.runOnIdle { owner.lifecycle.currentState = Lifecycle.State.CREATED }
+        checkCounts(2, 2)
+        compose.runOnIdle { owner.lifecycle.currentState = Lifecycle.State.STARTED }
+        checkCounts(3, 2)
+    }
 
     private fun capture(name: String) {
         compose.waitForIdle()
@@ -133,10 +261,14 @@ class ScreenTest {
         Assert.assertEquals(6,audio.getStreamVolume(AudioManager.STREAM_MUSIC))
         compose.onNodeWithContentDescription("提高音量").performClick()
         Assert.assertEquals(7,audio.getStreamVolume(AudioManager.STREAM_MUSIC))
-        compose.onNodeWithContentDescription("查看音频路径").performClick()
+        compose.onNodeWithText("音频详情").assertDoesNotExist()
+        compose.onNodeWithText("队列").assertDoesNotExist()
+        compose.onNodeWithContentDescription("展开播放队列和音频详情").assertHasClickAction().performClick()
+        compose.onNodeWithText("输出参数").performClick()
         compose.onNodeWithText("音频路径").assertIsDisplayed()
-        compose.onNodeWithContentDescription("返回播放页").performClick()
-        settle()
+        compose.onNodeWithContentDescription("返回播放队列").performClick()
+        compose.onNodeWithText("播放队列 · 1").assertIsDisplayed()
+        sheetBack()
         compose.onRoot().performTouchInput { swipeUp() }
         compose.onNodeWithText("播放队列 · 1").assertIsDisplayed()
         val player = compose.runOnIdle {
@@ -167,6 +299,18 @@ class ScreenTest {
         compose.onNodeWithText("输出参数").assertIsDisplayed()
     }
 
+    @Test fun compactPlayerKeepsPullUpTargetAccessible() {
+        val song = Entry("1","很长的曲名".repeat(12),"歌手","",null,180000,false,"FLAC","Audio",1)
+        model.queue = listOf(song)
+        compose.setContent { MaterialTheme(colorScheme = theme) {
+            Box(Modifier.size(320.dp, 420.dp)) { FullPlayer(model, song) }
+        } }
+        compose.onNodeWithContentDescription("展开播放队列和音频详情")
+            .assertIsDisplayed().assertHeightIsAtLeast(48.dp).performClick()
+        compose.onNodeWithText("播放队列 · 1").assertIsDisplayed()
+        compose.onNodeWithText("输出参数").assertIsDisplayed()
+    }
+
     @Test fun queuePreservesCurrentPositionAndUndoesOnlyItsOwnRemoval() {
         val app = ApplicationProvider.getApplicationContext<TideApp>()
         val source = localSource(app)
@@ -186,7 +330,7 @@ class ScreenTest {
             actual.addListener(model)
             model.lyricsCache.put("${source.account.keyId}|11",Lyrics(emptyList(),"测试",true))
             compose.setContent { MaterialTheme(colorScheme = theme) { Surface { FullPlayer(model,song) } } }
-            compose.onNodeWithContentDescription("打开播放队列").performClick()
+            compose.onNodeWithContentDescription("展开播放队列和音频详情").performClick()
             compose.onNode(hasText("队列当前曲") and hasContentDescription("当前曲目")).performClick()
             compose.runOnIdle {
                 Assert.assertTrue(actual.playWhenReady)
@@ -557,6 +701,55 @@ class ScreenTest {
         actual.release()
     }
 
+    @Test fun recentTimeoutRetriesOnlyMissingSourceByButtonAndPull() {
+        MockWebServer().use { web ->
+            val good = java.util.concurrent.atomic.AtomicInteger()
+            val slow = java.util.concurrent.atomic.AtomicInteger()
+            web.dispatcher = object : Dispatcher() {
+                override fun dispatch(request: RecordedRequest): MockResponse {
+                    val id = if (request.path!!.contains("/good/")) "good" else "slow"
+                    return MockResponse().setBody("""{"Items":[{"Type":"Audio","Id":"$id","Name":"$id"}],"TotalRecordCount":1}""")
+                }
+            }
+            web.start()
+            fun source(id: String): Emby {
+                val client = okhttp3.OkHttpClient.Builder().addInterceptor { chain ->
+                    val url = chain.request().url
+                    if (url.queryParameter("IncludeItemTypes") == "Audio" &&
+                        url.queryParameter("SortBy") == "DateCreated,SortName") {
+                        if (id == "good") good.incrementAndGet()
+                        else if (slow.incrementAndGet() < 3) throw java.net.SocketTimeoutException()
+                    }
+                    chain.proceed(chain.request())
+                }.build()
+                return Emby(Account(web.url("/$id").toString(),id,id,"test","device"),client)
+            }
+            model.api = combine(listOf(source("good"),source("slow")))
+            val query = Query(Kind.RECENT)
+            val page = model.page(query)
+            compose.setContent { MaterialTheme(colorScheme = theme) { Songs(model,query,null) { _,_ -> } } }
+            fun await(attempt: Int) = compose.waitUntil(15000) {
+                Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
+                slow.get() >= attempt && !page.busy
+            }
+            await(1)
+            compose.onNodeWithText("N02",substring = true).assertIsDisplayed()
+            val original = page.items.single()
+            compose.runOnIdle { model.current = original }
+            compose.onAllNodesWithText("重试").onFirst().performClick()
+            await(2)
+            compose.onNodeWithText("连接或读取超时",substring = true).assertIsDisplayed()
+            Assert.assertEquals(original,page.items.single())
+            compose.onRoot().performTouchInput { swipeDown() }
+            await(3)
+            compose.onNodeWithText("N02",substring = true).assertDoesNotExist()
+            Assert.assertEquals(1,good.get())
+            Assert.assertEquals(3,slow.get())
+            Assert.assertEquals(original,model.current)
+            Assert.assertEquals(2,page.items.distinctBy { it.id }.size)
+        }
+    }
+
     @Test fun countsForEachService() {
         val server = MockWebServer()
         server.dispatcher = object : Dispatcher() {
@@ -622,6 +815,91 @@ class ScreenTest {
         } finally { server.shutdown() }
     }
 
+    @Test fun queuedCountsStayWithTheirAccountAcrossSourceSwitches() {
+        MockWebServer().use { web ->
+            web.start()
+            val base = web.url("/").toString()
+            val a = Account(base,"first","a","demo-a","device",usePortal = true)
+            val b = Account(base,"second","b","demo-b","device",usePortal = true)
+            val link = kotlinx.coroutines.flow.MutableStateFlow(LinkState(wifi = true,validated = true,metered = true))
+            model.resourceScans.links = link
+            model.profiles = Profiles(listOf(a,b))
+            model.api = Emby(a)
+            model.recordScanCount(b,17)
+            web.enqueue(MockResponse().setBody("""{"items":[{"id":1,"sources":[{"id":1,"name":"One"}]}],"hasMore":false}"""))
+            fun await(check: () -> Boolean) = compose.waitUntil(10000) {
+                Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
+                check()
+            }
+            compose.runOnIdle {
+                model.resourceScans.start(Emby(a),true)
+                model.resourceScans.start(Emby(a),true)
+            }
+            await { model.resourceScans.status[a.keyId] == "等待非计费网络" }
+            compose.runOnIdle {
+                model.profiles = model.profiles.activate(b)
+                model.api = Emby(b)
+                link.value = link.value.copy(metered = false)
+            }
+            await { model.resourceScans.status.isEmpty() }
+            Assert.assertEquals(1,web.requestCount)
+            Assert.assertEquals(1,model.resources[a.keyId]?.scannedSongs)
+            Assert.assertEquals(17,model.resources[b.keyId]?.scannedSongs)
+            Assert.assertEquals(b,model.api?.account)
+        }
+    }
+
+    @Test fun serviceScreenResumesMissingCountAfterPlaybackAndRetriesOnlyIncompleteScan() {
+        MockWebServer().use { web ->
+            val probes = java.util.concurrent.atomic.AtomicInteger()
+            val broken = java.util.concurrent.atomic.AtomicBoolean(true)
+            web.dispatcher = object : Dispatcher() {
+                override fun dispatch(request: RecordedRequest): MockResponse {
+                    if (request.requestUrl!!.encodedPath != "/api/user/media") return MockResponse().setResponseCode(404)
+                    probes.incrementAndGet()
+                    if (request.requestUrl!!.queryParameter("page") == "2") {
+                        if (broken.get()) return MockResponse().setResponseCode(503)
+                        return MockResponse().setBody("""{"totalCount":2,"items":[{"id":2,"sources":[{"id":2,"name":"Two"},{"id":3,"name":"Three"}]}],"hasMore":false}""")
+                    }
+                    return MockResponse().setBody("""{"totalCount":2,"items":[{"id":1,"sources":[{"id":1,"name":"One"}]}],"hasMore":true}""")
+                }
+            }
+            web.start()
+            val account = Account(web.url("/").toString(),"demo","user","test","device",usePortal = true)
+            val key = account.keyId
+            model.profiles = Profiles(listOf(account))
+            model.api = Emby(account)
+            val link = kotlinx.coroutines.flow.MutableStateFlow(LinkState(wifi = true,validated = true,metered = true))
+            model.resourceScans.links = link
+            val app = model.getApplication<TideApp>()
+            fun await(check: () -> Boolean) = compose.waitUntil(15000) {
+                Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
+                check()
+            }
+            compose.setContent { MaterialTheme(colorScheme = theme) { Services(model,{}) } }
+            await { model.resourceScans.status[key] == "等待非计费网络" }
+            compose.onNodeWithText("停止统计").performScrollTo().performClick()
+            await { key !in model.resourceScans.status }
+            Assert.assertEquals(1,probes.get())
+            app.playbackBusy.value = true
+            link.value = link.value.copy(metered = false)
+            compose.onNodeWithText("继续统计").performScrollTo().performClick()
+            await { model.resourceScans.status[key]?.contains("播放缓冲") == true }
+            Assert.assertEquals(2,probes.get())
+            app.playbackBusy.value = false
+            await { key in model.countErrors && key !in model.resourceScans.status }
+            Assert.assertNull(model.resources[key]?.scannedSongs)
+            broken.set(false)
+            compose.onNodeWithText("重试统计").performScrollTo().performClick()
+            await { model.resources[key]?.scannedSongs == 3 }
+            compose.onNodeWithText("3 首").assertExists()
+            val requests = probes.get()
+            compose.runOnIdle { model.refreshCounts() }
+            Assert.assertEquals(requests,probes.get())
+            Assert.assertEquals(2L,model.resources[key]?.directory)
+        }
+    }
+
     @Test fun portalCountSurvivesRefreshAndPartialRescan() {
         MockWebServer().use { web ->
             val first = """{"totalCount":2,"items":[{"id":1,"sources":[{"id":1,"name":"One"}]}],"hasMore":true}"""
@@ -655,7 +933,7 @@ class ScreenTest {
                 }
             }
             refresh()
-            Assert.assertEquals("待扫描",model.resources.getValue(account.keyId).musicTotals().first().second)
+            Assert.assertEquals("未统计",model.resources.getValue(account.keyId).musicTotals().first().second)
             scan()
             Assert.assertNull(page.error)
             Assert.assertEquals(3,model.resources.getValue(account.keyId).scannedSongs)
@@ -913,6 +1191,30 @@ class ScreenTest {
         compose.runOnIdle { player.release() }
     }
 
+    @Test fun aboutShowsInstalledVersionAndOpensRepository() {
+        val activity = compose.activity
+        val version = activity.packageManager.getPackageInfo(activity.packageName, 0).versionName
+        compose.setContent { MaterialTheme(colorScheme = theme) {
+            Column(Modifier.verticalScroll(rememberScrollState())) { Preferences(model) {} }
+        } }
+        compose.onNodeWithText("关于潮音").performScrollTo().performClick()
+        compose.onNodeWithText("潮音").assertIsDisplayed()
+        compose.onNodeWithText(if (version.isNullOrBlank()) "版本未知" else "当前版本 $version").assertIsDisplayed()
+        compose.onNodeWithText("GitHub · Heasitation/EchoMusic").assertHasClickAction().performClick()
+        compose.runOnIdle {
+            val intent = Shadows.shadowOf(activity).nextStartedActivity
+            Assert.assertEquals(android.content.Intent.ACTION_VIEW, intent.action)
+            Assert.assertEquals("https://github.com/Heasitation/EchoMusic", intent.dataString)
+        }
+        compose.onNode(hasText("关闭") and hasAnyAncestor(isDialog())).performClick()
+        compose.onNodeWithText("GitHub · Heasitation/EchoMusic").assertDoesNotExist()
+    }
+
+    @Test fun repositoryLaunchHandlesMissingBrowserOrSystemRestriction() {
+        Assert.assertFalse(openRepository { throw android.content.ActivityNotFoundException() })
+        Assert.assertFalse(openRepository { throw SecurityException() })
+    }
+
     @Test fun themePicker() {
         compose.setContent { MaterialTheme(colorScheme = paletteFor(model.palette).scheme) {
             Surface(Modifier.fillMaxSize(),color = Panel) {
@@ -944,6 +1246,36 @@ class ScreenTest {
         compose.onNodeWithText("输入规格").assertDoesNotExist()
         compose.runOnIdle { song.value = base.copy(signal = TrackSignal("ALAC",depth = 16,rate = 44100,channels = 2)) }
         compose.onNodeWithText("CD").assertIsDisplayed()
+        compose.runOnIdle { song.value = base.copy(signal = TrackSignal("FLAC",depth = 24,rate = 48000)) }
+        compose.onNodeWithText("Hi-Fi").assertIsDisplayed()
+        compose.onNodeWithText("CD").assertDoesNotExist()
+        compose.runOnIdle { song.value = base.copy(signal = TrackSignal("EAC3",atmos = true), title = "长标题".repeat(30)) }
+        compose.onNodeWithText("Atmos").assertIsDisplayed()
+        compose.onNodeWithText("Band").assertIsDisplayed()
+        compose.runOnIdle { song.value = base.copy(title = "未知音轨") }
+        AudioGrade.entries.forEach { compose.onNodeWithText(it.badge).assertDoesNotExist() }
+    }
+
+    @Test fun qualityMarksFitLightAndDarkSurfacesWithLargeText() {
+        compose.setContent {
+            val density = androidx.compose.ui.platform.LocalDensity.current
+            androidx.compose.runtime.CompositionLocalProvider(androidx.compose.ui.platform.LocalDensity provides
+                androidx.compose.ui.unit.Density(density.density, 1.5f)) {
+                Column(Modifier.width(320.dp)) {
+                    for (scheme in listOf(theme, androidx.compose.material3.lightColorScheme())) {
+                        MaterialTheme(colorScheme = scheme) {
+                            Surface { Row { AudioGrade.entries.forEach { QualityMark(it) } } }
+                        }
+                    }
+                }
+            }
+        }
+        AudioGrade.entries.forEach { grade ->
+            val marks = compose.onAllNodesWithText(grade.badge)
+            marks.assertCountEquals(2)
+            for (i in 0..1) marks[i].assertIsDisplayed()
+        }
+        capture("quality-marks")
     }
 
     @Test fun sparseAudioPathHidesUnavailableFields() {
@@ -960,13 +1292,15 @@ class ScreenTest {
 
     @Test fun queueParameters() {
         val info = OutputInfo("FLAC · 96 kHz · 2180 kbps",
-            outputDescription(android.media.AudioFormat.ENCODING_PCM_16BIT,48000,2), "蓝牙",96000,96000,48000)
+            outputDescription(android.media.AudioFormat.ENCODING_PCM_16BIT,48000,2), "蓝牙",96000,96000,48000,
+            streamGrade = AudioGrade.HI_RES)
         var clicked = false
         compose.setContent { MaterialTheme(colorScheme = theme) {
             Surface(modifier = Modifier.fillMaxSize(),color = Panel) {
                 Column(Modifier.padding(top = 50.dp)) { QueueOutput(info,"32.50 MB") { clicked = true } }
             }
         } }
+        compose.onNodeWithText("Hi-Res").assertIsDisplayed()
         compose.onNodeWithText("32.50 MB").assertIsDisplayed()
         compose.onNodeWithText("PCM 16 bit · 48 kHz · 立体声").assertIsDisplayed()
         compose.onNodeWithText("蓝牙").assertIsDisplayed()
@@ -1063,7 +1397,7 @@ class ScreenTest {
         sheetBack()
         compose.onNodeWithText("定时停止").assertDoesNotExist()
         compose.onNodeWithContentDescription("更多").assertIsDisplayed()
-        compose.onNodeWithContentDescription("打开播放队列").performClick()
+        compose.onNodeWithContentDescription("展开播放队列和音频详情").performClick()
         compose.onNodeWithText("播放队列 · 40").assertIsDisplayed()
         compose.onNodeWithContentDescription("返回更多").assertDoesNotExist()
     }
