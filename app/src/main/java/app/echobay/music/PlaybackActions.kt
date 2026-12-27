@@ -23,14 +23,26 @@ internal enum class PlaybackAction(val id: String) {
 }
 
 internal val resumeQuery = Query(Kind.HISTORY,"desktop-resume-v1")
+private val orderQuery = Query(Kind.HISTORY,"desktop-shuffle-v1")
 internal fun resumeOwner(owner: String) = "queue-v2|$owner"
+
+// Called on IO once per archive, not on every periodic position save.
+internal suspend fun LibraryCache.archiveQueue(owner: String, timeline: androidx.media3.common.Timeline,
+                                               stamp: String, shuffled: Boolean): Boolean {
+    if (!writeIndex(resumeOwner(owner),QueueRows(timeline,cache = false),stamp = stamp)) return false
+    if (shuffled) write(owner,orderQuery,ShelfSnapshot(emptyList(),emptyList(),timeline.windowCount,
+        queueStamp = stamp,shuffleOrder = timeline.shuffleSequence()))
+    return true
+}
 
 internal suspend fun LibraryCache.restoreQueue(owner: String): ShelfSnapshot? {
     val preview = read(owner,resumeQuery) ?: return null
     if (preview.queueStamp.isEmpty()) return preview
     val rows = readIndex(resumeOwner(owner),preview.queueStamp) ?: return preview
     if (rows.getOrNull(preview.queueCursor)?.id != preview.items.getOrNull(preview.cursor)?.id) return preview
-    return preview.copy(items = rows,total = rows.size,cursor = preview.queueCursor)
+    val order = if (preview.mode == QueueMode.RANDOM.name)
+        read(owner,orderQuery)?.takeIf { it.queueStamp == preview.queueStamp }?.shuffleOrder else null
+    return preview.copy(items = rows,total = rows.size,cursor = preview.queueCursor,shuffleOrder = order.orEmpty())
 }
 
 internal val Player.wantsPlayback get() =
@@ -41,12 +53,21 @@ internal val Player.wantsPlayback get() =
 internal fun Player.resumeWindow(): ShelfSnapshot? {
     val current = currentMediaItemIndex
     if (current !in 0 until mediaItemCount) return null
-    val first = (current - 10).coerceAtLeast(0)
+    val first = if (mediaItemCount <= 50) 0 else (current - 10).coerceAtLeast(0)
     val songs = (first until minOf(first + 50,mediaItemCount)).map { getMediaItemAt(it).entry() }
     return ShelfSnapshot(songs,emptyList(),songs.size,cursor = current - first,
         positionMs = if (playbackState == Player.STATE_ENDED) 0 else currentPosition.coerceAtLeast(0),
-        mode = QueueMode.current(shuffleModeEnabled,repeatMode).name)
+        mode = QueueMode.current(shuffleModeEnabled,repeatMode).name,
+        shuffleOrder = if (shuffleModeEnabled && mediaItemCount <= 50) currentTimeline.shuffleSequence() else emptyList())
 }
+
+// Buffering can last until process death on a weak connection. A pause or
+// subsequent seek while paused must persist even if READY never arrives.
+// Ignore timeline construction so a partial large queue cannot replace its archive.
+internal fun Player.shouldCheckpoint(events: Player.Events): Boolean =
+    playbackState != Player.STATE_BUFFERING || (!playWhenReady &&
+        (events.contains(Player.EVENT_PLAY_WHEN_READY_CHANGED) ||
+            events.contains(Player.EVENT_POSITION_DISCONTINUITY) && !events.contains(Player.EVENT_TIMELINE_CHANGED)))
 
 internal fun Player.transport(action: PlaybackAction): Boolean {
     if (currentMediaItem == null) return action == PlaybackAction.PAUSE
@@ -80,6 +101,10 @@ internal class PlaybackActions(private val app: TideApp) : Player.Listener {
     override fun onTimelineChanged(timeline: androidx.media3.common.Timeline, reason: Int) {
         if (reason == Player.TIMELINE_CHANGE_REASON_PLAYLIST_CHANGED) changedQueue = true
     }
+    override fun onShuffleModeEnabledChanged(shuffleModeEnabled: Boolean) {
+        if (shuffleModeEnabled) changedQueue = true
+    }
+
     var changed: () -> Unit = {}
 
     fun bind(value: Player?) {
@@ -102,12 +127,13 @@ internal class PlaybackActions(private val app: TideApp) : Player.Listener {
             stamp = ""
             if (value.mediaItemCount > state.items.size) {
                 val timeline = value.currentTimeline
+                val shuffled = value.shuffleModeEnabled
                 val id = java.util.UUID.randomUUID().toString()
                 stamp = id
                 // Reuse authenticated 300-row chunks. A position update only
                 // replaces the small cursor record, never the whole queue.
                 archive = app.work.async(Dispatchers.IO) {
-                    app.library.writeIndex(resumeOwner(owner),QueueRows(timeline,cache = false),stamp = id)
+                    app.library.archiveQueue(owner,timeline,id,shuffled)
                 }
             }
         }
@@ -126,15 +152,24 @@ internal class PlaybackActions(private val app: TideApp) : Player.Listener {
                 Player.EVENT_REPEAT_MODE_CHANGED,Player.EVENT_SHUFFLE_MODE_ENABLED_CHANGED,
                 Player.EVENT_PLAYBACK_STATE_CHANGED,Player.EVENT_PLAYER_ERROR)) {
             changed()
-            if (player.playbackState != Player.STATE_BUFFERING) checkpoint(player)
+            if (player.shouldCheckpoint(events)) checkpoint(player)
         }
+    }
+
+    // Session controls (headset, lock screen, noisy output) bypass execute().
+    // A late favorites response must not replace the item the listener paused.
+    override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
+        if (!playWhenReady) pending?.cancel()
     }
 
     // One owner on the main thread. A pause must also cancel a pending cold
     // start, even if it is still waiting for a server or a service connection.
     suspend fun execute(action: PlaybackAction): Boolean = withContext(Dispatchers.Main.immediate) {
         pending?.cancel()
-        pending = coroutineContext.job
+        pending = when (action) {
+            PlaybackAction.FAVORITES, PlaybackAction.PLAY -> coroutineContext.job
+            else -> null
+        }
         try {
             withTimeoutOrNull(7500) { dispatch(action) } ?: false
         } catch (e: CancellationException) { throw e }
@@ -171,14 +206,15 @@ internal class PlaybackActions(private val app: TideApp) : Player.Listener {
                 val build = app.work.launch {
                     try {
                         p.startQueue(api,snapshot.items,snapshot.cursor,quality,mode,snapshot.positionMs.coerceAtLeast(0),
-                            started = { started.complete(true) }) {
+                            started = { started.complete(true) },restoredOrder = snapshot.shuffleOrder) {
                             app.api === api && player === p && (started.isCompleted || p.currentMediaItem == oldItem)
                         }
                     } finally { started.complete(false) }
                 }
                 return try { started.await() } finally { if (!started.isCompleted) build.cancel() }
             }
-            return p.startQueue(api,snapshot.items,snapshot.cursor,quality,mode,snapshot.positionMs.coerceAtLeast(0)) {
+            return p.startQueue(api,snapshot.items,snapshot.cursor,quality,mode,snapshot.positionMs.coerceAtLeast(0),
+                restoredOrder = snapshot.shuffleOrder) {
                 app.api === api
             }
         }

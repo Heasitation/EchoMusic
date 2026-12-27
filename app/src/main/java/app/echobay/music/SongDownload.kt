@@ -99,7 +99,19 @@ internal class SongDownloads(private val model: MusicModel) {
         jobs.keys.filter { it.startsWith("$tag:") }.forEach(::cancel)
     }
 
+    private fun saved(song: DownloadSong): Boolean {
+        if (song.source.account in model.profiles.saved) return true
+        model.toast("DL06 · 登录或线路已变更，请重新选择歌曲下载")
+        return false
+    }
+
     fun start(song: DownloadSong, chosen: Uri? = null) {
+        // A document picker may return after the user has switched sources.
+        if (!saved(song)) return
+        if (model.api?.leaves?.any { it.account == song.source.account } != true) {
+            model.toast("DL06 · 来源已切换，请重新选择歌曲下载")
+            return
+        }
         val key = song.key
         if (key in jobs) return
         val call = try { song.call() } catch (e: IllegalArgumentException) {
@@ -108,10 +120,13 @@ internal class SongDownloads(private val model: MusicModel) {
         val resolver = app.contentResolver
         status[key] = "等待下载"
         val job = model.viewModelScope.launch(start = CoroutineStart.LAZY) {
-            var target = chosen
+            var target: Uri? = null
             var published = false
             try {
                 slots.withPermit {
+                    // Queued downloads survive browsing elsewhere, but not a replaced session.
+                    if (!saved(song)) return@withPermit
+                    target = chosen
                     status[key] = "连接中"
                     val bytes = withContext(Dispatchers.IO) {
                         val size = copyOriginal(call,song.row.signal.bytes,{ type ->

@@ -231,6 +231,28 @@ private class ImportSelection {
         dismissButton = { PulseTextButton({ deleting = false }) { Text("取消") } })
 }
 
+// A subsequence of an alphabetized list is already in the correct order.
+// Rebuild only visible section offsets, retaining the original Entry instances.
+internal fun importMatches(rows: List<Entry>, index: LetterIndex?, text: String, job: Job? = null): LetterIndex {
+    val term = text.trim()
+    if (term.isEmpty()) return index ?: letterIndex(rows,false,job)
+    val matches = ArrayList<Entry>()
+    val sections = ArrayList<Section>()
+    val source = index?.songs ?: rows
+    for (section in index?.groups ?: listOf(Section("",0,source.size,0))) {
+        val start = matches.size
+        for (i in section.start until section.start + section.count) {
+            if (i % 256 == 0) job?.ensureActive()
+            val song = source[i]
+            if (song.title.contains(term,true) || song.artist.contains(term,true) || song.album.contains(term,true))
+                matches.add(song)
+        }
+        if (matches.size > start && index != null)
+            sections.add(Section(section.letter,start,matches.size-start,start+sections.size))
+    }
+    return if (index == null) letterIndex(matches,false,job) else LetterIndex(matches,sections)
+}
+
 @Composable private fun ImportSongs(model: MusicModel, list: UserList, selection: ImportSelection, confirm: (List<Entry>) -> Unit) {
     val api = model.api ?: return
     var selected by selection::selected
@@ -246,10 +268,18 @@ private class ImportSelection {
             FilterChip(kind == tab,{ kind = tab },{ Text(tab.label) })
         }
     }
-    val filtered = remember(page.items,text) { page.items.filter { song -> text.isBlank() ||
-        song.title.contains(text.trim(),true) || song.artist.contains(text.trim(),true) || song.album.contains(text.trim(),true) } }
-    val letters = (if (text.isBlank()) page.letters else null) ?: rememberLetters(filtered)
-    val matches = letters?.songs ?: filtered
+    val rows = page.items
+    val index = page.letters
+    val term = text.trim()
+    val letters = if (term.isEmpty()) index ?: rememberLetters(rows) else {
+        var result by remember(page,rows,index,term) { mutableStateOf<LetterIndex?>(null,referentialEqualityPolicy()) }
+        LaunchedEffect(page,rows,index,term) {
+            result = withContext(Dispatchers.Default) { importMatches(rows,index,term,coroutineContext[Job]) }
+        }
+        result
+    }
+    val filtering = term.isNotEmpty() && letters == null
+    val matches = letters?.songs ?: if (filtering) emptyList() else rows
     fun options(song: Entry) = (page.variants[song.id] ?: listOf(song)).map { api.forList(it) }.filterNot { it.id in existing }
     Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp),verticalAlignment = Alignment.CenterVertically) {
         PulseTextButton({ selected = LinkedHashMap(selected).apply {
@@ -260,12 +290,12 @@ private class ImportSelection {
         Spacer(Modifier.weight(1f))
         Button({ confirm(selected.values.flatten()) },enabled = selected.isNotEmpty()) { Text("导入 ${selected.size} 首") }
     }
-    if (page.busy) LinearProgressIndicator(Modifier.fillMaxWidth().height(2.dp),color = Accent)
+    if (page.busy || filtering) LinearProgressIndicator(Modifier.fillMaxWidth().height(2.dp),color = Accent)
     page.error?.let { PulseTextButton({
         if (kind == Kind.ALL) model.rescanLibrary() else model.ensurePage(page,true)
     }) { Text("$it · 点击重试") } }
     key(kind,text) {
-        IndexedSongList(matches, letters, if (page.busy) null else "没有找到音乐") { song ->
+        IndexedSongList(matches, letters, if (page.busy || filtering) null else "没有找到音乐") { song ->
             val choices = options(song)
             val checked = song.id in selected
             val toggle = {

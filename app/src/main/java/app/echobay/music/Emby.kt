@@ -34,7 +34,7 @@ data class Page(val items: List<Entry>, val total: Int, val notice: String? = nu
     val cursor: Map<String,SourceOffset>? = null,
     // Filtering videos/folders must not change the server-side page boundary.
     val rawCount: Int = items.size, val reportedTotal: Int? = if (exactTotal) total else null,
-    val filteredIds: List<String>? = null)
+    val filteredIds: List<String>? = null, val probeError: String? = null)
 
 private fun JSONObject.str(key: String) = if (isNull(key)) "" else optString(key)
 private val audioFiles = setOf("mp3","flac","wav","m4a","aac","ogg","opus","alac","ape","dsf","dff","wma")
@@ -132,7 +132,12 @@ class Emby(account: Account, private val http: OkHttpClient = Network.api,
            internal val local: PhoneLibrary? = null, internal val sources: List<Emby> = emptyList()) {
     @Volatile var account: Account = account
         private set
+    private var routeVersion = 0L
+    internal val routeVersions get() = leaves.map { it.routeVersion }
+    internal val browseSlots by lazy { kotlinx.coroutines.sync.Semaphore(4) }
+
     internal fun applyLines(lines: ServerLines) {
+        if (account.endpoint != (lines.selected ?: account.base)) routeVersion++
         account = account.copy(lines = lines)
     }
     internal val tag = java.util.UUID.nameUUIDFromBytes(account.keyId.toByteArray()).toString()
@@ -165,10 +170,26 @@ class Emby(account: Account, private val http: OkHttpClient = Network.api,
     fun url(path: String, args: Map<String, String> = emptyMap()): HttpUrl =
         buildUrl(account.endpoint,path,args)
 
+    // Only the immutable account base is reused. Each song still gets a fresh
+    // builder, and API requests to a selected alternate line use its own root.
+    private fun rootUrl(base: String) = (base.trimEnd('/') + "/emby/").toHttpUrlOrNull()!!
+    private val accountRoot by lazy { rootUrl(this.account.base) }
+
     private fun buildUrl(base: String, path: String, args: Map<String,String>): HttpUrl {
-        val builder = (base.trimEnd('/') + "/emby/").toHttpUrlOrNull()!!.newBuilder().addPathSegments(path)
+        val root = if (base == account.base) accountRoot else rootUrl(base)
+        val builder = root.newBuilder().addPathSegments(path)
         args.forEach { (key, value) -> builder.addQueryParameter(key, value) }
         return builder.build()
+    }
+
+    // Both callers run on Dispatchers.IO. Keep cancellation registered until
+    // the body is consumed, including while waiting for headers or a slow page.
+    private suspend fun Call.readJson(parse: (Response) -> JSONObject): JSONObject {
+        if (request().method != "GET") return execute().use(parse)
+        return suspendCancellableCoroutine { continuation ->
+            continuation.invokeOnCancellation { cancel() }
+            continuation.resumeWith(runCatching { execute().use(parse) })
+        }
     }
 
     internal suspend fun request(path: String, args: Map<String, String> = emptyMap(), method: String = "GET",
@@ -182,7 +203,7 @@ class Emby(account: Account, private val http: OkHttpClient = Network.api,
         if (account.token.isNotBlank()) request.header("X-Emby-Token", account.token)
         if (method == "POST") request.post((body?.toString() ?: "").toRequestBody(jsonType))
         if (method == "DELETE") request.delete()
-        http.newCall(request.build()).execute().use { response ->
+        http.newCall(request.build()).readJson { response ->
             if (!response.isSuccessful) throw ApiFailure(response.code, when (response.code) {
                 401 -> if (account.token.isBlank()) "用户名或密码不正确" else "登录已失效，请重新登录"
                 403 -> "服务商拒绝访问，请确认账号权限"
@@ -191,7 +212,7 @@ class Emby(account: Account, private val http: OkHttpClient = Network.api,
                 429 -> "请求过于频繁，请稍后再试"
                 else -> httpIssue(response.code).hint
             })
-            if (method != "GET" && body?.has("Username") != true) return@withContext JSONObject()
+            if (method != "GET" && body?.has("Username") != true) return@readJson JSONObject()
             val payload = response.body?.string().orEmpty()
             if (path == "Sessions") JSONObject().put("Items", org.json.JSONArray(payload))
             else JSONObject(payload)
@@ -206,7 +227,7 @@ class Emby(account: Account, private val http: OkHttpClient = Network.api,
             params.forEach { (key,value) -> url.addQueryParameter(key,value) }
             val request = Request.Builder().url(url.build()).header("X-Emby-Token",account.token)
                 .header("X-Emby-Device-Id",account.device).header("Accept","application/json").build()
-            http.newCall(request).execute().use {
+            http.newCall(request).readJson {
                 if (!it.isSuccessful) throw ApiFailure(it.code,"音乐目录请求失败（HTTP ${it.code}）")
                 JSONObject(it.body?.string().orEmpty())
             }

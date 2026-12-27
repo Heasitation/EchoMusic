@@ -226,7 +226,7 @@ private enum class SettingsPage { SERVICES, PREFERENCES }
     }
 }
 
-@Composable private fun Songs(model: MusicModel, query: Query, header: Entry?, visible: Boolean = true, showChart: (String) -> Unit = {}, open: (Kind, Entry?) -> Unit) {
+@Composable internal fun Songs(model: MusicModel, query: Query, header: Entry?, visible: Boolean = true, showChart: (String) -> Unit = {}, open: (Kind, Entry?) -> Unit) {
     val page = remember(model.api, query) { model.page(query) }
     val scope = rememberCoroutineScope()
     val grid = query.kind.grid
@@ -282,9 +282,15 @@ private enum class SettingsPage { SERVICES, PREFERENCES }
         model.ensurePage(page, indexed && visible)
     }
     PullToRefreshBox(refreshing, {
-        if (home) model.refreshCharts(true)
-        if (query.kind == Kind.ALL) model.rescanLibrary()
-        else scope.launch { refreshing = true; try { page.load(model, manual = true, indexed = indexed) } finally { refreshing = false } }
+        if (page.hasFailedSources && !page.showingSaved) scope.launch {
+            refreshing = true
+            try { page.retrySources(model) } finally { refreshing = false }
+        } else if (query.kind == Kind.ALL) model.rescanLibrary()
+        else scope.launch {
+            if (home) model.refreshCharts(true)
+            refreshing = true
+            try { page.load(model, manual = true, indexed = indexed) } finally { refreshing = false }
+        }
     }) {
         LazyColumn(Modifier.fillMaxSize(), state = page.scroll,
             contentPadding = PaddingValues(bottom = 18.dp)) {
@@ -295,6 +301,23 @@ private enum class SettingsPage { SERVICES, PREFERENCES }
             // the viewport below the daily recommendations as they arrive.
             if (home) item("home-shelves") {
                 Column {
+                    if (page.hasFailedSources && !page.showingSaved) {
+                        Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp,vertical = 6.dp)
+                            .glass(RoundedCornerShape(16.dp),White.copy(.055f)).padding(start = 12.dp,end = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically) {
+                            Text(page.notice.orEmpty(),modifier = Modifier.weight(1f).padding(vertical = 10.dp),
+                                color = Soft,fontSize = 13.sp,lineHeight = 18.sp)
+                            if (page.busy) CircularProgressIndicator(Modifier.padding(12.dp).size(20.dp),strokeWidth = 2.dp)
+                            else PulseTextButton({ scope.launch { page.retrySources(model) } }) { Text("重试") }
+                        }
+                    }
+                    if (page.showingSaved) {
+                        Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp),verticalAlignment = Alignment.CenterVertically) {
+                            Text(if (page.busy) "正在更新 · 显示上次内容" else listOfNotNull(page.error,"显示上次内容").joinToString(" · "),
+                                Modifier.weight(1f).padding(vertical = 10.dp),color = Soft,fontSize = 13.sp)
+                            if (!page.busy) PulseTextButton({ scope.launch { page.load(model,manual = true) } }) { Text("重试") }
+                        }
+                    }
                     val data = model.discovery
                     if (rows.isNotEmpty()) {
                         Daily(model, data.daily.ifEmpty { rows.take(12) })
@@ -417,13 +440,13 @@ private enum class SettingsPage { SERVICES, PREFERENCES }
                         if (!page.busy) PulseTextButton({ scope.launch { page.load(model, true) } }) { Text("加载更多") }
                     }
                     if (page.busy && !refreshing && rows.isEmpty()) CircularProgressIndicator(Modifier.size(26.dp), strokeWidth = 3.dp)
-                    else if (page.error != null) {
+                    else if (page.error != null && !page.showingSaved) {
                         Text(page.error.orEmpty(), color = Soft)
                         PulseTextButton({
                             if (query.kind == Kind.ALL) model.rescanLibrary()
                             else scope.launch { page.load(model, manual = true, indexed = indexed) }
                         }) { Text("重试") }
-                    } else if (rows.isEmpty() && !refreshing) {
+                    } else if (rows.isEmpty() && !refreshing && !page.hasFailedSources) {
                         Spacer(Modifier.height(40.dp))
                         Icon(Icons.Rounded.LibraryMusic, null, Modifier.size(48.dp), tint = Soft)
                         Text(page.notice ?: when(query.kind) {
@@ -456,7 +479,7 @@ private enum class SettingsPage { SERVICES, PREFERENCES }
             LinearProgressIndicator(progress = { page.indexedCount.toFloat() / page.total.coerceAtLeast(1) },
                 modifier = Modifier.align(Alignment.TopCenter).fillMaxWidth().height(2.dp),color = Accent)
         }
-        if (rows.isNotEmpty() && page.notice != null) {
+        if (rows.isNotEmpty() && page.notice != null && !page.hasFailedSources) {
             Line(page.notice.orEmpty(),12,Soft,modifier = Modifier.align(Alignment.BottomCenter)
                 .glass(base = Panel).padding(horizontal = 13.dp,vertical = 6.dp))
         }
@@ -526,10 +549,15 @@ private enum class SettingsPage { SERVICES, PREFERENCES }
             phone.inspect(api.raw(song.id))?.let { grade = it.fillFrom(song.signal).grade }
         }
     }
-    grade?.let {
-        Line(it.badge,10,Accent,true,Modifier.padding(end = 6.dp)
-            .border(1.dp,Accent.copy(.4f),RoundedCornerShape(4.dp)).padding(horizontal = 4.dp))
-    }
+    grade?.let { QualityMark(it, Modifier.padding(end = 6.dp)) }
+}
+
+@Composable internal fun QualityMark(grade: AudioGrade, modifier: Modifier = Modifier) {
+    val ink = MaterialTheme.colorScheme.onSurface
+    Text(grade.badge, modifier.background(ink.copy(alpha = .085f), RoundedCornerShape(5.dp))
+        .padding(horizontal = 5.dp, vertical = 1.dp),
+        color = ink.copy(alpha = .74f), fontSize = 11.sp, lineHeight = 14.sp,
+        fontWeight = FontWeight.Medium, letterSpacing = .1.sp, maxLines = 1, softWrap = false)
 }
 
 @Composable fun SongRow(song: Entry, active: Boolean, play: () -> Unit, origin: String? = null, moving: Boolean = false, endInset: Dp = 0.dp, flash: Float = 0f, trailing: @Composable () -> Unit) {
