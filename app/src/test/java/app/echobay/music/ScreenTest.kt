@@ -123,6 +123,37 @@ class ScreenTest {
     @get:Rule val compose = createAndroidComposeRule<ComponentActivity>()
     private val model by lazy { MusicModel(ApplicationProvider.getApplicationContext<TideApp>()) }
 
+    @Test @Config(sdk = [30])
+    fun android11ShowsBaseNavigationWithoutOverwritingLightPreference() {
+        compose.setContent { MaterialTheme(colorScheme = theme) {
+            Column {
+                ThemePicker(model)
+                GlassNav(0,model.navigationLight) {}
+            }
+        } }
+        compose.onNodeWithText("导航高光").assertIsNotEnabled().assertIsOff()
+        compose.onNodeWithText("需要 Android 13",substring = true).assertIsDisplayed()
+        Assert.assertTrue(model.navigationLight)
+    }
+
+    @Test fun navigationLightRetainsChoiceWhenHardwareAccelerationIsUnavailable() {
+        val accelerated = mutableStateOf(true)
+        compose.setContent { MaterialTheme(colorScheme = theme) {
+            NavigationLightSetting(model,accelerated.value)
+        } }
+        val light = compose.onNodeWithText("导航高光")
+        light.assertIsEnabled().assertIsOn().performClick().assertIsOff()
+        Assert.assertFalse(model.navigationLight)
+        Assert.assertFalse(MusicModel(ApplicationProvider.getApplicationContext<TideApp>()).navigationLight)
+        light.performClick().assertIsOn()
+        compose.runOnIdle { accelerated.value = false }
+        light.assertIsNotEnabled().assertIsOff()
+        compose.onNodeWithText("没有硬件加速",substring = true).assertIsDisplayed()
+        Assert.assertTrue(model.navigationLight)
+        compose.runOnIdle { accelerated.value = true }
+        light.assertIsOn()
+    }
+
     @Test fun pollingStopsWhenCoveredOrStoppedAndRestartsOnceWhenVisible() {
         val owner = object : LifecycleOwner {
             override val lifecycle = LifecycleRegistry.createUnsafe(this)
@@ -509,9 +540,10 @@ class ScreenTest {
             compose.onNodeWithText("青屿").performClick()
             settle()
             Assert.assertEquals(2,model.palette)
-            compose.onNodeWithText("32 MB").performClick()
+            compose.onNodeWithText("导航高光").assertExists()
+            compose.onNodeWithText("32 MB").performScrollTo().performClick()
             Assert.assertEquals(32,model.buffer.settings.value.mb)
-            compose.onNodeWithContentDescription("返回我的唱片").performClick()
+            compose.onNodeWithContentDescription("返回我的唱片").performScrollTo().performClick()
             compose.onNodeWithText("添加服务").assertIsDisplayed()
             compose.onNodeWithText("添加服务").performClick()
             org.junit.Assert.assertTrue(model.adding)

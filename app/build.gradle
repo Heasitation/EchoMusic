@@ -8,7 +8,7 @@ android {
     compileSdk 35
     defaultConfig {
         applicationId 'app.echobay.music'
-        minSdk 28
+        minSdk 30
         targetSdk 35
         versionCode 16
         versionName '0.7.6'
@@ -98,7 +98,23 @@ dependencies {
     testImplementation 'androidx.compose.ui:ui-test-junit4'
     debugImplementation 'androidx.compose.ui:ui-test-manifest'
 }
+// Fetch the Android 11 and 15 test runtimes once via Gradle. Robolectric 4.14.1
+// otherwise starts a second, uncached Maven download from inside the test JVM.
+// Resolve the two versions separately to prevent Gradle from selecting only 15.
+def testSdkDir = layout.buildDirectory.dir('robolectric-sdks')
+def testSdkFiles = ['11-robolectric-6757853-i7','15-robolectric-12650502-i7'].collect { version ->
+    configurations.detachedConfiguration(
+        dependencies.create("org.robolectric:android-all-instrumented:${version}@jar"))
+}
+def prepareTestSdks = tasks.register('prepareTestSdks', Sync) {
+    from testSdkFiles
+    into testSdkDir
+}
 tasks.withType(Test).configureEach {
+    if (!System.getProperty('robolectric.dependency.dir')) {
+        dependsOn prepareTestSdks
+        systemProperty 'robolectric.dependency.dir', testSdkDir.get().asFile.absolutePath
+    }
     maxHeapSize = '1800m'
     systemProperty 'robolectric.dependency.repo.url', 'https://repo.maven.apache.org/maven2'
     ['https.proxyHost', 'https.proxyPort', 'javax.net.ssl.trustStore', 'robolectric.dependency.dir'].each {

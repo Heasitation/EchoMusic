@@ -322,39 +322,42 @@ internal fun capacityLabel(mb: Int): String = when {
     val app = androidx.compose.ui.platform.LocalContext.current.applicationContext as TideApp
     val prefs = app.prefs
     var media by remember { mutableStateOf(prefs.getBoolean(MEDIA_LYRICS,false)) }
-    var floating by remember { mutableStateOf(prefs.getBoolean(OVERLAY_LYRICS,false) &&
-        android.provider.Settings.canDrawOverlays(app)) }
+    var allowed by remember { mutableStateOf(app.canOverlay()) }
+    var requested by remember { mutableStateOf(prefs.getBoolean(OVERLAY_LYRICS,false)) }
     fun setFloating(checked: Boolean) {
-        floating = checked && android.provider.Settings.canDrawOverlays(app)
-        prefs.edit().putBoolean(OVERLAY_LYRICS,floating).apply()
+        requested = checked
+        prefs.edit().putBoolean(OVERLAY_LYRICS,checked).apply()
     }
     val permission = androidx.activity.compose.rememberLauncherForActivityResult(
         androidx.activity.result.contract.ActivityResultContracts.StartActivityForResult()
-    ) { setFloating(true) }
+    ) {
+        allowed = app.canOverlay()
+        if (allowed) setFloating(true)
+    }
     DisposableEffect(prefs) {
         val listener = android.content.SharedPreferences.OnSharedPreferenceChangeListener { _,key ->
-            if (key == OVERLAY_LYRICS) floating = prefs.getBoolean(OVERLAY_LYRICS,false) &&
-                android.provider.Settings.canDrawOverlays(app)
+            if (key == OVERLAY_LYRICS) requested = prefs.getBoolean(OVERLAY_LYRICS,false)
         }
         prefs.registerOnSharedPreferenceChangeListener(listener)
         onDispose { prefs.unregisterOnSharedPreferenceChangeListener(listener) }
     }
     androidx.lifecycle.compose.LifecycleResumeEffect(Unit) {
-        if (!android.provider.Settings.canDrawOverlays(app) && prefs.getBoolean(OVERLAY_LYRICS,false))
-            setFloating(false)
+        allowed = app.canOverlay()
         onPauseOrDispose {}
     }
     ToggleSetting("通知栏歌词","在系统媒体卡片上显示当前歌词。锁屏和蓝牙设备也可能显示。",media) {
         media = it
         prefs.edit().putBoolean(MEDIA_LYRICS,it).apply()
     }
-    ToggleSetting("桌面悬浮歌词","可上下拖动，暂停或锁屏时隐藏。只在桌面看歌词也可直接添加同步歌词小组件。",floating) {
-        if (!it || android.provider.Settings.canDrawOverlays(app)) setFloating(it)
+    val hint = if (allowed) "可上下拖动，暂停或锁屏时隐藏。"
+        else "需要悬浮窗权限。点开关前往授权，也可使用同步歌词小组件。"
+    ToggleSetting("桌面悬浮歌词",hint,requested && allowed) {
+        allowed = app.canOverlay()
+        if (!it || allowed) setFloating(it)
         else {
             val settings = android.content.Intent(android.provider.Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
                 android.net.Uri.parse("package:" + app.packageName))
-            try { permission.launch(settings) }
-            catch (_: android.content.ActivityNotFoundException) {
+            if (runCatching { permission.launch(settings) }.isFailure) {
                 android.widget.Toast.makeText(app,"请在系统设置中允许潮音显示在其他应用上层",
                     android.widget.Toast.LENGTH_LONG).show()
             }

@@ -1,7 +1,10 @@
 package app.echobay.music
 
+import android.os.Build
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.selection.toggleable
+import androidx.compose.ui.semantics.Role
 import androidx.compose.foundation.shape.*
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.*
@@ -12,6 +15,7 @@ import androidx.compose.ui.draw.*
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.*
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 
 internal data class Palette(val title: String, val accent: Color, val glow: Color, val night: Color, val sheet: Color) {
     val scheme = darkColorScheme(primary = accent, onPrimary = Color(0xFF13101C), background = night,
@@ -62,5 +66,25 @@ internal fun Modifier.aurora(colors: Palette) = drawWithCache {
                 }
             }
         }
+        NavigationLightSetting(model,androidx.compose.ui.platform.LocalView.current.isHardwareAccelerated)
+    }
+}
+
+@Composable internal fun NavigationLightSetting(model: MusicModel, accelerated: Boolean) {
+    val supported = Build.VERSION.SDK_INT >= 33 && accelerated
+    val checked = supported && model.navigationLight
+    val hint = when {
+        Build.VERSION.SDK_INT < 33 -> "需要 Android 13 或更高版本，当前使用渐变效果。"
+        !accelerated -> "当前窗口没有硬件加速，已使用渐变效果。"
+        else -> "切换页面时，高光沿底部选中项移动。"
+    }
+    Row(Modifier.fillMaxWidth().heightIn(min = 48.dp)
+        .toggleable(value = checked,enabled = supported,role = Role.Switch,onValueChange = model::enableNavigationLight),
+        verticalAlignment = Alignment.CenterVertically) {
+        Column(Modifier.weight(1f).padding(end = 12.dp)) {
+            Line("导航高光",16,bold = true)
+            Text(hint,color = Soft,fontSize = 12.sp,lineHeight = 17.sp)
+        }
+        Switch(checked,onCheckedChange = null,enabled = supported)
     }
 }

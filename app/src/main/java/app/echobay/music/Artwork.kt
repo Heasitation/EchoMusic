@@ -67,7 +67,7 @@ class Artwork(private val app: TideApp) {
         job.start()
     }
 
-    // Repeated small box filters keep the same backdrop on Android 9 through 15.
+    // Repeated small box filters keep the same backdrop across supported Android versions.
     private fun blur(source: Bitmap): ImageBitmap {
         val n = 48
         val small = Bitmap.createScaledBitmap(source,n,n,true)

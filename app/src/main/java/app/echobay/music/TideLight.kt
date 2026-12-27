@@ -26,8 +26,9 @@ fun Modifier.glass(shape: Shape = CircleShape, base: Color = Color(0xB5272532), 
         .background(Brush.linearGradient(listOf(White.copy(light), White.copy(.015f), White.copy(.055f))))
         .border(.8.dp, Brush.linearGradient(listOf(White.copy(.34f), White.copy(.04f), White.copy(.17f))), shape)
 
-@Composable fun GlassNav(tab: Int, change: (Int) -> Unit) {
+@Composable fun GlassNav(tab: Int, navigationLight: Boolean = true, change: (Int) -> Unit) {
     val haptic = LocalHapticFeedback.current
+    val accelerated = androidx.compose.ui.platform.LocalView.current.isHardwareAccelerated
     val position by animateFloatAsState(tab.toFloat(), spring(.72f, 360f), label = "导航滑动")
     BoxWithConstraints(Modifier.fillMaxWidth().padding(horizontal = 15.dp, vertical = 7.dp)
         .height(62.dp).glass(base = Panel.copy(.94f)).padding(5.dp)) {
@@ -38,7 +39,7 @@ fun Modifier.glass(shape: Shape = CircleShape, base: Color = Color(0xB5272532), 
                 scaleX = 1f + stretch * .14f
                 scaleY = 1f - stretch * .2f
             }.glass(base = Accent.copy(.34f), light = .17f)
-            .then(if (Build.VERSION.SDK_INT >= 33) Modifier.lens { position - tab } else Modifier))
+            .then(if (navigationLight && accelerated && Build.VERSION.SDK_INT >= 33) Modifier.lens { position - tab } else Modifier))
         Row(Modifier.fillMaxSize()) {
             tabs.forEachIndexed { index, (label, icon) ->
                 val ink = if (index == tab) White else Soft

@@ -95,7 +95,7 @@ class WidgetTest {
     }
 
     @Test fun floatingLyricsRequireConsentAndCloseDisablesThem() {
-        val manager = app.getSystemService(android.view.WindowManager::class.java)
+        val manager = requireNotNull(app.getSystemService(android.view.WindowManager::class.java))
         val shadow = org.robolectric.shadow.api.Shadow.extract<org.robolectric.shadows.ShadowWindowManagerImpl>(manager)
         val overlay = FloatingLyrics(app)
         val line = DesktopLine("在海边","等晚风")
@@ -103,16 +103,63 @@ class WidgetTest {
         try {
             org.robolectric.shadows.ShadowSettings.setCanDrawOverlays(false)
             app.prefs.edit().putBoolean(OVERLAY_LYRICS,true).apply()
+            assertFalse(app.overlayEnabled())
             overlay.show(line)
             assertEquals(before,shadow.views.size)
+            assertTrue(app.prefs.getBoolean(OVERLAY_LYRICS,false))
             org.robolectric.shadows.ShadowSettings.setCanDrawOverlays(true)
+            assertTrue(app.overlayEnabled())
             overlay.show(line)
             assertEquals(before + 1,shadow.views.size)
             val row = shadow.views.last()
             assertEquals("在海边",row.findViewById<TextView>(R.id.floating_current).text)
             overlay.show(DesktopLine("等晚风",null))
             assertEquals(View.GONE,row.findViewById<View>(R.id.floating_next).visibility)
-            row.findViewById<View>(R.id.floating_close).performClick()
+            org.robolectric.shadows.ShadowSettings.setCanDrawOverlays(false)
+            overlay.show(line)
+            assertEquals(before,shadow.views.size)
+            assertFalse(app.overlayEnabled())
+            assertTrue(app.prefs.getBoolean(OVERLAY_LYRICS,false))
+            org.robolectric.shadows.ShadowSettings.setCanDrawOverlays(true)
+            overlay.show(line)
+            shadow.views.last().findViewById<View>(R.id.floating_close).performClick()
+            assertFalse(app.prefs.getBoolean(OVERLAY_LYRICS,true))
+            assertEquals(before,shadow.views.size)
+        } finally {
+            overlay.hide()
+            app.prefs.edit().remove(OVERLAY_LYRICS).apply()
+            org.robolectric.shadows.ShadowSettings.setCanDrawOverlays(false)
+        }
+    }
+
+    @Test @Config(sdk = [30,35])
+    fun deniedOverlayWindowRetainsPreferenceUntilNextActivation() {
+        val manager = requireNotNull(app.getSystemService(android.view.WindowManager::class.java))
+        var attempts = 0
+        val windows = object : android.view.WindowManager by manager {
+            override fun addView(view: View, params: android.view.ViewGroup.LayoutParams) {
+                attempts++
+                if (attempts == 1) throw android.view.WindowManager.BadTokenException("test")
+                manager.addView(view,params)
+            }
+        }
+        val overlay = FloatingLyrics(app,windows)
+        val shadow = org.robolectric.shadow.api.Shadow.extract<org.robolectric.shadows.ShadowWindowManagerImpl>(manager)
+        val before = shadow.views.size
+        try {
+            org.robolectric.shadows.ShadowSettings.setCanDrawOverlays(true)
+            app.prefs.edit().putBoolean(OVERLAY_LYRICS,true).apply()
+            repeat(6) { overlay.show(DesktopLine("测试行 $it",null)) }
+            assertTrue("Temporary window failure changed the preference",app.prefs.getBoolean(OVERLAY_LYRICS,false))
+            assertEquals(1,attempts)
+            assertTrue(overlay.blocked)
+            assertEquals(before,shadow.views.size)
+            overlay.hide() // followLyrics() resets the display on activation.
+            overlay.show(DesktopLine("恢复",null))
+            assertEquals(2,attempts)
+            assertFalse(overlay.blocked)
+            assertEquals(before + 1,shadow.views.size)
+            shadow.views.last().findViewById<View>(R.id.floating_close).performClick()
             assertFalse(app.prefs.getBoolean(OVERLAY_LYRICS,true))
             assertEquals(before,shadow.views.size)
         } finally {

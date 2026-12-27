@@ -106,6 +106,12 @@ class MusicModel(application: Application) : AndroidViewModel(application), Play
         app.prefs.edit().putInt("colors",index).apply()
         app.widgets.refresh()
     }
+    internal var navigationLight by mutableStateOf(app.prefs.getBoolean("navigationLight",true))
+        private set
+    internal fun enableNavigationLight(enabled: Boolean) {
+        navigationLight = enabled
+        app.prefs.edit().putBoolean("navigationLight",enabled).apply()
+    }
     var adding by mutableStateOf(false)
     internal var lyricAlign by mutableIntStateOf(app.prefs.getInt("lyricAlign",0).coerceIn(0,2))
         private set
