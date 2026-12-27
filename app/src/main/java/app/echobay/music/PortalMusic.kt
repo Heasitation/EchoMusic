@@ -246,6 +246,7 @@ internal fun portalStreams(owner: Account, id: String, client: OkHttpClient, cal
         if (!response.isSuccessful) throw ApiFailure(response.code,"音乐播放请求失败（HTTP ${response.code}）")
         val body = try { JSONObject(response.body?.string().orEmpty()) }
             catch (e: org.json.JSONException) { throw IOException("音乐播放信息格式异常",e) }
+        val guard = PortalGuard(request.url,owner.token)
         val preferred = body.text("PreferredRouteCode")
         val choices = body.rows("MediaSources").filterNot { it.optBoolean("locked") }
         return choices.sortedByDescending { preferred.isNotEmpty() && it.text("XRouteCode") == preferred }
@@ -253,7 +254,7 @@ internal fun portalStreams(owner: Account, id: String, client: OkHttpClient, cal
                 val target = source.text("DirectStreamUrl").ifEmpty { source.text("Path") }
                 val resolved = if (target.startsWith("/") && !target.startsWith("//")) request.url.resolve(target)
                     else target.toHttpUrlOrNull()
-                resolved?.takeIf { it.username.isEmpty() && it.password.isEmpty() &&
+                resolved?.takeIf { it.username.isEmpty() && it.password.isEmpty() && !guard.rejects(it) &&
                     (it.isHttps || (!request.url.isHttps && it.host == request.url.host && it.port == request.url.port)) }
             }.distinct()
     }
