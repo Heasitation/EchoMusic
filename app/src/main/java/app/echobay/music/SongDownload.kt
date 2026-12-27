@@ -125,8 +125,8 @@ internal class SongDownloads(private val model: MusicModel) {
         val resolver = app.contentResolver
         status[key] = "等待下载"
         val job = model.viewModelScope.launch(start = CoroutineStart.LAZY) {
-            var target: Uri? = null
-            var published = false
+            var pending: Uri? = null
+            var finishedWriting = false
             try {
                 slots.withPermit {
                     // Queued downloads survive browsing elsewhere, but not a replaced session.
@@ -135,7 +135,7 @@ internal class SongDownloads(private val model: MusicModel) {
                     val bytes = withContext(Dispatchers.IO) {
                         val size = copyOriginal(call,song.row.signal.bytes,{ type ->
                             val uri = resolver.createSong(song,type ?: song.mime) ?: throw IOException()
-                            target = uri
+                            pending = uri
                             resolver.openOutputStream(uri,"w") ?: throw IOException()
                         }) { count,total ->
                             ensureActive()
@@ -145,13 +145,13 @@ internal class SongDownloads(private val model: MusicModel) {
                             }
                         }
                         ensureActive()
+                        finishedWriting = true
                         val values = ContentValues().apply { put(MediaStore.Audio.Media.IS_PENDING,0) }
-                        writeDownload { if (resolver.update(target!!,values,null,null) != 1) throw IOException() }
-                        published = true
+                        if (writeDownload { resolver.update(pending!!,values,null,null) } != 1)
+                            throw ApiFailure(Issue("DL07","无法确认保存结果，请先查看本地音乐再重试"))
+                        pending = null
                         size
                     }
-                    model.phone.local?.invalidate()
-                    model.api?.leaves?.forEach { it.local?.invalidate() }
                     model.toast("已保存至 Music/EchoMusic · ${fileSize(bytes)}")
                 }
             } catch (e: CancellationException) { throw e }
@@ -161,8 +161,14 @@ internal class SongDownloads(private val model: MusicModel) {
                 // Returning from IO can throw cancellation even after deletion succeeded.
                 // Always release the key on Main so the same track can be retried.
                 try {
-                    if (!published) target?.let { uri -> withContext(NonCancellable + Dispatchers.IO) {
-                        runCatching { resolver.delete(uri,null,null) }
+                    // MediaStore may commit before its reply is lost or the caller cancels.
+                    // Let the provider check pending state atomically with the deletion.
+                    if (finishedWriting) {
+                        model.phone.local?.invalidate()
+                        model.api?.leaves?.forEach { it.local?.invalidate() }
+                    }
+                    pending?.let { uri -> withContext(NonCancellable + Dispatchers.IO) {
+                        runCatching { resolver.delete(uri,"${MediaStore.Audio.Media.IS_PENDING} = 1",null) }
                     } }
                 } finally {
                     jobs.remove(key)
