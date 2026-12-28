@@ -348,7 +348,7 @@ private fun Player?.readTimeline(song: Entry): Timeline {
         if (player == null) return@VisiblePolling
         while (true) {
             timeline.value = player.readTimeline(song)
-            delay(if (timeline.value.waiting) 150L else 350L)
+            player.awaitProgressUpdate(timeline.value.waiting)
         }
     }
     return timeline
