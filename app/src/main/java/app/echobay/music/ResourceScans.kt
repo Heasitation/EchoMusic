@@ -56,7 +56,6 @@ internal class ResourceScans(private val model: MusicModel) {
                 val ready = combine(link,app.playbackBusy) { state,busy ->
                     when {
                         !state.validated && !state.wifi -> "等待网络连接"
-                        state.metered -> "等待非计费网络"
                         busy -> "播放缓冲优先，统计已暂停"
                         else -> null
                     }

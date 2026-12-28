@@ -79,7 +79,7 @@ class ScreenTest {
     }
 
 
-    @Test fun meteringAndLowPlaybackBufferStopNewPortalBatchesMidScan() {
+    @Test fun switchingToCellularKeepsScanningUntilPlaybackNeedsBuffer() {
         MockWebServer().use { web ->
             val app = model.getApplication<TideApp>()
             val link = kotlinx.coroutines.flow.MutableStateFlow(LinkState(wifi = true,validated = true,metered = false))
@@ -93,7 +93,7 @@ class ScreenTest {
                 override fun dispatch(request: RecordedRequest): MockResponse {
                     val id = request.requestUrl!!.pathSegments.last().toIntOrNull()
                     if (id == null) {
-                        link.value = link.value.copy(metered = true)
+                        link.value = LinkState(validated = true,metered = true)
                         val rows = (1..8).joinToString(",") { """{"id":$it}""" }
                         return MockResponse().setBody("""{"items":[$rows],"hasMore":false,"totalCount":8}""")
                     }
@@ -107,9 +107,6 @@ class ScreenTest {
             }
             try {
                 compose.runOnIdle { model.resourceScans.start(server,true) }
-                await { model.resourceScans.status[key] == "等待非计费网络" }
-                Assert.assertEquals(1,web.requestCount)
-                link.value = link.value.copy(metered = false)
                 await { model.resourceScans.status[key]?.contains("播放缓冲") == true }
                 Assert.assertEquals(5,web.requestCount)
                 Assert.assertNull(model.resources[key]?.scannedSongs)
@@ -842,7 +839,7 @@ class ScreenTest {
             val base = web.url("/").toString()
             val a = Account(base,"first","a","demo-a","device",usePortal = true)
             val b = Account(base,"second","b","demo-b","device",usePortal = true)
-            val link = kotlinx.coroutines.flow.MutableStateFlow(LinkState(wifi = true,validated = true,metered = true))
+            val link = kotlinx.coroutines.flow.MutableStateFlow(LinkState())
             model.resourceScans.links = link
             model.profiles = Profiles(listOf(a,b))
             model.api = Emby(a)
@@ -856,11 +853,12 @@ class ScreenTest {
                 model.resourceScans.start(Emby(a),true)
                 model.resourceScans.start(Emby(a),true)
             }
-            await { model.resourceScans.status[a.keyId] == "等待非计费网络" }
+            await { model.resourceScans.status[a.keyId] == "等待网络连接" }
+            Assert.assertEquals(0,web.requestCount)
             compose.runOnIdle {
                 model.profiles = model.profiles.activate(b)
                 model.api = Emby(b)
-                link.value = link.value.copy(metered = false)
+                link.value = LinkState(wifi = true,validated = true,metered = true)
             }
             await { model.resourceScans.status.isEmpty() }
             Assert.assertEquals(1,web.requestCount)
@@ -890,24 +888,23 @@ class ScreenTest {
             val key = account.keyId
             model.profiles = Profiles(listOf(account))
             model.api = Emby(account)
-            val link = kotlinx.coroutines.flow.MutableStateFlow(LinkState(wifi = true,validated = true,metered = true))
-            model.resourceScans.links = link
+            model.resourceScans.links = kotlinx.coroutines.flow.MutableStateFlow(LinkState(validated = true,metered = true))
             val app = model.getApplication<TideApp>()
             fun await(check: () -> Boolean) = compose.waitUntil(15000) {
                 Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
                 check()
             }
-            compose.setContent { MaterialTheme(colorScheme = theme) { Services(model,{}) } }
-            await { model.resourceScans.status[key] == "等待非计费网络" }
-            compose.onNodeWithText("停止统计").performScrollTo().performClick()
-            await { key !in model.resourceScans.status }
-            Assert.assertEquals(1,probes.get())
             app.playbackBusy.value = true
-            link.value = link.value.copy(metered = false)
-            compose.onNodeWithText("继续统计").performScrollTo().performClick()
-            await { model.resourceScans.status[key]?.contains("播放缓冲") == true }
-            Assert.assertEquals(2,probes.get())
-            app.playbackBusy.value = false
+            try {
+                compose.setContent { MaterialTheme(colorScheme = theme) { Services(model,{}) } }
+                await { model.resourceScans.status[key]?.contains("播放缓冲") == true }
+                compose.onNodeWithText("停止统计").performScrollTo().performClick()
+                await { key !in model.resourceScans.status }
+                Assert.assertEquals(1,probes.get())
+                compose.onNodeWithText("继续统计").performScrollTo().performClick()
+                await { model.resourceScans.status[key]?.contains("播放缓冲") == true }
+                Assert.assertEquals(2,probes.get())
+            } finally { app.playbackBusy.value = false }
             await { key in model.countErrors && key !in model.resourceScans.status }
             Assert.assertNull(model.resources[key]?.scannedSongs)
             broken.set(false)
