@@ -23,7 +23,7 @@ internal enum class PlaybackAction(val id: String) {
 }
 
 internal val resumeQuery = Query(Kind.HISTORY,"desktop-resume-v1")
-private val orderQuery = Query(Kind.HISTORY,"desktop-shuffle-v1")
+internal val orderQuery = Query(Kind.HISTORY,"desktop-shuffle-v1")
 internal fun resumeOwner(owner: String) = "queue-v2|$owner"
 
 // Called on IO once per archive, not on every periodic position save.
