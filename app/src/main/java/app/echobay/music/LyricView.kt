@@ -214,7 +214,7 @@ private fun Lyrics.transitionMs(index: Int): Int {
                 Box(Modifier.fillMaxWidth().clickable(enabled = lyrics.timed) {
                     manual = false
                     seek(line.start)
-                }.padding(vertical = 12.dp)) {
+                }.padding(vertical = 16.dp)) {
                     SungLine(line,clock,end,if (lyrics.timed) 27.sp else 22.sp,selected,opacity,align) { if (selected) measured = it }
                 }
             }
@@ -294,7 +294,7 @@ private fun Lyrics.transitionMs(index: Int): Int {
     val wordSync = line.cues.size >= 2
     Text(text, color = White,
         fontSize = font, fontWeight = FontWeight.Bold, textAlign = align,
-        lineHeight = if (single) TextUnit.Unspecified else font * 1.35f,
+        lineHeight = if (single) TextUnit.Unspecified else font * 1.5f,
         maxLines = if (single) 1 else Int.MAX_VALUE, softWrap = !single,
         onTextLayout = { layout = it },
         modifier = Modifier.fillMaxWidth().then(viewport).graphicsLayer {

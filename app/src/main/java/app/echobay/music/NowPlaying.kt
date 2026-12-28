@@ -160,15 +160,16 @@ private enum class PlayerPanel(val title: String) {
             BoxWithConstraints(Modifier.fillMaxSize().systemBarsPadding().padding(horizontal = 28.dp)) {
                 val compact = maxHeight < 690.dp
                 val landscape = maxHeight < 460.dp
-                val lyricHeight = if (compact) 120.dp else 146.dp
+                val lyricRow = maxOf(if (compact) 30.dp else 34.dp, with(LocalDensity.current) { 24.sp.toDp() + 6.dp })
+                val lyricHeight = lyricRow * 5
                 val side = minOf(maxWidth, (maxHeight - lyricHeight - if (compact) 316.dp else 360.dp)
                     .coerceAtLeast(76.dp), 425.dp)
-                val scroll = if (landscape) Modifier.verticalScroll(rememberScrollState()) else Modifier
-                // Reserve the pull-up target even when large text or a short screen
-                // leaves the other controls in a scrolling viewport.
+                val scroll = rememberScrollState()
+                // Keep the handle fixed. Leave swipes to the player unless content actually overflows.
                 val handleHeight = 48.dp
-                Column(Modifier.fillMaxWidth().padding(bottom = handleHeight).then(scroll)
-                    .height((if (landscape) 580.dp else maxHeight) - handleHeight),
+                Column(Modifier.fillMaxWidth().padding(bottom = handleHeight)
+                    .verticalScroll(scroll, enabled = scroll.maxValue > 0)
+                    .heightIn(min = (if (landscape) 580.dp else maxHeight) - handleHeight),
                     horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.SpaceEvenly) {
                     Box(Modifier.fillMaxWidth().height(30.dp).clickable { model.expanded = false }
@@ -188,6 +189,7 @@ private enum class PlayerPanel(val title: String) {
                         SongChange(model,song,Modifier.weight(1f).trackSwipe(model,song.id)) { row ->
                             Column(Modifier.fillMaxWidth()) {
                                 Line(row.title,23,bold = true,modifier = Modifier.basicMarquee(iterations = 2))
+                                Spacer(Modifier.height(4.dp))
                                 Line(row.artist.ifBlank { row.album.ifBlank { "未知艺人" } },18,White.copy(.70f),
                                     modifier = Modifier.basicMarquee(iterations = 2,initialDelayMillis = 2600))
                             }

@@ -300,8 +300,15 @@ class ScreenTest {
         val song = Entry("1","很长的曲名".repeat(12),"歌手","",null,180000,false,"FLAC","Audio",1)
         model.queue = listOf(song)
         compose.setContent { MaterialTheme(colorScheme = theme) {
-            Box(Modifier.size(320.dp, 420.dp)) { FullPlayer(model, song) }
+            val density = androidx.compose.ui.platform.LocalDensity.current
+            CompositionLocalProvider(androidx.compose.ui.platform.LocalDensity provides
+                androidx.compose.ui.unit.Density(density.density, 1.5f)) {
+                Box(Modifier.fillMaxSize()) {
+                    Box(Modifier.size(320.dp, 420.dp)) { FullPlayer(model, song) }
+                }
+            }
         } }
+        compose.onNodeWithContentDescription("媒体音量").performScrollTo().assertIsDisplayed()
         compose.onNodeWithContentDescription("展开播放队列和音频详情")
             .assertIsDisplayed().assertHeightIsAtLeast(48.dp).performClick()
         compose.onNodeWithText("播放队列 · 1").assertIsDisplayed()
@@ -639,6 +646,9 @@ class ScreenTest {
         compose.setContent { MaterialTheme(colorScheme = theme) { Surface { FullPlayer(model,song) } } }
         settle()
         lyrics.rows.take(5).forEach { compose.onNodeWithText(it.text).assertIsDisplayed() }
+        fun previewCenter(index: Int) = compose.onNodeWithText(lyrics.rows[index].text, useUnmergedTree = true)
+            .fetchSemanticsNode().boundsInRoot.center.y
+        Assert.assertTrue(previewCenter(3) - previewCenter(1) >= with(compose.density) { 66.dp.toPx() })
         compose.onNodeWithText(lyrics.rows.last().text).assertDoesNotExist()
         fun film(folderName: String, begin: Long, count: Int) {
             val folder = File("build/preview51/$folderName").also { it.mkdirs() }
@@ -1204,6 +1214,7 @@ class ScreenTest {
         settle()
         val full = layout()
         Assert.assertTrue(full.lineCount > 1)
+        Assert.assertTrue(full.getLineBaseline(1) - full.getLineBaseline(0) >= with(compose.density) { 39.dp.toPx() })
         Assert.assertEquals(sentence.length,full.getLineEnd(full.lineCount-1))
         capture("wrap")
         compose.runOnIdle { player.release() }
@@ -1257,7 +1268,7 @@ class ScreenTest {
             SongRow(song.value,false,{},origin = "音乐库") {}
         } }
         compose.onNodeWithText("Hi-Res").assertIsDisplayed()
-        compose.onNodeWithText("Band").assertIsDisplayed()
+        compose.onNodeWithText("Band").assertIsDisplayed().assertHeightIsAtLeast(72.dp)
         compose.runOnIdle { song.value = base.copy(signal = TrackSignal("AAC",bitrate = 320000)) }
         compose.onNodeWithText("Hi-Res").assertDoesNotExist()
         compose.onNodeWithText("无损").assertDoesNotExist()
