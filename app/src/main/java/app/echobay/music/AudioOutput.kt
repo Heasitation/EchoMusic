@@ -5,6 +5,9 @@ import android.content.Context
 import android.media.AudioDeviceInfo
 import android.media.AudioFormat
 import android.media.AudioTrack
+import android.media.MediaFormat
+import androidx.media3.common.MimeTypes
+import androidx.media3.exoplayer.mediacodec.MediaCodecAdapter
 import androidx.media3.common.Format
 import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlayer
@@ -85,6 +88,14 @@ internal class AudioOutput {
         init {
             setEnableAudioFloatOutput(true)
             setEnableDecoderFallback(true)
+        }
+
+        override fun getCodecAdapterFactory(): MediaCodecAdapter.Factory {
+            val delegate = super.getCodecAdapterFactory()
+            return MediaCodecAdapter.Factory { config ->
+                config.matchFlacPrecision()
+                delegate.createAdapter(config)
+            }
         }
 
         override fun buildAudioSink(context: Context, enableFloatOutput: Boolean,
@@ -260,12 +271,26 @@ internal fun channelLabel(channels: Int) = when (channels) {
 
 internal data class StreamSignal(val description: String, val hz: Int, val bitrate: String, val grade: AudioGrade?)
 
+private fun Format.flacInfo() = initializationData.firstOrNull()?.takeIf {
+    it.size >= 42 && it[0] == 0x66.toByte() && it[1] == 0x4c.toByte() && it[2] == 0x61.toByte() &&
+        it[3] == 0x43.toByte() && it[4].toInt() and 127 == 0 && it[5].toInt() == 0 &&
+        it[6].toInt() == 0 && it[7].toInt() == 34
+}?.let { androidx.media3.extractor.FlacStreamMetadata(it,8) }
+
+// Samsung's FLAC decoder can produce static when asked for float on a 16-bit stream.
+// Request native precision before decoding. Never reinterpret the returned PCM bytes.
+internal fun MediaCodecAdapter.Configuration.matchFlacPrecision() {
+    if (codecInfo.name == "c2.sec.flac.decoder" && format.sampleMimeType == MimeTypes.AUDIO_FLAC &&
+        mediaFormat.containsKey(MediaFormat.KEY_PCM_ENCODING) &&
+        mediaFormat.getInteger(MediaFormat.KEY_PCM_ENCODING) == AudioFormat.ENCODING_PCM_FLOAT &&
+        format.flacInfo()?.bitsPerSample == 16) {
+        mediaFormat.setInteger(MediaFormat.KEY_PCM_ENCODING,AudioFormat.ENCODING_PCM_16BIT)
+    }
+}
+
 internal fun streamSignal(format: Format, bytes: Long, durationMs: Long): StreamSignal {
     val codec = codecName(format.sampleMimeType)
-    val flac = if (codec != "FLAC") null else format.initializationData.firstOrNull()?.takeIf {
-        it.size >= 42 && it[0] == 0x66.toByte() && it[1] == 0x4c.toByte() && it[2] == 0x61.toByte() &&
-            it[3] == 0x43.toByte() && it[4].toInt() and 127 == 0 && it[7].toInt() == 34
-    }?.let { androidx.media3.extractor.FlacStreamMetadata(it,8) }
+    val flac = if (codec == "FLAC") format.flacInfo() else null
     val rateHz = format.sampleRate.takeIf { it > 0 } ?: flac?.sampleRate ?: 0
     val channels = format.channelCount.takeIf { it > 0 } ?: flac?.channels ?: 0
     val depth = when (codec) {
