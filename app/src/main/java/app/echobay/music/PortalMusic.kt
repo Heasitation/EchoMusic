@@ -1,5 +1,9 @@
 package app.echobay.music
 
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Deferred
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
@@ -41,6 +45,36 @@ internal class PortalMusic(private val api: Emby) {
         val tracks = mutableListOf<Entry>()
     }
     private val results = linkedMapOf<Query,Results>()
+
+    // Only passive, unfiltered page one is identical between the home shelf
+    // and resource probe. A lines update replaces the account snapshot.
+    private class Read(val owner: Account, val task: Deferred<JSONObject>, var readers: Int = 0)
+    private var first: Read? = null
+
+    private suspend fun firstPage(): JSONObject {
+        currentCoroutineContext().ensureActive()
+        val read = synchronized(this) {
+            val owner = api.account
+            val active = first?.takeIf { it.owner === owner && !it.task.isCompleted }
+                ?: Read(owner, CoroutineScope(Dispatchers.IO).async(start = CoroutineStart.LAZY) {
+                    catalog(1)
+                }).also { first = it }
+            active.readers++
+            active
+        }
+        try {
+            // Both consumers only read the JSON and maintain separate cursors.
+            return read.task.await()
+        } finally {
+            val last = synchronized(this) {
+                read.readers--
+                val empty = read.readers == 0
+                if (empty && first === read) first = null
+                empty
+            }
+            if (last) read.task.cancel()
+        }
+    }
 
     suspend fun catalog(page: Int, keyword: String = ""): JSONObject {
         val params = mutableMapOf("category" to "MUSIC","page" to page.toString(),"limit" to "60")
@@ -98,8 +132,8 @@ internal class PortalMusic(private val api: Emby) {
 
     // The count probe itself never expands a sample or starts a crawl.
     // Only a complete, self-contained directory page can establish a song count.
-    suspend fun resources(): ResourceCounts {
-        val response = catalog(1)
+    suspend fun resources(fresh: Boolean = false): ResourceCounts {
+        val response = if (fresh) catalog(1) else firstPage()
         val data = response.optJSONArray("items") ?: throw ApiFailure(502,"音乐目录返回格式异常")
         val total = response.optLong("totalCount",-1).takeIf { it >= data.length() }
         val more = response.optBoolean("hasMore",true)
@@ -192,7 +226,7 @@ internal class PortalMusic(private val api: Emby) {
         }
     }
 
-    suspend fun load(query: Query, offset: Int, limit: Int): Page = mutex.withLock {
+    suspend fun load(query: Query, offset: Int, limit: Int, fresh: Boolean = false): Page = mutex.withLock {
         if (offset == 0 || query !in results) {
             results.remove(query)
             if (results.size >= 4) results.remove(results.keys.first())
@@ -204,7 +238,8 @@ internal class PortalMusic(private val api: Emby) {
             if (expanded >= 4 && r.tracks.size > offset) break
             if (r.pending.isEmpty()) {
                 if (!r.more) break
-                val response = catalog(r.page,query.key)
+                val response = if (!fresh && query.kind == Kind.RECENT && query.key.isEmpty() &&
+                    offset == 0 && r.page == 1) firstPage() else catalog(r.page,query.key)
                 val rows = response.rows("items")
                 if (!response.has("items") || response.optJSONArray("items") == null)
                     throw ApiFailure(502,"音乐目录返回格式异常")

@@ -235,16 +235,16 @@ class Emby(account: Account, private val http: OkHttpClient = Network.api,
             "IncludeItemTypes" to "Audio", "SortBy" to "SortName", "SortOrder" to "Ascending",
             "Fields" to "Genres,ProviderIds,MediaStreams", "EnableTotalRecordCount" to "true")
 
-    suspend fun load(query: Query, offset: Int = 0, limit: Int = 50, cursor: Map<String,SourceOffset>? = null): Page {
+    suspend fun load(query: Query, offset: Int = 0, limit: Int = 50, cursor: Map<String,SourceOffset>? = null, fresh: Boolean = false): Page {
         if (query.kind == Kind.LOCAL) {
             val phone = leaves.firstOrNull { it.local != null } ?: throw ApiFailure(Issue("F01","请先授权本地音乐"))
             val page = phone.local!!.load(query,offset,limit)
             return if (sources.isEmpty()) page else page.copy(items = page.items.map(phone::scoped))
         }
         local?.let { return it.load(query,offset,limit) }
-        if (sources.isNotEmpty()) return merged(query,offset,limit,cursor)
+        if (sources.isNotEmpty()) return merged(query,offset,limit,cursor,fresh = fresh)
         if (account.portalMusic && query.kind in setOf(Kind.ALL,Kind.RECENT,Kind.SEARCH))
-            return portal.load(query,offset,limit)
+            return portal.load(query,offset,limit,fresh)
         val p = songArgs(offset,limit)
         var path = "Users/${account.user}/Items"
         when (query.kind) {

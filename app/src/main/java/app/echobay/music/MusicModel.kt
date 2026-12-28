@@ -69,7 +69,7 @@ class MusicModel(application: Application) : AndroidViewModel(application), Play
             viewModelScope.launch {
                 try {
                     val issues = mutableMapOf<Kind,String>()
-                    val result = countSlots.withPermit { server.resources { kind,message -> issues[kind] = message } }
+                    val result = countSlots.withPermit { server.resources(fresh = force) { kind,message -> issues[kind] = message } }
                     ensureActive()
                     if (account in profiles.saved || server.local != null) {
                         val scanned = app.prefs.getInt(scanKey(account),-1).takeIf { it >= 0 }
@@ -1228,7 +1228,7 @@ class Collection(val query: Query) {
                 } else null
                 val count = if (append || indexed || letters != null) 50 else maxOf(50, offset)
                 val result = if (indexed && !manual && rev == loadedRevision && first != null) first!!
-                    else api.load(query, if (append) offset else 0, count, if (append) cursor else null)
+                    else api.load(query, if (append) offset else 0, count, if (append) cursor else null, fresh = manual)
                 ensureActive()
                 if (!current()) return@coroutineScope
                 if (indexed && !manual && letters != null && generation == version && result == first && notice == null) {

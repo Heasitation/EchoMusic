@@ -213,8 +213,8 @@ internal data class ResourceCounts(val songs: Long?, val albums: Long?,
     }
 }
 
-internal suspend fun Emby.resources(onProblem: (Kind,String) -> Unit = { _,_ -> }): ResourceCounts {
-    if (local == null && sources.isEmpty() && account.portalMusic) return portal.resources()
+internal suspend fun Emby.resources(fresh: Boolean = false, onProblem: (Kind,String) -> Unit = { _,_ -> }): ResourceCounts {
+    if (local == null && sources.isEmpty() && account.portalMusic) return portal.resources(fresh)
     // Global Counts can describe the entire video library. Only accept totals
     // attached to a nonempty, type-checked first page visible to this account.
     suspend fun count(kind: Kind): Long? = try {
