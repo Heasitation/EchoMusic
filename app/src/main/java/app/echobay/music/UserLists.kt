@@ -118,12 +118,19 @@ internal class UserLists(private val file: File, private val key: () -> SecretKe
     }
 }
 
+internal fun Emby.canPlayListAlone(profiles: Profiles, start: Entry, rows: List<Entry>): Boolean {
+    if (forPlayback(start) == null) return false
+    // Never change to a mix that would skip the track the user just selected.
+    if (account.mode == SourceMode.SERVER && profiles.aggregate.none { it.keyId == account.keyId }) return true
+    return rows.all { forPlayback(it) != null }
+}
+
 internal fun MusicModel.playList(list: UserList, start: Entry, shuffle: Boolean = false,
                                 rows: List<Entry> = list.grouped.songs) {
     val current = api ?: return
     val requested = rows.indexOfFirst { row -> list.grouped.versions(row).any { it.id == start.id } }
     if (requested < 0) return
-    val activeOnly = rows.all { current.forPlayback(it) != null } && current.forPlayback(start) != null
+    val activeOnly = current.canPlayListAlone(profiles,start,rows)
     val target = if (activeOnly) current else getApplication<TideApp>().source(profiles,SourceMode.ALL) ?: current
     val playable = mutableListOf<Entry>()
     var index = -1
@@ -133,7 +140,7 @@ internal fun MusicModel.playList(list: UserList, start: Entry, shuffle: Boolean 
         if (i == requested) index = playable.size
         if (item != null) playable.add(item)
     }
-    if (playable.isEmpty()) { toast("S01 · 请重新添加歌单对应的服务或授权本地音乐"); return }
+    if (playable.isEmpty()) { toast("S01 · 请检查歌单对应的服务、聚合范围或本地音乐权限"); return }
     if (target !== current && current.account != target.account) {
         selectMode(SourceMode.ALL)
         if (api?.account != target.account) return

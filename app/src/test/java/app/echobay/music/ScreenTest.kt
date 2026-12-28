@@ -446,6 +446,27 @@ class ScreenTest {
         } }
     }
 
+    @Test fun longPressEditsAggregateWithoutSelectingOrRemovingServices() {
+        val all = (1..3).map { Account("https://music.invalid","user$it","$it","test","device") }
+        model.profiles = Profiles(all).rename(all[0],"家庭").rename(all[1],"云端").rename(all[2],"收藏")
+        var closed = false
+        compose.setContent { MaterialTheme(colorScheme = theme) { SourcePicker(model) { closed = true } } }
+        val picker = compose.onNodeWithText("聚合 · 全部来源")
+        picker.performTouchInput { longClick() }
+        compose.onNodeWithText("家庭").assertIsOn().performClick().assertIsOff()
+        compose.onNodeWithText("云端").performClick()
+        compose.onNodeWithText("收藏").performClick()
+        compose.onNodeWithText("完成").assertIsNotEnabled()
+        compose.onNodeWithText("取消").performClick()
+        compose.runOnIdle {
+            Assert.assertFalse(closed)
+            Assert.assertEquals(all,model.profiles.aggregate)
+        }
+        picker.performSemanticsAction(androidx.compose.ui.semantics.SemanticsActions.OnLongClick)
+        compose.onNodeWithText("家庭").assertIsOn()
+        compose.onNodeWithText("取消").performClick()
+    }
+
     @Test fun homeAndLibrary() {
         val server = MockWebServer()
         val covers = List(6) { File(java.net.URI(cover(it))).readBytes() }
