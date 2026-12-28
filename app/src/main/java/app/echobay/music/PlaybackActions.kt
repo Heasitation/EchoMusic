@@ -156,18 +156,37 @@ internal class PlaybackActions(private val app: TideApp) : Player.Listener {
         }
     }
 
+    // UI queue preparation and MediaSession commands share the service's main
+    // thread. Only guard work that has not yet installed its first window.
+    internal var selectionVersion = 0L
+        private set
+
+    internal fun beginSelection(): Long {
+        pending?.cancel()
+        return ++selectionVersion
+    }
+
     // Session controls (headset, lock screen, noisy output) bypass execute().
-    // A late favorites response must not replace the item the listener paused.
     override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
-        if (!playWhenReady) pending?.cancel()
+        if (!playWhenReady) beginSelection()
+    }
+
+    override fun onPositionDiscontinuity(oldPosition: Player.PositionInfo, newPosition: Player.PositionInfo, reason: Int) {
+        // The service also seeks to the unchanged position after a route retry.
+        if (reason == Player.DISCONTINUITY_REASON_SEEK &&
+            (oldPosition.mediaItemIndex != newPosition.mediaItemIndex || oldPosition.positionMs != newPosition.positionMs)) {
+            beginSelection()
+        }
     }
 
     // One owner on the main thread. A pause must also cancel a pending cold
     // start, even if it is still waiting for a server or a service connection.
     suspend fun execute(action: PlaybackAction): Boolean = withContext(Dispatchers.Main.immediate) {
-        pending?.cancel()
+        beginSelection()
         pending = when (action) {
-            PlaybackAction.FAVORITES, PlaybackAction.PLAY -> coroutineContext.job
+            PlaybackAction.FAVORITES -> coroutineContext.job
+            // A live PLAY can itself seek when restarting an ended queue.
+            PlaybackAction.PLAY -> coroutineContext.job.takeIf { player?.currentMediaItem == null }
             else -> null
         }
         try {

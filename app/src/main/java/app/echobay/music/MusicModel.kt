@@ -255,6 +255,7 @@ class MusicModel(application: Application) : AndroidViewModel(application), Play
     fun chooseHit(track: ChartEntry, target: Emby? = null) {
         val previous = api ?: return
         val server = target ?: previous
+        val selection = app.controls.beginSelection()
         matchJob?.cancel()
         missed = null
         matching = track
@@ -262,7 +263,7 @@ class MusicModel(application: Application) : AndroidViewModel(application), Play
             try {
                 val hit = server.findTrack(track)
                 ensureActive()
-                if (api !== previous) return@launch
+                if (api !== previous || selection != app.controls.selectionVersion) return@launch
                 if (hit == null) {
                     matchError = "没有匹配到《${track.title}》的相同艺人版本，请换源重试"
                     missed = track
@@ -276,7 +277,7 @@ class MusicModel(application: Application) : AndroidViewModel(application), Play
                 }
             } catch (e: CancellationException) { throw e }
             catch (e: Exception) {
-                if (api === previous) {
+                if (api === previous && selection == app.controls.selectionVersion) {
                     matchError = e.issue(Issue("S03","暂时无法查询此来源，请换源重试")).text
                     missed = track
                 }
@@ -434,9 +435,13 @@ class MusicModel(application: Application) : AndroidViewModel(application), Play
     fun skipTrack(forward: Boolean) {
         val p = player ?: return
         if (p.mediaItemCount == 0) return
+        if (forward && !p.hasNextMediaItem()) {
+            toast("已经是最后一首")
+            return
+        }
+        app.controls.beginSelection()
         when {
-            forward && p.hasNextMediaItem() -> p.seekToNextMediaItem()
-            forward -> toast("已经是最后一首")
+            forward -> p.seekToNextMediaItem()
             p.hasPreviousMediaItem() -> p.seekToPreviousMediaItem()
             else -> p.seekTo(0L)
         }
@@ -458,8 +463,10 @@ class MusicModel(application: Application) : AndroidViewModel(application), Play
     var sleepUntil by mutableLongStateOf(0)
     private var timer: Job? = null
     private var previousRetry = ""
-    private var queueBuild: Job? = null
-    private var searchPlay: Job? = null
+    internal var queueBuild: Job? = null
+        private set
+    internal var searchPlay: Job? = null
+        private set
     internal val libraryChanges = mutableMapOf<String,Int>()
     internal var libraryVersion = 0
         private set
@@ -752,6 +759,7 @@ class MusicModel(application: Application) : AndroidViewModel(application), Play
 
     internal fun playSearch(songs: List<Entry>, row: Entry, choice: Entry, shuffle: Boolean) {
         val active = api ?: return
+        val selection = app.controls.beginSelection()
         searchPlay?.cancel()
         searchPlay = viewModelScope.launch {
             val (index,mixed) = withContext(Dispatchers.Default) {
@@ -761,7 +769,7 @@ class MusicModel(application: Application) : AndroidViewModel(application), Play
                     if (active.sources.isEmpty()) tag != active.tag else tag !in active.routes
                 }
             }
-            if (index < 0 || active !== api) return@launch
+            if (index < 0 || active !== api || selection != app.controls.selectionVersion) return@launch
             if (mixed) {
                 selectMode(SourceMode.ALL)
                 if (api?.sources.isNullOrEmpty()) return@launch
@@ -774,7 +782,7 @@ class MusicModel(application: Application) : AndroidViewModel(application), Play
                     server.forPlayback(if (n == index) choice else entry) ?: return@withContext null
                 }
             } ?: return@launch
-            if (server !== api) return@launch
+            if (server !== api || selection != app.controls.selectionVersion) return@launch
             searchPlay = null
             play(resolved,index,shuffle)
             expanded = true
@@ -786,6 +794,7 @@ class MusicModel(application: Application) : AndroidViewModel(application), Play
         val server = api ?: return
         val p = player ?: run { attach(); toast("正在连接播放器，请稍后点播"); return }
         if (index !in items.indices || items[index].type != "Audio") return
+        val selection = app.controls.beginSelection()
         previousRetry = ""
         failure = null
         queueBuild?.cancel()
@@ -805,10 +814,11 @@ class MusicModel(application: Application) : AndroidViewModel(application), Play
                 else withContext(Dispatchers.Default) {
                     items.toList().takeIf { list -> list.all { it.type == "Audio" } }
                 }
-            if (rows == null) return@launch
+            if (rows == null || selection != app.controls.selectionVersion) return@launch
             var handedOff = false
             target.startQueue(server,rows,index,bitrate,mode,started = { handedOff = true }) {
-                if (serviceBuild) app.api === server && target === app.controls.player &&
+                if (!handedOff && selection != app.controls.selectionVersion) false
+                else if (serviceBuild) app.api === server && target === app.controls.player &&
                     (handedOff || (viewModelScope.isActive && player === p))
                 else server === api && player === p && (target === p || target === app.controls.player)
             }
@@ -827,6 +837,7 @@ class MusicModel(application: Application) : AndroidViewModel(application), Play
     fun choose(index: Int) {
         val p = player ?: return
         if (index !in 0 until p.mediaItemCount) return
+        app.controls.beginSelection()
         app.art.warm(queue.getOrNull(index)?.artwork)
         // Selecting the current row resumes at its position, including after a pause.
         if (index != p.currentMediaItemIndex || p.playbackState == Player.STATE_ENDED) {
@@ -838,6 +849,7 @@ class MusicModel(application: Application) : AndroidViewModel(application), Play
 
     fun toggle() {
         val p = player ?: return
+        app.controls.beginSelection()
         if (playing) p.pause() else {
             if (p.playbackState == Player.STATE_ENDED) p.seekToDefaultPosition(0)
             if (p.playbackState == Player.STATE_IDLE) { failure = null; p.prepare() }
