@@ -67,8 +67,11 @@ class TideApp : Application(), ImageLoaderFactory {
 
     internal fun source(profiles: Profiles, mode: SourceMode): Emby? {
         val phone = if (canReadSongs() && (mode == SourceMode.PHONE || prefs.getBoolean("phone.enabled",false))) localSource(this) else null
-        if (mode == SourceMode.ALL && profiles.saved.isNotEmpty())
-            return combine(profiles.saved.map { Emby(it) } + listOfNotNull(phone)).apply { applyLabels(profiles) }
+        if (mode == SourceMode.ALL) {
+            val members = profiles.aggregate
+            if (members.isEmpty()) return phone
+            return combine(members.map { Emby(it) } + listOfNotNull(phone)).apply { applyLabels(profiles) }
+        }
         if (mode == SourceMode.PHONE && phone != null) return phone
         return profiles.current?.let { Emby(it) } ?: phone
     }

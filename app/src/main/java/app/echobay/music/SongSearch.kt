@@ -100,15 +100,17 @@ private class SearchView {
 @Composable internal fun SongSearch(model: MusicModel, term: String, openAlbum: (Entry) -> Unit) {
     val active = model.api ?: return
     val profiles = model.profiles
-    val sources = remember(active,profiles.saved,model.phoneAllowed) {
-        val all = model.getApplication<TideApp>().source(profiles,SourceMode.ALL)
-        (active.leaves + all?.leaves.orEmpty()).distinctBy { it.tag }
+    val mixed = remember(active,profiles,model.phoneAllowed) {
+        if (active.sources.isNotEmpty()) active.leaves
+        else model.getApplication<TideApp>().source(profiles,SourceMode.ALL)?.leaves.orEmpty()
     }
+    val sources = remember(active,mixed) { (active.leaves + mixed).distinctBy { it.tag } }
     val phone = sources.firstOrNull { it.local != null }
     val remote = sources.filter { it.local == null }
     val focus = LocalFocusManager.current
     val initial = when {
         active.sources.isNotEmpty() -> MIX
+        mixed.none { it.tag == active.tag } -> active.tag
         phone != null && active.local == null -> if (remote.size == 1) MIX else "current+phone"
         else -> active.tag
     }
@@ -121,7 +123,7 @@ private class SearchView {
         horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         if (initial == "current+phone")
             FilterChip(filter == initial,{ select(initial) },{ Text("当前服务 + 本地") })
-        if (sources.size > 1) FilterChip(filter == MIX,
+        if (mixed.size > 1) FilterChip(filter == MIX,
             { select(MIX) },{ Text("聚合搜索") })
         sources.forEach { src ->
             FilterChip(filter == src.tag,{ select(src.tag) },{ Text(profiles.label(src.account)) })
@@ -129,8 +131,10 @@ private class SearchView {
     }
     val results = remember(term,sources) { sources.associate { it.tag to SourceMatches() } }
     val views = remember(term,sources) { mutableMapOf<String,SearchView>() }
+    val mixedKeys = remember(mixed) { mixed.map { it.account.keyId }.toSet() }
     val included = sources.filter {
-        filter == MIX || filter == it.tag || (filter == "current+phone" && (it === phone || it.tag == active.tag))
+        (filter == MIX && it.account.keyId in mixedKeys) || filter == it.tag ||
+            (filter == "current+phone" && (it === phone || it.tag == active.tag))
     }
     for (source in included) key(source.tag) {
         val bucket = results.getValue(source.tag)

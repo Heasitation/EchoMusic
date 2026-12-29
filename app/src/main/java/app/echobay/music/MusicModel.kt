@@ -576,11 +576,29 @@ class MusicModel(application: Application) : AndroidViewModel(application), Play
         return true
     }
 
+    internal fun saveAggregate(selected: Set<String>): Boolean {
+        val next = profiles.withAggregate(selected)
+        if (next == profiles) return true
+        // Persist the selection before resetting any queue. A locked keystore
+        // must leave playback intact, as must editing from a single service.
+        try {
+            app.store(next,api)
+        } catch (_: Exception) {
+            toast("F06 · 保存聚合服务失败，请解锁手机后重试")
+            return false
+        }
+        profiles = next
+        return api?.account?.mode != SourceMode.ALL || updateProfiles(next,SourceMode.ALL)
+    }
+
     fun remove(account: Account, expired: Boolean = false) {
         if (signingIn || !profiles.saved.contains(account)) return
         val oldLabel = profiles.label(account)
         val old = if (account == api?.account) api else Emby(account)
-        if (!updateProfiles(profiles.without(account),api?.account?.mode ?: SourceMode.SERVER)) return
+        val next = profiles.without(account)
+        val mode = api?.account?.mode ?: SourceMode.SERVER
+        // Removing the last included service must not re-enable hidden ones in the mix.
+        if (!updateProfiles(next,if (mode == SourceMode.ALL && next.aggregate.isEmpty()) SourceMode.SERVER else mode)) return
         old?.let { downloads.removeSource(it.tag) }
         if (!expired && old != null) favorites.drop(old)
         resourceScans.forget(account.keyId)

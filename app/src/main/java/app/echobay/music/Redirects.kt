@@ -10,6 +10,11 @@ private fun HttpUrl.containsLogin(token: String): Boolean = token.isNotBlank() &
         token in queryParameterName(i) || token in queryParameterValue(i).orEmpty()
     })
 
+// A Location can echo a service key even after authentication headers are dropped.
+private fun HttpUrl.exposesLogin(initial: HttpUrl, token: String?): Boolean =
+    (token != null && containsLogin(token)) ||
+        initial.queryParameterValues("api_key").any { key -> key != null && containsLogin(key) }
+
 // Portal media requests deliberately have no authentication header. Keep the
 // check local to the interceptor, including after a switch to a signed CDN URL.
 internal class PortalGuard(private val origin: HttpUrl, private val token: String) {
@@ -30,6 +35,10 @@ internal enum class Redirects : Interceptor {
         val initial = request.url
         val token = request.header("X-Emby-Token")
         val root = initial.encodedPath.substringBeforeLast("/emby/") + "/emby/"
+        // The media client also loads artwork. Only a playback request can opt
+        // into an HTTP media hop, never a redirect that merely looks like audio.
+        val playback = this == MEDIA && (request.method == "GET" || request.method == "HEAD") &&
+            (guard != null || initial.encodedPath.startsWith(root + "Audio/"))
         val visited = mutableSetOf(initial)
         var trusted = initial.encodedPath.startsWith(root)
         while (true) {
@@ -42,7 +51,7 @@ internal enum class Redirects : Interceptor {
                 val target = location?.let(request.url::resolve)?.newBuilder()?.fragment(null)?.build()
                     ?: stop("R01","跳转地址缺失或无效，请联系服务商")
                 if (target.username.isNotEmpty() || target.password.isNotEmpty() ||
-                    request.url.isHttps && !target.isHttps)
+                    request.url.isHttps && !target.isHttps && !playback)
                     stop("R02","跳转地址不安全，请检查服务线路")
                 if (!visited.add(target) || visited.size > 6)
                     stop("R03","跳转循环或次数过多，请换线路")
@@ -55,7 +64,7 @@ internal enum class Redirects : Interceptor {
                 if (this == DOWNLOAD && target.pathSegments.any {
                         it.lowercase() in setOf("login","login.html","signin","authenticatebyname")
                     }) stop("R06","下载跳转至登录页，请重新登录")
-                if (guard?.rejects(target) == true || (!trusted && token != null && target.containsLogin(token)))
+                if (guard?.rejects(target) == true || (!trusted && target.exposesLogin(initial,token)))
                     stop("R07","跳转地址包含登录凭据，请换线路")
                 request = if (trusted) {
                     request.newBuilder().url(target).build()

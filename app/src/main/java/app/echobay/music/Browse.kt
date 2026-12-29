@@ -100,9 +100,7 @@ private enum class SettingsPage { SERVICES, PREFERENCES }
                 }
                 Glyph(Icons.Rounded.Settings,"设置",White,23) { settings = SettingsPage.PREFERENCES }
             }
-            model.api?.account?.let { account ->
-                PulseIconButton({ focus.clearFocus(); settings = SettingsPage.SERVICES }) { ProviderIcon(account,"切换服务") }
-            }
+            ServiceButton(model) { focus.clearFocus(); settings = SettingsPage.SERVICES }
         }
     }
 
@@ -563,12 +561,12 @@ private enum class SettingsPage { SERVICES, PREFERENCES }
 @Composable fun SongRow(song: Entry, active: Boolean, play: () -> Unit, origin: String? = null, moving: Boolean = false, endInset: Dp = 0.dp, flash: Float = 0f, trailing: @Composable () -> Unit) {
     Row(Modifier.fillMaxWidth().padding(end = endInset)
         .then(if (flash > 0f) Modifier.background(Brush.horizontalGradient(listOf(Accent.copy(flash),Accent.copy(flash*.25f))), Round) else Modifier)
-        .clickable(onClick = play).padding(start = 20.dp, end = 6.dp, top = 7.dp, bottom = 7.dp),
+        .clickable(onClick = play).padding(start = 20.dp, end = 6.dp, top = 10.dp, bottom = 10.dp),
         verticalAlignment = Alignment.CenterVertically) {
         Cover(song, Modifier.size(52.dp), 9,thumbnail = true)
         Column(Modifier.weight(1f).padding(horizontal = 12.dp)) {
             Line(song.title, 16, if (active) Accent else White, true)
-            Spacer(Modifier.height(3.dp))
+            Spacer(Modifier.height(5.dp))
             Row(verticalAlignment = Alignment.CenterVertically) {
                 SourceGrade(song)
                 if (origin != null) Line(origin,10,Accent,true,Modifier.padding(end = 6.dp).widthIn(max = 80.dp)

@@ -15,18 +15,23 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.*
 import kotlinx.coroutines.*
 
+// A service excluded from aggregate browsing is still playable when opened on its own.
+@Composable private fun rememberListOwners(model: MusicModel) =
+    remember(model.profiles,model.api,model.phoneAllowed) {
+        val mix = model.getApplication<TideApp>().source(model.profiles,SourceMode.ALL)
+        (mix?.leaves.orEmpty() + model.api?.leaves.orEmpty()).associateBy { it.tag }
+    }
+
 @Composable internal fun VersionDialog(model: MusicModel, versions: List<Entry>, close: () -> Unit,
                                        play: (Entry) -> Unit) {
-    val library = remember(model.profiles,model.api,model.phoneAllowed) {
-        model.getApplication<TideApp>().source(model.profiles,SourceMode.ALL) ?: model.api
-    }
+    val owners = rememberListOwners(model)
     AlertDialog(onDismissRequest = close, containerColor = Panel,
         title = { Text("选择歌曲来源") }, text = {
             Column(Modifier.verticalScroll(rememberScrollState())) {
                 Line(versions.first().title,16,White,true)
                 Spacer(Modifier.height(8.dp))
                 versions.forEachIndexed { index, song ->
-                    val owner = library?.leaves?.firstOrNull { it.tag == song.id.substringBefore(':') }
+                    val owner = owners[song.id.substringBefore(':')]
                     Row(Modifier.fillMaxWidth().clickable(enabled = owner != null) { play(song) }.padding(vertical = 12.dp),
                         verticalAlignment = Alignment.CenterVertically) {
                         Column(Modifier.weight(1f)) {
@@ -200,17 +205,15 @@ private class ImportSelection {
                         Glyph(Icons.Rounded.Shuffle,"随机播放歌单",Accent,21) { model.playList(list,songs.first(),true,order); close() }
                     }
                 }
-                val library = remember(model.profiles,model.api,model.phoneAllowed) {
-                    model.getApplication<TideApp>().source(model.profiles,SourceMode.ALL) ?: model.api
-                }
+                val owners = rememberListOwners(model)
                 IndexedSongList(songs, letters, "点「导入音乐」选择歌曲") { song ->
                     val options = list.grouped.versions(song)
-                    val available = options.firstOrNull { library?.forPlayback(it) != null }
+                    val available = options.firstOrNull { it.id.substringBefore(':') in owners }
                     val display = available ?: song
                     val current = model.api?.let { api -> model.current?.let { api.forList(it).id } }
-                    val label = if (available == null) "来源不可用" else library?.label(display.id)
+                    val label = owners[display.id.substringBefore(':')]?.let { model.profiles.label(it.account) } ?: "来源不可用"
                     SongRow(model.api?.forPlayback(display) ?: display.copy(artwork = null), options.any { it.id == current },
-                        { if (available == null) model.toast("请重新添加对应服务或授权本地音乐")
+                        { if (available == null) model.toast("请单独进入对应服务、检查聚合范围或授权本地音乐")
                           else { model.playList(list,display,rows = order); close() } },label,model.audible) {
                         if (options.size > 1) Glyph(Icons.Rounded.Layers,"选择歌曲来源",Accent,19) { versions = options }
                         Glyph(Icons.Rounded.RemoveCircleOutline,"从歌单移除",Soft,20) {

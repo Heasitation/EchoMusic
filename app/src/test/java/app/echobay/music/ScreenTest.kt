@@ -79,7 +79,7 @@ class ScreenTest {
     }
 
 
-    @Test fun meteringAndLowPlaybackBufferStopNewPortalBatchesMidScan() {
+    @Test fun switchingToCellularKeepsScanningUntilPlaybackNeedsBuffer() {
         MockWebServer().use { web ->
             val app = model.getApplication<TideApp>()
             val link = kotlinx.coroutines.flow.MutableStateFlow(LinkState(wifi = true,validated = true,metered = false))
@@ -93,7 +93,7 @@ class ScreenTest {
                 override fun dispatch(request: RecordedRequest): MockResponse {
                     val id = request.requestUrl!!.pathSegments.last().toIntOrNull()
                     if (id == null) {
-                        link.value = link.value.copy(metered = true)
+                        link.value = LinkState(validated = true,metered = true)
                         val rows = (1..8).joinToString(",") { """{"id":$it}""" }
                         return MockResponse().setBody("""{"items":[$rows],"hasMore":false,"totalCount":8}""")
                     }
@@ -107,9 +107,6 @@ class ScreenTest {
             }
             try {
                 compose.runOnIdle { model.resourceScans.start(server,true) }
-                await { model.resourceScans.status[key] == "等待非计费网络" }
-                Assert.assertEquals(1,web.requestCount)
-                link.value = link.value.copy(metered = false)
                 await { model.resourceScans.status[key]?.contains("播放缓冲") == true }
                 Assert.assertEquals(5,web.requestCount)
                 Assert.assertNull(model.resources[key]?.scannedSongs)
@@ -303,8 +300,15 @@ class ScreenTest {
         val song = Entry("1","很长的曲名".repeat(12),"歌手","",null,180000,false,"FLAC","Audio",1)
         model.queue = listOf(song)
         compose.setContent { MaterialTheme(colorScheme = theme) {
-            Box(Modifier.size(320.dp, 420.dp)) { FullPlayer(model, song) }
+            val density = androidx.compose.ui.platform.LocalDensity.current
+            CompositionLocalProvider(androidx.compose.ui.platform.LocalDensity provides
+                androidx.compose.ui.unit.Density(density.density, 1.5f)) {
+                Box(Modifier.fillMaxSize()) {
+                    Box(Modifier.size(320.dp, 420.dp)) { FullPlayer(model, song) }
+                }
+            }
         } }
+        compose.onNodeWithContentDescription("媒体音量").performScrollTo().assertIsDisplayed()
         compose.onNodeWithContentDescription("展开播放队列和音频详情")
             .assertIsDisplayed().assertHeightIsAtLeast(48.dp).performClick()
         compose.onNodeWithText("播放队列 · 1").assertIsDisplayed()
@@ -444,6 +448,49 @@ class ScreenTest {
             Assert.assertEquals(1,successfulCalls.get())
             Assert.assertEquals(2,retryCalls.get())
         } }
+    }
+
+    @Test fun longPressEditsAggregateWithoutSelectingOrRemovingServices() {
+        val all = (1..3).map { Account("https://music.invalid","user$it","$it","test","device") }
+        model.profiles = Profiles(all).rename(all[0],"家庭").rename(all[1],"云端").rename(all[2],"收藏")
+        var closed = false
+        compose.setContent { MaterialTheme(colorScheme = theme) { SourcePicker(model) { closed = true } } }
+        val picker = compose.onNodeWithText("聚合 · 全部来源")
+        picker.performTouchInput { longClick() }
+        compose.onNodeWithText("家庭").assertIsOn().performClick().assertIsOff()
+        compose.onNodeWithText("已选 2/3 个服务").assertIsDisplayed()
+        compose.onNodeWithText("云端").performClick()
+        compose.onNodeWithText("收藏").performClick()
+        compose.onNodeWithText("完成").assertIsNotEnabled()
+        compose.onNodeWithText("取消").performClick()
+        compose.runOnIdle {
+            Assert.assertFalse(closed)
+            Assert.assertEquals(all,model.profiles.aggregate)
+        }
+        picker.performSemanticsAction(androidx.compose.ui.semantics.SemanticsActions.OnLongClick)
+        compose.onNodeWithText("家庭").assertIsOn()
+        compose.onNodeWithText("已选 3/3 个服务").assertIsDisplayed()
+        compose.onNodeWithText("取消").performClick()
+    }
+
+    @Test fun aggregateHeaderLongPressSelectsThreeOfFourAndShortPressStillOpensServices() {
+        val all = (1..4).map { Account("https://music.invalid","user$it","$it","test","device") }
+        model.profiles = Profiles(all).rename(all.last(),"第四个服务")
+        model.api = combine(all.map { Emby(it) })
+        var taps = 0
+        compose.setContent { MaterialTheme(colorScheme = theme) { ServiceButton(model) { taps++ } } }
+        val header = compose.onNodeWithContentDescription("切换服务")
+        header.assertHeightIsAtLeast(48.dp).performTouchInput { longClick() }
+        compose.onNodeWithText("已选 4/4 个服务").assertIsDisplayed()
+        compose.onNodeWithText("第四个服务").assertIsOn().performClick().assertIsOff()
+        compose.onNodeWithText("已选 3/4 个服务").assertIsDisplayed()
+        compose.onNodeWithText("取消").performClick()
+        compose.runOnIdle {
+            Assert.assertEquals(0,taps)
+            Assert.assertEquals(all,model.profiles.aggregate)
+        }
+        header.performClick()
+        compose.runOnIdle { Assert.assertEquals(1,taps) }
     }
 
     @Test fun homeAndLibrary() {
@@ -621,6 +668,17 @@ class ScreenTest {
         compose.setContent { MaterialTheme(colorScheme = theme) { Surface { FullPlayer(model,song) } } }
         settle()
         lyrics.rows.take(5).forEach { compose.onNodeWithText(it.text).assertIsDisplayed() }
+        fun previewBounds(index: Int) = compose.onNodeWithText(lyrics.rows[index].text, useUnmergedTree = true)
+            .fetchSemanticsNode().boundsInRoot
+        val artistBottom = compose.onNodeWithText(song.artist, useUnmergedTree = true)
+            .fetchSemanticsNode().boundsInRoot.bottom
+        val trackTop = compose.onNodeWithContentDescription("播放进度")
+            .fetchSemanticsNode().boundsInRoot.center.y - with(compose.density) { 3.dp.toPx() }
+        val topGap = previewBounds(0).top - artistBottom
+        val bottomGap = trackTop - previewBounds(4).bottom
+        Assert.assertTrue(topGap >= with(compose.density) { 30.dp.toPx() })
+        Assert.assertEquals(topGap, bottomGap, with(compose.density) { 3.dp.toPx() })
+        Assert.assertTrue(previewBounds(3).center.y - previewBounds(1).center.y >= with(compose.density) { 66.dp.toPx() })
         compose.onNodeWithText(lyrics.rows.last().text).assertDoesNotExist()
         fun film(folderName: String, begin: Long, count: Int) {
             val folder = File("build/preview51/$folderName").also { it.mkdirs() }
@@ -649,8 +707,9 @@ class ScreenTest {
         }
         if (System.getenv("ECHO_PREVIEW") == "1") film("mini",4800L,145)
         capture("five")
-        compose.runOnIdle { clock = 7300L }
+        compose.runOnIdle { clock = 11500L }
         settle()
+        Assert.assertEquals((artistBottom + trackTop) / 2, previewBounds(3).center.y, with(compose.density) { 2.dp.toPx() })
         compose.onNodeWithText("海风吹过窗台").assertDoesNotExist()
         compose.onNodeWithText("我都听见").assertIsDisplayed()
         compose.runOnIdle { clock = 4800L }
@@ -821,7 +880,7 @@ class ScreenTest {
             val base = web.url("/").toString()
             val a = Account(base,"first","a","demo-a","device",usePortal = true)
             val b = Account(base,"second","b","demo-b","device",usePortal = true)
-            val link = kotlinx.coroutines.flow.MutableStateFlow(LinkState(wifi = true,validated = true,metered = true))
+            val link = kotlinx.coroutines.flow.MutableStateFlow(LinkState())
             model.resourceScans.links = link
             model.profiles = Profiles(listOf(a,b))
             model.api = Emby(a)
@@ -835,11 +894,12 @@ class ScreenTest {
                 model.resourceScans.start(Emby(a),true)
                 model.resourceScans.start(Emby(a),true)
             }
-            await { model.resourceScans.status[a.keyId] == "等待非计费网络" }
+            await { model.resourceScans.status[a.keyId] == "等待网络连接" }
+            Assert.assertEquals(0,web.requestCount)
             compose.runOnIdle {
                 model.profiles = model.profiles.activate(b)
                 model.api = Emby(b)
-                link.value = link.value.copy(metered = false)
+                link.value = LinkState(wifi = true,validated = true,metered = true)
             }
             await { model.resourceScans.status.isEmpty() }
             Assert.assertEquals(1,web.requestCount)
@@ -869,24 +929,23 @@ class ScreenTest {
             val key = account.keyId
             model.profiles = Profiles(listOf(account))
             model.api = Emby(account)
-            val link = kotlinx.coroutines.flow.MutableStateFlow(LinkState(wifi = true,validated = true,metered = true))
-            model.resourceScans.links = link
+            model.resourceScans.links = kotlinx.coroutines.flow.MutableStateFlow(LinkState(validated = true,metered = true))
             val app = model.getApplication<TideApp>()
             fun await(check: () -> Boolean) = compose.waitUntil(15000) {
                 Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
                 check()
             }
-            compose.setContent { MaterialTheme(colorScheme = theme) { Services(model,{}) } }
-            await { model.resourceScans.status[key] == "等待非计费网络" }
-            compose.onNodeWithText("停止统计").performScrollTo().performClick()
-            await { key !in model.resourceScans.status }
-            Assert.assertEquals(1,probes.get())
             app.playbackBusy.value = true
-            link.value = link.value.copy(metered = false)
-            compose.onNodeWithText("继续统计").performScrollTo().performClick()
-            await { model.resourceScans.status[key]?.contains("播放缓冲") == true }
-            Assert.assertEquals(2,probes.get())
-            app.playbackBusy.value = false
+            try {
+                compose.setContent { MaterialTheme(colorScheme = theme) { Services(model,{}) } }
+                await { model.resourceScans.status[key]?.contains("播放缓冲") == true }
+                compose.onNodeWithText("停止统计").performScrollTo().performClick()
+                await { key !in model.resourceScans.status }
+                Assert.assertEquals(1,probes.get())
+                compose.onNodeWithText("继续统计").performScrollTo().performClick()
+                await { model.resourceScans.status[key]?.contains("播放缓冲") == true }
+                Assert.assertEquals(2,probes.get())
+            } finally { app.playbackBusy.value = false }
             await { key in model.countErrors && key !in model.resourceScans.status }
             Assert.assertNull(model.resources[key]?.scannedSongs)
             broken.set(false)
@@ -1119,7 +1178,7 @@ class ScreenTest {
     @Test fun previewKeepsFiveRowsAlignedAcrossFastLyricsAndSeeks() {
         val lines = List(18) { LyricLine(it * 220L, "旋律第${it}行") }
         val lyrics = Lyrics(lines, "测试")
-        val state = LyricState(model).apply { position.longValue = lines[1].start }
+        val state = LyricState(model).apply { position.longValue = lines[2].start }
         compose.setContent {
             MaterialTheme(colorScheme = theme) {
                 LyricPreview(lyrics, state, 4500L, 145.dp, false) {}
@@ -1127,10 +1186,10 @@ class ScreenTest {
         }
         fun center(index: Int) = compose.onNodeWithText(lines[index].text, useUnmergedTree = true)
             .fetchSemanticsNode().boundsInRoot.center.y
-        val anchor = center(1)
+        val anchor = center(2)
         compose.mainClock.autoAdvance = false
         try {
-            val initial = center(2)
+            val initial = center(3)
             fun advanceTo(index: Int, milliseconds: Long) {
                 compose.runOnIdle {
                     state.position.longValue = lines[index].start
@@ -1141,15 +1200,39 @@ class ScreenTest {
                 compose.mainClock.advanceTimeBy(milliseconds)
                 compose.waitForIdle()
             }
-            advanceTo(2, 80L)
-            val midway = center(2)
+            advanceTo(3, 80L)
+            val midway = center(3)
             Assert.assertTrue("行切换应连续移动 $initial → $midway → $anchor", midway < initial && midway > anchor)
-            for (index in listOf(3,4,5,12,2)) {
+            for (index in listOf(4,5,6,12,2)) {
                 advanceTo(index, 204L)
                 Assert.assertEquals("密集时间戳和跳转后当前行应归位", anchor, center(index), 2f)
-                (index-1..index+3).forEach { compose.onNodeWithText(lines[it].text).assertIsDisplayed() }
+                (index-2..index+2).forEach { compose.onNodeWithText(lines[it].text).assertIsDisplayed() }
+            }
+            for (index in listOf(lines.lastIndex, 0)) {
+                advanceTo(index, 204L)
+                val edge = if (index == 0) lines.take(5) else lines.takeLast(5)
+                edge.forEach { compose.onNodeWithText(it.text).assertIsDisplayed() }
+                Assert.assertEquals(anchor, center(lines.indexOf(edge[2])), 2f)
             }
         } finally { compose.mainClock.autoAdvance = true }
+    }
+
+    @Test fun shortLyricsAreCenteredEvenWithoutTimestamps() {
+        val state = LyricState(model)
+        val rows = List(4) { LyricLine(-1L, "短歌词第${it}句") }
+        val count = mutableStateOf(1)
+        compose.setContent {
+            MaterialTheme(colorScheme = theme) {
+                LyricPreview(Lyrics(rows.take(count.value), "测试"), state, 4500L, 170.dp, false) {}
+            }
+        }
+        for (size in 1..4) {
+            compose.runOnIdle { count.value = size }
+            fun center(i: Int) = compose.onNodeWithText(rows[i].text, useUnmergedTree = true)
+                .fetchSemanticsNode().boundsInRoot.center.y
+            val middle = compose.onNode(hasClickAction()).fetchSemanticsNode().boundsInRoot.center.y
+            Assert.assertEquals(middle, (center(0) + center(size - 1)) / 2, 2f)
+        }
     }
 
     @Test fun longLyricViewportAndWrapping() {
@@ -1186,6 +1269,7 @@ class ScreenTest {
         settle()
         val full = layout()
         Assert.assertTrue(full.lineCount > 1)
+        Assert.assertTrue(full.getLineBaseline(1) - full.getLineBaseline(0) >= with(compose.density) { 39.dp.toPx() })
         Assert.assertEquals(sentence.length,full.getLineEnd(full.lineCount-1))
         capture("wrap")
         compose.runOnIdle { player.release() }
@@ -1239,7 +1323,7 @@ class ScreenTest {
             SongRow(song.value,false,{},origin = "音乐库") {}
         } }
         compose.onNodeWithText("Hi-Res").assertIsDisplayed()
-        compose.onNodeWithText("Band").assertIsDisplayed()
+        compose.onNodeWithText("Band").assertIsDisplayed().assertHeightIsAtLeast(72.dp)
         compose.runOnIdle { song.value = base.copy(signal = TrackSignal("AAC",bitrate = 320000)) }
         compose.onNodeWithText("Hi-Res").assertDoesNotExist()
         compose.onNodeWithText("无损").assertDoesNotExist()
