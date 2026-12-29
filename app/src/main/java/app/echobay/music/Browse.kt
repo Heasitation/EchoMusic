@@ -100,9 +100,7 @@ private enum class SettingsPage { SERVICES, PREFERENCES }
                 }
                 Glyph(Icons.Rounded.Settings,"设置",White,23) { settings = SettingsPage.PREFERENCES }
             }
-            model.api?.account?.let { account ->
-                PulseIconButton({ focus.clearFocus(); settings = SettingsPage.SERVICES }) { ProviderIcon(account,"切换服务") }
-            }
+            ServiceButton(model) { focus.clearFocus(); settings = SettingsPage.SERVICES }
         }
     }
 

@@ -15,17 +15,17 @@ class AggregateTest {
 
     @Test fun selectingMembersDoesNotRemoveAccountsOrRouteRequestsThroughHiddenOnes() {
         val app = ApplicationProvider.getApplicationContext<TideApp>()
-        for (count in 3..4) {
+        for ((count,enabled) in listOf(3 to 2,4 to 3,4 to 2)) {
             val all = Profiles(accounts.take(count))
-            val kept = listOf(accounts[1],accounts[2])
-            val next = all.withAggregate(kept.map { it.keyId }.toSet())
+            val kept = all.saved.drop(1).take(enabled)
+            val next = Profiles.decode(all.withAggregate(kept.map { it.keyId }.toSet()).encode(),"device")
             assertEquals(all.saved,next.saved)
             assertEquals(kept,next.aggregate)
             assertEquals(accounts.first(),app.source(next,SourceMode.SERVER)?.account)
             val mix = requireNotNull(app.source(next,SourceMode.ALL))
             assertEquals(kept,mix.leaves.filter { it.local == null }.map { it.account })
             assertNotEquals(app.source(all,SourceMode.ALL)?.account?.keyId,mix.account.keyId)
-            assertNull(mix.routes[Emby(accounts.first()).tag])
+            for (hidden in all.saved - kept.toSet()) assertNull(mix.routes[Emby(hidden).tag])
             assertEquals(next,next.withAggregate(emptySet()))
         }
     }

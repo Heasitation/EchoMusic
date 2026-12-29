@@ -458,6 +458,7 @@ class ScreenTest {
         val picker = compose.onNodeWithText("聚合 · 全部来源")
         picker.performTouchInput { longClick() }
         compose.onNodeWithText("家庭").assertIsOn().performClick().assertIsOff()
+        compose.onNodeWithText("已选 2/3 个服务").assertIsDisplayed()
         compose.onNodeWithText("云端").performClick()
         compose.onNodeWithText("收藏").performClick()
         compose.onNodeWithText("完成").assertIsNotEnabled()
@@ -468,7 +469,28 @@ class ScreenTest {
         }
         picker.performSemanticsAction(androidx.compose.ui.semantics.SemanticsActions.OnLongClick)
         compose.onNodeWithText("家庭").assertIsOn()
+        compose.onNodeWithText("已选 3/3 个服务").assertIsDisplayed()
         compose.onNodeWithText("取消").performClick()
+    }
+
+    @Test fun aggregateHeaderLongPressSelectsThreeOfFourAndShortPressStillOpensServices() {
+        val all = (1..4).map { Account("https://music.invalid","user$it","$it","test","device") }
+        model.profiles = Profiles(all).rename(all.last(),"第四个服务")
+        model.api = combine(all.map { Emby(it) })
+        var taps = 0
+        compose.setContent { MaterialTheme(colorScheme = theme) { ServiceButton(model) { taps++ } } }
+        val header = compose.onNodeWithContentDescription("切换服务")
+        header.assertHeightIsAtLeast(48.dp).performTouchInput { longClick() }
+        compose.onNodeWithText("已选 4/4 个服务").assertIsDisplayed()
+        compose.onNodeWithText("第四个服务").assertIsOn().performClick().assertIsOff()
+        compose.onNodeWithText("已选 3/4 个服务").assertIsDisplayed()
+        compose.onNodeWithText("取消").performClick()
+        compose.runOnIdle {
+            Assert.assertEquals(0,taps)
+            Assert.assertEquals(all,model.profiles.aggregate)
+        }
+        header.performClick()
+        compose.runOnIdle { Assert.assertEquals(1,taps) }
     }
 
     @Test fun homeAndLibrary() {

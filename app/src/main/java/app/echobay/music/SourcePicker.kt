@@ -5,6 +5,8 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.selection.toggleable
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.semantics.Role
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.*
@@ -28,17 +30,37 @@ import androidx.compose.ui.unit.*
 
 internal val SourceMode.icon get() = if (this == SourceMode.ALL) Icons.Rounded.Layers else Icons.Rounded.PhoneAndroid
 
-@OptIn(ExperimentalFoundationApi::class)
-@Composable internal fun SourcePicker(model: MusicModel, close: () -> Unit) {
-    val local = openPhone(model,close)
+@Composable private fun rememberAggregateEditor(model: MusicModel): () -> Unit {
     val profiles = model.profiles
-    val members = profiles.aggregate
-    val serviceCount = if (members.size == profiles.saved.size) "${members.size}" else "${members.size}/${profiles.saved.size}"
     var edit by remember { mutableStateOf(false) }
     if (edit && profiles.saved.isNotEmpty()) {
         AggregateServices(profiles,model.api?.account?.mode == SourceMode.ALL && model.queue.isNotEmpty(),
             dismiss = { edit = false }, save = model::saveAggregate)
     }
+    return { edit = true }
+}
+
+@OptIn(ExperimentalFoundationApi::class)
+private fun Modifier.aggregateActions(edit: () -> Unit, open: () -> Unit) = combinedClickable(
+    role = Role.Button, onLongClickLabel = "选择聚合服务", onLongClick = edit, onClick = open
+)
+
+@Composable internal fun ServiceButton(model: MusicModel, open: () -> Unit) {
+    val account = model.api?.account ?: return
+    if (account.mode == SourceMode.ALL) {
+        Box(Modifier.size(48.dp).clip(CircleShape).aggregateActions(rememberAggregateEditor(model),open),
+            contentAlignment = Alignment.Center) { ProviderIcon(account,"切换服务") }
+    } else {
+        PulseIconButton(open) { ProviderIcon(account,"切换服务") }
+    }
+}
+
+@Composable internal fun SourcePicker(model: MusicModel, close: () -> Unit) {
+    val local = openPhone(model,close)
+    val profiles = model.profiles
+    val members = profiles.aggregate
+    val serviceCount = if (members.size == profiles.saved.size) "${members.size}" else "${members.size}/${profiles.saved.size}"
+    val edit = rememberAggregateEditor(model)
     val stats = model.resources[model.phone.account.keyId]
     val totals = (members + if (model.phoneAllowed) listOf(model.phone.account) else emptyList())
         .map { model.resources[it.keyId] }
@@ -49,13 +71,10 @@ internal val SourceMode.icon get() = if (this == SourceMode.ALL) Icons.Rounded.L
             if (mode == SourceMode.ALL && profiles.saved.isEmpty()) continue
             val active = model.api?.account?.mode == mode
             val all = mode == SourceMode.ALL
-            val action = if (all) Modifier.combinedClickable(
-                role = Role.Button, onLongClickLabel = "选择聚合服务", onLongClick = { edit = true },
-                onClick = {
-                    if (members.isEmpty()) edit = true
-                    else { close(); model.selectMode(mode) }
-                }
-            ) else Modifier.clickable(role = Role.Button,onClick = local)
+            val action = if (all) Modifier.aggregateActions(edit) {
+                if (members.isEmpty()) edit()
+                else { close(); model.selectMode(mode) }
+            } else Modifier.clickable(role = Role.Button,onClick = local)
             Column(Modifier.weight(1f).fillMaxHeight().glass(Round, if (active) Accent.copy(.17f) else White.copy(.035f))
                 .then(action).padding(14.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
@@ -97,7 +116,12 @@ internal val SourceMode.icon get() = if (this == SourceMode.ALL) Icons.Rounded.L
     val original = profiles.aggregate.map { it.keyId }.toSet()
     var selected by remember(profiles.saved.map { it.keyId },original) { mutableStateOf(original) }
     AlertDialog(onDismissRequest = dismiss,containerColor = Panel,
-        title = { Text("选择聚合服务") },
+        title = {
+            Column {
+                Text("选择聚合服务")
+                Text("已选 ${selected.size}/${profiles.saved.size} 个服务",color = Accent,fontSize = 14.sp,lineHeight = 20.sp)
+            }
+        },
         text = {
             Column(Modifier.verticalScroll(rememberScrollState())) {
                 Text("关闭后仍可单独进入该服务。",color = Soft,fontSize = 14.sp)
