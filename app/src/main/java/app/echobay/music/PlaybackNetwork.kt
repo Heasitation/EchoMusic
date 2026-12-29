@@ -62,7 +62,7 @@ internal class PlaybackNetwork(context: Context) : ConnectivityManager.NetworkCa
     private val tracker = DefaultLinkTracker()
     val link = tracker.link
 
-    // minSdk is 28. onAvailable is followed by onCapabilitiesChanged, so
+    // onAvailable is followed by onCapabilitiesChanged, so
     // wait for that callback before treating the new route as validated.
     fun start() = manager.registerDefaultNetworkCallback(this)
     fun close() = manager.unregisterNetworkCallback(this)
