@@ -47,23 +47,32 @@ private fun Lyrics.transitionMs(index: Int): Int {
     return ((next - start) * 3 / 4).coerceIn(60L, 290L).toInt()
 }
 
+// Keep five rows on screen at the ends of a song. For short lyrics, center the
+// entire block, including the half-row offset for an even number of lines.
+private class PreviewPosition(private val count: Int, initial: Int) {
+    val focus = Animatable(initial.toFloat())
+    val top: Float get() = if (count < 5) (count - 5) / 2f else (focus.value - 2f).coerceIn(0f, count - 5f)
+    fun window(index: Int) = (index - 2).coerceIn(0, (count - 5).coerceAtLeast(0))
+}
+
 @Composable fun LyricPreview(lyrics: Lyrics?, state: LyricState, duration: Long, height: Dp, loading: Boolean, open: () -> Unit) {
     val active = remember(lyrics,state) { derivedStateOf { lyrics?.active(state.clock.value) ?: -1 } }
     val rowHeight = height / 5
-    val top = remember(active) { Animatable(if (lyrics?.timed == true) active.value - 1f else 0f) }
-    var window by remember(top) { mutableIntStateOf(top.value.roundToInt()) }
+    val preview = remember(active) { PreviewPosition(lyrics?.rows?.size ?: 0, active.value) }
+    var window by remember(preview) { mutableIntStateOf(preview.window(active.value)) }
     // Both neighbours are already measured. Keep the whole window in place during
     // motion and only compose the next off-screen row after the slide has ended.
     LaunchedEffect(active) {
         if (lyrics?.timed != true) return@LaunchedEffect
         snapshotFlow { active.value }.collectLatest { index ->
-            val target = index - 1
-            if (abs(top.value - target) > 1.6f) {
-                top.snapTo(target.toFloat())
-            } else if (top.value != target.toFloat()) {
+            val focus = preview.focus
+            val target = preview.window(index)
+            if (abs(focus.value - index) > 1.6f) {
+                focus.snapTo(index.toFloat())
+            } else if (focus.value != index.toFloat()) {
                 // A new timestamp can interrupt the previous animation.
-                if (abs(target - window) > 1) window = top.value.roundToInt()
-                top.animateTo(target.toFloat(), tween(lyrics.transitionMs(index), easing = lineEasing))
+                if (abs(target - window) > 1) window = preview.top.roundToInt()
+                focus.animateTo(index.toFloat(), tween(lyrics.transitionMs(index), easing = lineEasing))
             }
             window = target
         }
@@ -81,12 +90,12 @@ private fun Lyrics.transitionMs(index: Int): Int {
                 key(index) {
                     val end = lyrics.rows.getOrNull(index+1)?.start ?: max(duration,line.start+3500)
                     Box(Modifier.align(Alignment.TopCenter).fillMaxWidth().height(rowHeight)
-                        .graphicsLayer { translationY = (index - top.value) * rowHeight.toPx() }
+                        .graphicsLayer { translationY = (index - preview.top) * rowHeight.toPx() }
                         .then(if (slot !in 0..4) Modifier.clearAndSetSemantics {} else Modifier),
                         contentAlignment = Alignment.Center) {
                         SungLine(line,state.clock,end,17.sp,false,.57f,TextAlign.Center,
                             single = true, previewIndex = index, previewActive = active,
-                            previewSlot = if (lyrics.timed) ({ index - top.value }) else null)
+                            preview = if (lyrics.timed) preview else null)
                     }
                 }
             }
@@ -228,15 +237,16 @@ private fun Lyrics.transitionMs(index: Int): Int {
 @Composable private fun SungLine(line: LyricLine, clock: State<Long>, end: Long, font: TextUnit,
                                  active: Boolean, opacity: Float, align: TextAlign, single: Boolean = false,
                                  previewIndex: Int = -1, previewActive: State<Int>? = null,
-                                 previewSlot: (() -> Float)? = null,
+                                 preview: PreviewPosition? = null,
                                  measured: (TextLayoutResult) -> Unit = {}) {
     val scale = if (single) null else animateFloatAsState(if (active) 1f else .94f,
         tween(240),label = "歌词缩放")
     val alpha = if (single) null else animateFloatAsState(opacity,tween(255),label = "歌词渐变")
-    // The active preview row sits at slot 1. Read the shared animated position only
-    // in the drawing layers so changing emphasis never requests another text layout.
-    fun emphasis(slot: Float) = (1f - abs(slot - 1f)).coerceIn(0f,1f)
-    fun lineScale(slot: Float?) = scale?.value ?: (.845f + .155f * (slot?.let { emphasis(it) } ?: 0f))
+    // Highlight follows the singer even when the first or last five lines stay put.
+    // Read the shared animation only in drawing layers, never during text layout.
+    fun distanceFromActive() = preview?.let { previewIndex - it.focus.value }
+    fun emphasis(distance: Float?) = (1f - abs(distance ?: 1f)).coerceIn(0f,1f)
+    fun lineScale(distance: Float?) = scale?.value ?: (.845f + .155f * emphasis(distance))
     val origin = when (align) {
         TextAlign.Center -> .5f
         TextAlign.Right -> 1f
@@ -278,7 +288,7 @@ private fun Lyrics.transitionMs(index: Int): Int {
             drawContent()
             val width = layout?.size?.width ?: 0
             if (width > previewWidth) {
-                val remaining = width * lineScale(previewSlot?.invoke()) - size.width
+                val remaining = width * lineScale(distanceFromActive()) - size.width
                 if (scroll.value > 0f && remaining > .5f) drawRect(left,blendMode = BlendMode.DstIn)
                 if (!past() && remaining > scroll.value+.5f) drawRect(right,blendMode = BlendMode.DstIn)
             }
@@ -299,14 +309,15 @@ private fun Lyrics.transitionMs(index: Int): Int {
         onTextLayout = { layout = it },
         modifier = Modifier.fillMaxWidth().then(viewport).graphicsLayer {
             transformOrigin = TransformOrigin(if (single && (layout?.size?.width ?: 0) > previewWidth && !current()) { if (past()) 1f else 0f } else origin,.5f)
-            val slot = previewSlot?.invoke()
-            scaleX = lineScale(slot)
+            val distance = distanceFromActive()
+            scaleX = lineScale(distance)
             scaleY = scaleX
             if (single && !wordSync) compositingStrategy = CompositingStrategy.ModulateAlpha
-            this.alpha = if (slot == null) alpha?.value ?: opacity else {
-                val dim = if (slot < 1f) .29f else .64f - .085f * slot
+            this.alpha = if (preview == null || distance == null) alpha?.value ?: opacity else {
+                val slot = previewIndex - preview.top
+                val dim = if (distance < 0f) .29f else .555f - .085f * distance.coerceAtMost(4f)
                 val fade = min(slot + 1f,5f - slot).coerceIn(0f,1f)
-                (dim + (1f - dim) * emphasis(slot)) * fade
+                (dim + (1f - dim) * emphasis(distance)) * fade
             }
         }.drawWithContent {
             val result = layout

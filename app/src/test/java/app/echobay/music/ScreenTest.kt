@@ -646,9 +646,17 @@ class ScreenTest {
         compose.setContent { MaterialTheme(colorScheme = theme) { Surface { FullPlayer(model,song) } } }
         settle()
         lyrics.rows.take(5).forEach { compose.onNodeWithText(it.text).assertIsDisplayed() }
-        fun previewCenter(index: Int) = compose.onNodeWithText(lyrics.rows[index].text, useUnmergedTree = true)
-            .fetchSemanticsNode().boundsInRoot.center.y
-        Assert.assertTrue(previewCenter(3) - previewCenter(1) >= with(compose.density) { 66.dp.toPx() })
+        fun previewBounds(index: Int) = compose.onNodeWithText(lyrics.rows[index].text, useUnmergedTree = true)
+            .fetchSemanticsNode().boundsInRoot
+        val artistBottom = compose.onNodeWithText(song.artist, useUnmergedTree = true)
+            .fetchSemanticsNode().boundsInRoot.bottom
+        val trackTop = compose.onNodeWithContentDescription("播放进度")
+            .fetchSemanticsNode().boundsInRoot.center.y - with(compose.density) { 3.dp.toPx() }
+        val topGap = previewBounds(0).top - artistBottom
+        val bottomGap = trackTop - previewBounds(4).bottom
+        Assert.assertTrue(topGap >= with(compose.density) { 30.dp.toPx() })
+        Assert.assertEquals(topGap, bottomGap, with(compose.density) { 3.dp.toPx() })
+        Assert.assertTrue(previewBounds(3).center.y - previewBounds(1).center.y >= with(compose.density) { 66.dp.toPx() })
         compose.onNodeWithText(lyrics.rows.last().text).assertDoesNotExist()
         fun film(folderName: String, begin: Long, count: Int) {
             val folder = File("build/preview51/$folderName").also { it.mkdirs() }
@@ -677,8 +685,9 @@ class ScreenTest {
         }
         if (System.getenv("ECHO_PREVIEW") == "1") film("mini",4800L,145)
         capture("five")
-        compose.runOnIdle { clock = 7300L }
+        compose.runOnIdle { clock = 11500L }
         settle()
+        Assert.assertEquals((artistBottom + trackTop) / 2, previewBounds(3).center.y, with(compose.density) { 2.dp.toPx() })
         compose.onNodeWithText("海风吹过窗台").assertDoesNotExist()
         compose.onNodeWithText("我都听见").assertIsDisplayed()
         compose.runOnIdle { clock = 4800L }
@@ -1147,7 +1156,7 @@ class ScreenTest {
     @Test fun previewKeepsFiveRowsAlignedAcrossFastLyricsAndSeeks() {
         val lines = List(18) { LyricLine(it * 220L, "旋律第${it}行") }
         val lyrics = Lyrics(lines, "测试")
-        val state = LyricState(model).apply { position.longValue = lines[1].start }
+        val state = LyricState(model).apply { position.longValue = lines[2].start }
         compose.setContent {
             MaterialTheme(colorScheme = theme) {
                 LyricPreview(lyrics, state, 4500L, 145.dp, false) {}
@@ -1155,10 +1164,10 @@ class ScreenTest {
         }
         fun center(index: Int) = compose.onNodeWithText(lines[index].text, useUnmergedTree = true)
             .fetchSemanticsNode().boundsInRoot.center.y
-        val anchor = center(1)
+        val anchor = center(2)
         compose.mainClock.autoAdvance = false
         try {
-            val initial = center(2)
+            val initial = center(3)
             fun advanceTo(index: Int, milliseconds: Long) {
                 compose.runOnIdle {
                     state.position.longValue = lines[index].start
@@ -1169,15 +1178,39 @@ class ScreenTest {
                 compose.mainClock.advanceTimeBy(milliseconds)
                 compose.waitForIdle()
             }
-            advanceTo(2, 80L)
-            val midway = center(2)
+            advanceTo(3, 80L)
+            val midway = center(3)
             Assert.assertTrue("行切换应连续移动 $initial → $midway → $anchor", midway < initial && midway > anchor)
-            for (index in listOf(3,4,5,12,2)) {
+            for (index in listOf(4,5,6,12,2)) {
                 advanceTo(index, 204L)
                 Assert.assertEquals("密集时间戳和跳转后当前行应归位", anchor, center(index), 2f)
-                (index-1..index+3).forEach { compose.onNodeWithText(lines[it].text).assertIsDisplayed() }
+                (index-2..index+2).forEach { compose.onNodeWithText(lines[it].text).assertIsDisplayed() }
+            }
+            for (index in listOf(lines.lastIndex, 0)) {
+                advanceTo(index, 204L)
+                val edge = if (index == 0) lines.take(5) else lines.takeLast(5)
+                edge.forEach { compose.onNodeWithText(it.text).assertIsDisplayed() }
+                Assert.assertEquals(anchor, center(lines.indexOf(edge[2])), 2f)
             }
         } finally { compose.mainClock.autoAdvance = true }
+    }
+
+    @Test fun shortLyricsAreCenteredEvenWithoutTimestamps() {
+        val state = LyricState(model)
+        val rows = List(4) { LyricLine(-1L, "短歌词第${it}句") }
+        val count = mutableStateOf(1)
+        compose.setContent {
+            MaterialTheme(colorScheme = theme) {
+                LyricPreview(Lyrics(rows.take(count.value), "测试"), state, 4500L, 170.dp, false) {}
+            }
+        }
+        for (size in 1..4) {
+            compose.runOnIdle { count.value = size }
+            fun center(i: Int) = compose.onNodeWithText(rows[i].text, useUnmergedTree = true)
+                .fetchSemanticsNode().boundsInRoot.center.y
+            val middle = compose.onNode(hasClickAction()).fetchSemanticsNode().boundsInRoot.center.y
+            Assert.assertEquals(middle, (center(0) + center(size - 1)) / 2, 2f)
+        }
     }
 
     @Test fun longLyricViewportAndWrapping() {

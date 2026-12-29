@@ -92,6 +92,9 @@ private enum class PlayerPanel(val title: String) {
     ROUTES("本次播放线路"), QUALITY("播放音质"), TIMER("定时停止"), LISTS("添加到歌单")
 }
 
+private val trackTouchHeight = 38.dp
+private val trackIdleHeight = 6.dp
+
 @Composable fun FullPlayer(model: MusicModel, song: Entry, active: Boolean = true) {
     val panels = remember { mutableStateListOf<PlayerPanel>() }
     fun open(panel: PlayerPanel) {
@@ -162,7 +165,16 @@ private enum class PlayerPanel(val title: String) {
                 val landscape = maxHeight < 460.dp
                 val lyricRow = maxOf(if (compact) 30.dp else 34.dp, with(LocalDensity.current) { 24.sp.toDp() + 6.dp })
                 val lyricHeight = lyricRow * 5
-                val side = minOf(maxWidth, (maxHeight - lyricHeight - if (compact) 316.dp else 360.dp)
+                // Balance the gap to the visible seek bar, which is inset in a taller touch target.
+                val trackInset = (trackTouchHeight - trackIdleHeight) / 2
+                val lyricGap = ((maxHeight - 590.dp) * .08f).coerceIn(5.dp, 28.dp)
+                val lyricSpace = lyricHeight + lyricGap * 2 + trackInset
+                // Reserve room for the title, artist and time labels at larger font sizes.
+                val extraText = with(LocalDensity.current) {
+                    (23.sp.toDp() + 18.sp.toDp() + 12.sp.toDp() - 53.dp).coerceAtLeast(0.dp)
+                }
+                val controls = (if (compact) 310.dp else 344.dp) + extraText
+                val side = minOf(maxWidth, (maxHeight - lyricSpace - controls)
                     .coerceAtLeast(76.dp), 425.dp)
                 val scroll = rememberScrollState()
                 // Keep the handle fixed. Leave swipes to the player unless content actually overflows.
@@ -184,7 +196,7 @@ private enum class PlayerPanel(val title: String) {
                             Cover(it, Modifier.fillMaxSize(), 18)
                         }
                     }
-                    Spacer(Modifier.height(if (compact) 2.dp else 9.dp))
+                    Spacer(Modifier.height(if (compact) 6.dp else 9.dp))
                     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                         SongChange(model,song,Modifier.weight(1f).trackSwipe(model,song.id)) { row ->
                             Column(Modifier.fillMaxWidth()) {
@@ -207,7 +219,9 @@ private enum class PlayerPanel(val title: String) {
                             if (canChooseQuality) open(PlayerPanel.QUALITY) else model.toggle()
                         })
                     }
-                    LyricPreview(model.lyricsFor(song), state, song.duration, lyricHeight, model.fetchingLyrics) { words = true }
+                    Box(Modifier.padding(top = lyricGap + trackInset, bottom = lyricGap)) {
+                        LyricPreview(model.lyricsFor(song), state, song.duration, lyricHeight, model.fetchingLyrics) { words = true }
+                    }
                     key(song.id,model.trackIndex,model.player,model.quality) { Progress(model, song) }
                     Row(Modifier.fillMaxWidth(.90f).height(if (compact) 62.dp else 84.dp),
                         horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
@@ -430,11 +444,11 @@ private fun DrawScope.drawTrack(h: Float, played: Float, buffered: Float, held: 
                               buffered: Float = 0f, waiting: Boolean = false,
                               enabled: Boolean = true, cancel: () -> Unit = {}) {
     var held by remember { mutableStateOf(false) }
-    val height by animateDpAsState(if (held) 10.dp else 6.dp, label = "拖动")
+    val height by animateDpAsState(if (held) 10.dp else trackIdleHeight, label = "拖动")
     val latestMove by rememberUpdatedState(move)
     val latestCommit by rememberUpdatedState(commit)
     val latestCancel by rememberUpdatedState(cancel)
-    Canvas(modifier.height(38.dp).semantics {
+    Canvas(modifier.height(trackTouchHeight).semantics {
         contentDescription = label
         progressBarRangeInfo = ProgressBarRangeInfo(value, 0f..1f)
         if (waiting || buffered > value) stateDescription = listOfNotNull(
