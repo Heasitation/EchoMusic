@@ -58,7 +58,10 @@ private enum class SettingsPage { SERVICES, PREFERENCES }
         if (next == tab) {
             paths[tab].clear()
             if (tab == 1) search = ""
-        } else tab = next
+        } else {
+            tab = next
+            if (next == 0 && paths[0].isEmpty()) model.revisitHome()
+        }
     }
     val mode = model.api?.account?.mode
     val localVisible = mode == SourceMode.ALL || mode == SourceMode.PHONE
