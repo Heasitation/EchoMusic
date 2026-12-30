@@ -101,7 +101,6 @@ internal class QueueCache(private val app: TideApp, private val client: OkHttpCl
             listFiles()?.filter { it.name.endsWith(".part") }?.forEach { it.delete() }
         }
     }
-    private val network = OkHttpDataSource.Factory(client)
     private data class Slot(val session: String, val audio: AudioPrefix)
     private val blocks = linkedMapOf<Pair<String,Uri>,Slot>()
     @Volatile private var generation = 0L
@@ -119,7 +118,7 @@ internal class QueueCache(private val app: TideApp, private val client: OkHttpCl
 
     fun playback(owner: () -> String): DataSource.Factory = DataSource.Factory {
         val account = owner()
-        MemoryAudioSource(network.createDataSource(),app.output::rememberSize) { uri ->
+        MemoryAudioSource(playbackHttp(client),app.output::rememberSize) { uri ->
             synchronized(blocks) { blocks[account to uri]?.audio }
         }
     }
