@@ -100,7 +100,11 @@ dependencies {
 }
 tasks.withType(Test).configureEach {
     maxHeapSize = '1800m'
-    systemProperty 'robolectric.dependency.repo.url', 'https://repo.maven.apache.org/maven2'
+    // Hosted runners can hit Maven Central's shared rate limit when Robolectric
+    // downloads its Android images. Only the test JVM uses the Google mirror.
+    def central = System.getenv('GITHUB_ACTIONS') == 'true' ?
+        'https://maven-central.storage-download.googleapis.com/maven2' : 'https://repo.maven.apache.org/maven2'
+    systemProperty 'robolectric.dependency.repo.url', central
     ['https.proxyHost', 'https.proxyPort', 'javax.net.ssl.trustStore', 'robolectric.dependency.dir'].each {
         if (System.getProperty(it)) systemProperty it, System.getProperty(it)
     }
