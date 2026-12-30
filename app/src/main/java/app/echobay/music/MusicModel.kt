@@ -151,7 +151,7 @@ class MusicModel(application: Application) : AndroidViewModel(application), Play
     val embedded = app.embedded
     var discovery by mutableStateOf(Discovery())
     private var discoveryJob: Job? = null
-    private var lastUpdate = 0L
+    private var candidates: DiscoveryPool? = null
     private var lastDay = java.time.LocalDate.MIN
     val library get() = app.library
     internal val downloads = SongDownloads(this)
@@ -284,25 +284,37 @@ class MusicModel(application: Application) : AndroidViewModel(application), Play
         }
     }
 
-    fun discover(items: List<Entry>, manual: Boolean = false) {
+    internal fun revisitHome() {
+        val pool = candidates ?: return
+        if (pool.owner !== api || pool.routes != pool.owner.routeVersions ||
+            homePage.busy || homePage.items.isEmpty() || discoveryJob?.isActive == true) return
+        discover(homePage.items,reuse = pool)
+    }
+
+    internal fun discover(items: List<Entry>, manual: Boolean = false, reuse: DiscoveryPool? = null) {
         val server = api ?: return
         if (items.isEmpty()) return
         val day = java.time.LocalDate.now()
-        val time = android.os.SystemClock.elapsedRealtime()
-        if (!manual && day == lastDay && (discoveryJob?.isActive == true || time - lastUpdate < 55000)) return
+        val pool = candidates
+        if (reuse != null && (reuse !== pool || reuse.owner !== server || reuse.routes != server.routeVersions)) return
+        if (reuse == null && !manual && day == lastDay && pool?.owner === server &&
+            pool.routes == server.routeVersions && pool.recent == items.take(60) && discovery.daily.isNotEmpty()) return
         discoveryJob?.cancel()
         val routes = server.routeVersions
+        val previous = discovery.visibleIds()
+        val seed = server.mixSeed(day,previous)
         discoveryJob = viewModelScope.launch {
-            if (!manual) app.awaitPlaybackHeadroom()
+            if (!manual && reuse == null) app.awaitPlaybackHeadroom()
             if (server !== api || routes != server.routeVersions) return@launch
-            val result = withContext(Dispatchers.Default) { server.discover(items.take(60), day) }
+            val (sample,result) = withContext(Dispatchers.Default) {
+                val sample = reuse ?: server.discoveryPool(items.take(60),seed)
+                sample to sample.rank(seed,previous)
+            }
             if (server !== api || routes != server.routeVersions || homePage.items.isEmpty()) return@launch
-            val old = discovery
-            val fresh = if (lastDay == day && old.daily.isNotEmpty() && !manual) result.copy(daily = old.daily) else result
-            discovery = fresh
-            publishHome()
-            lastUpdate = time
+            candidates = sample
+            discovery = result
             lastDay = day
+            publishHome()
         }
     }
 
@@ -646,6 +658,7 @@ class MusicModel(application: Application) : AndroidViewModel(application), Play
             app.buffer.clear(null)
             resetSong()
             discoveryJob?.cancel()
+            candidates = null
             discovery = Discovery()
             lastDay = java.time.LocalDate.MIN
             app.imageLoader.memoryCache?.clear()

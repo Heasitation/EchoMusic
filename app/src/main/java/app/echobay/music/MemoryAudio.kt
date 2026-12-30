@@ -2,9 +2,11 @@
 package app.echobay.music
 
 import android.net.Uri
+import java.io.EOFException
 import java.io.File
 import java.io.IOException
 import java.io.RandomAccessFile
+import java.net.ProtocolException
 import androidx.media3.common.C
 import androidx.media3.datasource.*
 
@@ -31,6 +33,28 @@ internal class AudioPrefix(val chunks: List<ByteArray>, val size: Long, val leng
     }
 }
 
+// A 206 may be shorter than the requested range. Its HTTP body length describes
+// that slice, not the remaining file. Never splice bytes from a different offset.
+internal data class AudioRange(val endExclusive: Long, val total: Long)
+private val byteRange = Regex("""bytes +(\d+)-(\d+)/(\d+|\*)""",RegexOption.IGNORE_CASE)
+
+internal fun HttpDataSource.audioRange(position: Long): AudioRange? {
+    if (responseCode != 206) return null
+    fun invalid(): Nothing = throw ProtocolException("Invalid audio content range")
+    val headers = responseHeaders
+    val value = headers.entries.firstOrNull { it.key.equals("Content-Range",true) }
+        ?.value?.singleOrNull() ?: invalid()
+    val (start,last,size) = byteRange.matchEntire(value.trim())?.destructured ?: invalid()
+    val end = last.toLongOrNull() ?: invalid()
+    val total = if (size == "*") -1L else size.toLongOrNull() ?: invalid()
+    if (start.toLongOrNull() != position || end < position || end == Long.MAX_VALUE ||
+        (total >= 0 && end >= total)) invalid()
+    val bodySize = headers.entries.firstOrNull { it.key.equals("Content-Length",true) }
+        ?.value?.firstOrNull()?.toLongOrNull()
+    if (bodySize != null && bodySize != end + 1 - position) invalid()
+    return AudioRange(end + 1,total)
+}
+
 internal class MemoryAudioSource(private val upstream: DataSource,
                                  private val onSize: (String,Long) -> Unit = { _,_ -> },
                                  private val lookup: (Uri) -> AudioPrefix?) : DataSource {
@@ -40,6 +64,9 @@ internal class MemoryAudioSource(private val upstream: DataSource,
     private var used = 0L
     private var length = C.LENGTH_UNSET.toLong()
     private var network = false
+    private var total = -1L
+    private var rangeEnd = -1L
+    private var tinySlices = 0
 
     override fun addTransferListener(listener: TransferListener) = upstream.addTransferListener(listener)
 
@@ -54,9 +81,27 @@ internal class MemoryAudioSource(private val upstream: DataSource,
         network = true
         val spec = request.subrange(used)
         val opened = upstream.open(spec)
-        val bytes = resourceSize(spec,opened,upstream.responseHeaders)
-        report(spec.uri,bytes)
-        return opened
+        val http = upstream as? HttpDataSource
+        // Media3 accepts a 416 only when the request is exactly at EOF.
+        if (http?.responseCode == 416) {
+            if (total >= 0 && spec.position != total) throw ProtocolException("Audio length changed")
+            length = used
+            return length
+        }
+        val range = http?.audioRange(spec.position)
+        rangeEnd = range?.let { it.endExclusive - request.position } ?: -1
+        if (range != null) {
+            if (total >= 0 && (range.endExclusive > total || range.total >= 0 && range.total != total))
+                throw ProtocolException("Audio length changed")
+            if (range.total >= 0) total = range.total
+            length = requestedLength(request)
+            tinySlices = if (rangeEnd - used < 1024) tinySlices + 1 else 0
+        } else if (spec.length < 0 && opened >= 0) {
+            if (total >= 0 && total - spec.position != opened) throw ProtocolException("Audio length changed")
+            length = used + opened
+        }
+        report(spec.uri,resourceSize(spec,opened,upstream.responseHeaders))
+        return length
     }
 
     private fun report(uri: Uri, bytes: Long) {
@@ -64,9 +109,19 @@ internal class MemoryAudioSource(private val upstream: DataSource,
         uri.getQueryParameter("PlaySessionId")?.takeIf { it.isNotEmpty() }?.let { onSize(it,bytes) }
     }
 
+    private fun requestedLength(request: DataSpec): Long = when {
+        total < 0 -> request.length
+        request.length < 0 -> total - request.position
+        else -> minOf(total - request.position,request.length)
+    }
+
     override fun open(dataSpec: DataSpec): Long {
         spec = dataSpec
         used = 0
+        total = -1
+        rangeEnd = -1
+        tinySlices = 0
+        length = dataSpec.length
         val hit = if (dataSpec.httpMethod == DataSpec.HTTP_METHOD_GET) lookup(dataSpec.uri) else null
         if (hit == null || dataSpec.position >= hit.size) return connect(dataSpec)
         if (hit.file != null) {
@@ -77,22 +132,18 @@ internal class MemoryAudioSource(private val upstream: DataSource,
         }
         prefix = hit
         report(dataSpec.uri,hit.length)
-        length = when {
-            hit.length < 0 -> dataSpec.length
-            dataSpec.length < 0 -> hit.length - dataSpec.position
-            else -> minOf(hit.length - dataSpec.position, dataSpec.length)
-        }
+        total = hit.length
+        length = requestedLength(dataSpec)
         return length
     }
 
     override fun read(buffer: ByteArray, offset: Int, readLength: Int): Int {
         if (readLength == 0) return 0
-        if (network) return upstream.read(buffer,offset,readLength)
         if (length >= 0 && used >= length) return C.RESULT_END_OF_INPUT
         val request = checkNotNull(spec)
         val position = request.position + used
-        val cached = checkNotNull(prefix)
-        if (position < cached.size) {
+        val cached = prefix
+        if (cached != null && position < cached.size) {
             val n = minOf(readLength.toLong(), cached.size - position, if (length < 0) Long.MAX_VALUE else length-used).toInt()
             val read = try {
                 reader?.read(buffer,offset,n) ?: cached.readMemory(position.toInt(),buffer,offset,n)
@@ -102,8 +153,24 @@ internal class MemoryAudioSource(private val upstream: DataSource,
                 return read
             }
         }
-        connect(request)
-        return upstream.read(buffer,offset,readLength)
+        if (network && used == rangeEnd) {
+            // Bound request amplification from a server returning a byte or
+            // two at a time, without limiting ordinary chunks of large files.
+            if (tinySlices >= 8) throw ProtocolException("Repeated tiny audio ranges")
+            // With an unknown total (bytes start-end/*), only a subsequent
+            // response can establish EOF. Reopen the original URI so routing
+            // and credential checks apply to each slice.
+            upstream.close()
+            network = false
+        }
+        if (!network && connect(request) == used) return C.RESULT_END_OF_INPUT
+        val end = if (rangeEnd >= 0) rangeEnd else length
+        val limit = if (end < 0) readLength else minOf(readLength.toLong(),end-used).toInt()
+        val count = upstream.read(buffer,offset,limit)
+        if (count == C.RESULT_END_OF_INPUT && (used < rangeEnd || total >= 0 && used < length))
+            throw EOFException("Incomplete audio range")
+        if (count > 0) used += count
+        return count
     }
 
     override fun getUri(): Uri? = if (network) upstream.uri else spec?.uri

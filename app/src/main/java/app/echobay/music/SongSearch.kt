@@ -200,7 +200,7 @@ private class SearchView {
                         val current = model.current?.let { active.forList(it).id }
                         val playing = song.id == current || options?.any { it.id == current } == true
                         val display = active.forPlayback(song) ?: if (src.local != null) song else song.copy(artwork = null)
-                        SongRow(display,playing,{ play(song) },profiles.label(src.account),model.audible) {
+                        SongRow(display,playing,{ play(song) },profiles.label(src.account),model.audible,owner = src) {
                             if (options != null) Glyph(Icons.Rounded.Layers,"选择歌曲来源",Accent,19) { choosing = song }
                             Glyph(Icons.Rounded.MoreHoriz,"歌曲菜单",Soft) { selected = song }
                         }

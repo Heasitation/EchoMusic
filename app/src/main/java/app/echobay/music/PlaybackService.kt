@@ -24,6 +24,14 @@ internal val Uri.isNetworkAudio: Boolean get() = scheme == "http" || scheme == "
 internal val MediaItem.isNetworkAudio: Boolean get() =
     localConfiguration?.uri?.isNetworkAudio ?: (mediaMetadata.extras?.getBoolean("networkAudio") == true)
 
+// Let Media3 finish dispatching STATE_IDLE. A seek or a different error may
+// arrive in the meantime, even when the queue still contains the same song.
+internal suspend fun Player.recoveryPosition(error: PlaybackException, item: MediaItem, index: Int): Long? {
+    yield()
+    if (playerError !== error || currentMediaItemIndex != index || currentMediaItem != item) return null
+    return currentPosition.coerceAtLeast(0L)
+}
+
 fun Emby.media(song: Entry, quality: Int, pinned: String = "", skip: Set<String> = emptySet()): MediaItem {
     val key = UUID.randomUUID().toString().replace("-", "")
     val provider = origin(song.id)
@@ -308,12 +316,10 @@ class PlaybackService : MediaSessionService(), Player.Listener {
         val skip = extras.getStringArrayList("ccSkipped").orEmpty().toSet() + failed
         if (song.portalRoutes.none { it.id !in skip }) return false
         val provider = app.api ?: return false
-        val position = player.currentPosition.coerceAtLeast(0L)
         val index = player.currentMediaItemIndex
         scope.launch {
-            yield()
-            if (player.playerError !== error || player.currentMediaItem != item ||
-                index != player.currentMediaItemIndex || app.api !== provider) return@launch
+            val position = player.recoveryPosition(error,item,index) ?: return@launch
+            if (app.api !== provider) return@launch
             player.replaceMediaItem(index,provider.media(song,extras.getInt("quality"),skip = skip))
             player.seekTo(index,position)
             player.prepare()
@@ -335,11 +341,9 @@ class PlaybackService : MediaSessionService(), Player.Listener {
         val source = if (api.sources.isEmpty()) api else api.routes[song.id.substringBefore(':')] ?: return false
         if (source.local != null || source.account.portalMusic || !source.account.canTranscodeAudio) return false
         val index = player.currentMediaItemIndex
-        val position = player.currentPosition.coerceAtLeast(0L)
         scope.launch {
-            yield()
-            if (player.playerError !== error || item != player.currentMediaItem ||
-                index != player.currentMediaItemIndex || app.api !== api) return@launch
+            val position = player.recoveryPosition(error,item,index) ?: return@launch
+            if (app.api !== api) return@launch
             player.replaceMediaItem(index,api.media(song,320000))
             player.seekTo(index,position)
             player.prepare()
@@ -371,11 +375,10 @@ class PlaybackService : MediaSessionService(), Player.Listener {
         if (error.errorCode != PlaybackException.ERROR_CODE_AUDIO_TRACK_INIT_FAILED &&
             error.errorCode != PlaybackException.ERROR_CODE_AUDIO_TRACK_WRITE_FAILED) return
         val item = player.currentMediaItem ?: return
-        val position = player.currentPosition
+        val index = player.currentMediaItemIndex
         scope.launch {
-            // Let ExoPlayer finish dispatching STATE_IDLE before preparing again.
-            yield()
-            if (player.playerError !== error || item != player.currentMediaItem || !app.output.recover()) return@launch
+            val position = player.recoveryPosition(error,item,index) ?: return@launch
+            if (!app.output.recover()) return@launch
             player.applyEngine(Engine.TRACK,false)
             player.seekTo(position)
             player.prepare()

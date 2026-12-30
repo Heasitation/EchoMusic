@@ -18,7 +18,8 @@ private fun Entry.artists() = artist.lowercase().split(" / ").filter(String::isN
 
 object Ranker {
     fun rank(recent: List<Entry>, history: List<Entry>, favorites: List<Entry>, matches: List<Entry>,
-             explore: List<Entry>, seed: String): Discovery {
+             explore: List<Entry>, seed: String, previous: Set<String> = emptySet(),
+             aggregate: Boolean = false): Discovery {
         val artistScores = mutableMapOf<String, Double>()
         val genreScores = mutableMapOf<String, Double>()
         val albums = mutableSetOf<String>()
@@ -34,8 +35,9 @@ object Ranker {
         }
         favorites.forEach { learn(it, 2.5) }
         val related = matches.mapTo(mutableSetOf()) { it.id }
-        val pool = (matches + recent + explore + favorites + history)
+        val candidates = (matches + recent + explore + favorites + history)
             .filter { it.type.equals("Audio", true) }.distinctBy { it.id }
+        val pool = if (aggregate) recordings(candidates).songs else candidates
         fun score(s: Entry): Double {
             val artist = s.artists().maxOfOrNull { artistScores[it] ?: 0.0 } ?: 0.0
             val genre = s.genres.maxOfOrNull { genreScores[it] ?: 0.0 } ?: 0.0
@@ -48,23 +50,32 @@ object Ranker {
             val ranked = pool.map {
                 it to score(it) + Random("$seed|$salt|${it.id}".hashCode()).nextDouble() * jitter
             }.sortedByDescending { it.second }.map { it.first }
-            val count = mutableMapOf<String, Int>()
-            return ranked.let { songs ->
-                val first = mutableListOf<Entry>()
-                val later = mutableListOf<Entry>()
-                songs.forEach {
-                    val key = it.artist.ifBlank { it.id }
-                    val n = count.getOrDefault(key, 0)
-                    count[key] = n + 1
-                    if (n == 0) first.add(it) else later.add(it)
+            // Prefer new recordings before reusing the previous batch. Retain
+            // taste order within each tier, spreading artists and album tracks.
+            val artists = mutableSetOf<String>()
+            val albums = mutableSetOf<String>()
+            val tiers = List(6) { mutableListOf<Entry>() }
+            for (song in ranked.sortedBy { it.id in previous }) {
+                val artist = song.artist.trim().lowercase()
+                val newArtist = artist.isEmpty() || artists.add(artist)
+                val newAlbum = song.albumId.isEmpty() || albums.add(song.albumId)
+                val offset = if (song.id in previous) 3 else 0
+                val tier = if (!newArtist) 2 else if (!newAlbum) 1 else 0
+                tiers[offset + tier].add(song)
+            }
+            return tiers.flatMap { tier ->
+                if (!aggregate) tier else {
+                    val sources = tier.groupBy { it.id.substringBefore(':') }.values
+                    buildList {
+                        for (i in 0 until (sources.maxOfOrNull { it.size } ?: 0))
+                            sources.forEach { it.getOrNull(i)?.let(::add) }
+                    }
                 }
-                first + later
             }
         }
         val picks = ordered("taste", 1.8).take(minOf(12, (pool.size + 1) / 2))
-        val mix = ordered("daily", 6.0)
-        val fresh = mix.filterNot { it in picks.take(3) }
-        val daily = (fresh + mix).distinctBy { it.id }.take(16)
+        val picked = picks.mapTo(hashSetOf()) { it.id }
+        val daily = ordered("daily", 6.0).sortedBy { it.id in picked }.take(16)
         val reason = when {
             history.isNotEmpty() -> "根据最近播放和常听艺人"
             favorites.isNotEmpty() -> "根据你的收藏"
@@ -109,8 +120,28 @@ internal suspend fun Emby.activeSongs(): List<Entry> {
         .filter { it.id in ids }.sortedByDescending { counts[it.id] }
 }
 
-suspend fun Emby.discover(recent: List<Entry>, day: LocalDate = LocalDate.now()): Discovery = coroutineScope {
-    val seed = "${account.keyId}:$day"
+internal fun Discovery.visibleIds() = (daily + picks).mapTo(linkedSetOf()) { it.id }
+
+internal fun Emby.mixSeed(day: LocalDate, previous: Set<String>) =
+    "${account.keyId}:$day:${previous.toList().hashCode()}"
+
+// Only the bounded candidates from the current home request. Returning to
+// the tab needs neither another server call nor a scan of the whole library.
+internal class DiscoveryPool(
+    val owner: Emby, val routes: List<Long>, val recent: List<Entry>, val history: List<Entry>,
+    val favorites: List<Entry>, val matches: List<Entry>, val explore: List<Entry>
+) {
+    fun rank(seed: String, previous: Set<String>) =
+        Ranker.rank(recent,history,favorites,matches,explore,seed,previous,owner.sources.isNotEmpty())
+}
+
+suspend fun Emby.discover(recent: List<Entry>, day: LocalDate = LocalDate.now()): Discovery {
+    val seed = mixSeed(day,emptySet())
+    return discoveryPool(recent,seed).rank(seed,emptySet())
+}
+
+internal suspend fun Emby.discoveryPool(recent: List<Entry>, seed: String): DiscoveryPool = coroutineScope {
+    val routes = routeVersions
     val history = async { optional { load(Query(Kind.HISTORY), limit = 48).items }.orEmpty() }
     val favorites = async { optional { load(Query(Kind.FAVORITES), limit = 40).items }.orEmpty() }
     val more = async { optional {
@@ -124,5 +155,5 @@ suspend fun Emby.discover(recent: List<Entry>, day: LocalDate = LocalDate.now())
         if (anchor == null || local != null || sources.isNotEmpty()) emptyList() else optional { audio("Songs/${anchor.id}/InstantMix", emptyMap()) }
             .orEmpty().ifEmpty { optional { audio("Items/${anchor.id}/Similar", emptyMap()) }.orEmpty() }
     }
-    Ranker.rank(recent, history.await(), favorites.await(), matches.await(), more.await(), seed)
+    DiscoveryPool(this@discoveryPool,routes,recent,history.await(),favorites.await(),matches.await(),more.await())
 }

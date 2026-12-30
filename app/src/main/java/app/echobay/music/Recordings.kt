@@ -81,16 +81,21 @@ internal fun averageBits(bytes: Long, durationMs: Long): Int {
     return (bytes.toDouble() * 8000.0 / durationMs).takeIf { it in 1000.0..Int.MAX_VALUE.toDouble() }?.toInt() ?: 0
 }
 
-internal fun TrackSignal.fillFrom(fallback: TrackSignal): TrackSignal = copy(
-    codec = codec.ifBlank { fallback.codec },
-    atmos = atmos || (fallback.atmos && (codec.isBlank() || codec.equals(fallback.codec,true))),
-    depth = if (depth > 0) depth else fallback.depth,
-    rate = if (rate > 0) rate else fallback.rate,
-    channels = if (channels > 0) channels else fallback.channels,
-    bitrate = if (bitrate > 0) bitrate else fallback.bitrate,
-    estimated = if (bitrate > 0) estimated else fallback.estimated,
-    bytes = if (bytes > 0) bytes else fallback.bytes
-)
+internal fun TrackSignal.fillFrom(fallback: TrackSignal): TrackSignal {
+    // Another encode of the same recording cannot supply this stream's
+    // bit depth, sample rate, or other audio parameters.
+    if (codec.isNotBlank() && fallback.codec.isNotBlank() && !codec.equals(fallback.codec,true)) return this
+    return copy(
+        codec = codec.ifBlank { fallback.codec },
+        atmos = atmos || (fallback.atmos && (codec.isBlank() || codec.equals(fallback.codec,true))),
+        depth = if (depth > 0) depth else fallback.depth,
+        rate = if (rate > 0) rate else fallback.rate,
+        channels = if (channels > 0) channels else fallback.channels,
+        bitrate = if (bitrate > 0) bitrate else fallback.bitrate,
+        estimated = if (bitrate > 0) estimated else fallback.estimated,
+        bytes = if (bytes > 0) bytes else fallback.bytes
+    )
+}
 
 private val Entry.encoding get() = signal.codec.ifBlank { format }.uppercase()
 private val losslessFormats = setOf("FLAC","ALAC","APE","WAVPACK","WV","TAK","TTA")

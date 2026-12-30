@@ -1,5 +1,8 @@
 package app.echobay.music
 
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import android.Manifest
 import android.content.ContentUris
 import android.content.Context
@@ -21,15 +24,27 @@ class PhoneLibrary(private val app: TideApp) {
     private val gate = Mutex()
     @Volatile private var snapshot: List<Entry>? = null
     private val probes = Mutex()
-    private val signals = android.util.LruCache<String,TrackSignal>(512)
+    // A refresh can reuse a MediaStore ID. In-flight reads may only populate
+    // the cache they started with. Rows observe the generation, not every insert.
+    internal class Headers {
+        private val signals = android.util.LruCache<String,TrackSignal>(512)
+        operator fun get(id: String): TrackSignal? = signals.get(id)
+        internal fun remember(id: String, signal: TrackSignal) { signals.put(id,signal) }
+    }
+    internal var headers by mutableStateOf(Headers())
+        private set
     fun invalidate() {
         snapshot = null
-        signals.evictAll()
+        headers = Headers()
     }
 
     // Serialize local header reads and reuse them for both rows and details.
-    suspend fun inspect(id: String): TrackSignal? = signals.get(id) ?: probes.withLock {
-        signals.get(id) ?: readLocalSignal(app,id)?.also { signals.put(id,it) }
+    suspend fun inspect(id: String): TrackSignal? {
+        val cache = headers
+        return cache.get(id) ?: probes.withLock {
+            if (cache !== headers) return@withLock null
+            cache.get(id) ?: readLocalSignal(app,id)?.takeIf { cache === headers }?.also { cache.remember(id,it) }
+        }
     }
 
     private fun scan(): List<Entry> {

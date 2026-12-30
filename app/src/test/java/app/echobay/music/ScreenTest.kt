@@ -1190,6 +1190,9 @@ class ScreenTest {
         compose.mainClock.autoAdvance = false
         try {
             val initial = center(3)
+            fun thirdLineNode() = compose.onNodeWithText(lines[3].text, useUnmergedTree = true)
+                .fetchSemanticsNode().id
+            val original = thirdLineNode()
             fun advanceTo(index: Int, milliseconds: Long) {
                 compose.runOnIdle {
                     state.position.longValue = lines[index].start
@@ -1206,6 +1209,7 @@ class ScreenTest {
             for (index in listOf(4,5,6,12,2)) {
                 advanceTo(index, 204L)
                 Assert.assertEquals("密集时间戳和跳转后当前行应归位", anchor, center(index), 2f)
+                if (index == 4) Assert.assertEquals("相邻换行应复用仍可见的文本节点", original, thirdLineNode())
                 (index-2..index+2).forEach { compose.onNodeWithText(lines[it].text).assertIsDisplayed() }
             }
             for (index in listOf(lines.lastIndex, 0)) {
@@ -1233,6 +1237,59 @@ class ScreenTest {
             val middle = compose.onNode(hasClickAction()).fetchSemanticsNode().boundsInRoot.center.y
             Assert.assertEquals(middle, (center(0) + center(size - 1)) / 2, 2f)
         }
+    }
+
+    @Test fun fullLyricsFollowTheLatestLineAcrossWrapsSeeksAndTaps() {
+        val lines = List(50) { LyricLine(it * 1000L, if (it == 7) "第七行\n换行" else "测试行 $it") }
+        val lyrics = Lyrics(lines, "测试")
+        val clock = mutableStateOf(lines[6].start)
+        var seek = -1L
+        compose.setContent {
+            MaterialTheme(colorScheme = theme) {
+                LyricLines(lyrics, clock, 50000L, Modifier.fillMaxSize(), 0, 0) {
+                    seek = it
+                    clock.value = it
+                }
+            }
+        }
+        fun row(index: Int) = compose.onNodeWithText(lines[index].text)
+        fun top(index: Int) = row(index).assertIsDisplayed().assertIsSelected()
+            .fetchSemanticsNode().boundsInRoot.top
+        val anchor = top(6)
+        compose.mainClock.autoAdvance = false
+        try {
+            fun advanceTo(index: Int, milliseconds: Long) {
+                compose.runOnIdle {
+                    clock.value = lines[index].start
+                    androidx.compose.runtime.snapshots.Snapshot.sendApplyNotifications()
+                }
+                compose.mainClock.advanceTimeByFrame()
+                compose.waitForIdle()
+                compose.mainClock.advanceTimeBy(milliseconds)
+                compose.waitForIdle()
+            }
+            advanceTo(7, 400)
+            Assert.assertEquals(anchor, top(7), 2f)
+            row(6).assertIsNotSelected()
+            advanceTo(8, 80)
+            advanceTo(32, 400)
+            Assert.assertEquals(anchor, top(32), 2f)
+            row(33).performClick()
+            // With the test clock paused, publish the tap's state write before
+            // advancing the animation, just as for a playback timestamp above.
+            compose.runOnIdle {
+                Assert.assertEquals(lines[33].start, seek)
+                androidx.compose.runtime.snapshots.Snapshot.sendApplyNotifications()
+            }
+            compose.mainClock.advanceTimeByFrame()
+            compose.waitForIdle()
+            compose.mainClock.advanceTimeBy(400)
+            compose.waitForIdle()
+            Assert.assertEquals(anchor, top(33), 2f)
+            row(32).assertIsNotSelected()
+            advanceTo(6, 400)
+            Assert.assertEquals(anchor, top(6), 2f)
+        } finally { compose.mainClock.autoAdvance = true }
     }
 
     @Test fun longLyricViewportAndWrapping() {

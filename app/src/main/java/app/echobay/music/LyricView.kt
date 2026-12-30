@@ -26,6 +26,8 @@ import androidx.compose.ui.text.drawText
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.*
 import kotlinx.coroutines.*
@@ -84,10 +86,13 @@ private class PreviewPosition(private val count: Int, initial: Int) {
             if (!loading) Line(if (lyrics?.instrumental == true) "纯音乐" else "暂未找到歌词", 15, White.copy(.62f))
         } else {
             // Keep the next incoming line measured but clipped and hidden from accessibility.
-            for (slot in -1..5) {
-                val index = window + slot
-                val line = lyrics.rows.getOrNull(index) ?: continue
+            // A loop with early exits gives each iteration its own composition
+            // group. Keep keys as siblings so moving a row reuses its text layout.
+            val start = window
+            for (index in max(0,start-1)..min(lyrics.rows.lastIndex,start+5)) {
                 key(index) {
+                    val slot = index - start
+                    val line = lyrics.rows[index]
                     val end = lyrics.rows.getOrNull(index+1)?.start ?: max(duration,line.start+3500)
                     Box(Modifier.align(Alignment.TopCenter).fillMaxWidth().height(rowHeight)
                         .graphicsLayer { translationY = (index - preview.top) * rowHeight.toPx() }
@@ -164,23 +169,26 @@ private class PreviewPosition(private val count: Int, initial: Int) {
 @Composable fun LyricLines(lyrics: Lyrics, clock: State<Long>, duration: Long, modifier: Modifier, alignment: Int, locate: Int, seek: (Long) -> Unit) {
     val align = when(alignment) { 1 -> TextAlign.Center; 2 -> TextAlign.Right; else -> TextAlign.Left }
     val state = rememberLazyListState()
-    val active by remember(lyrics, clock) { derivedStateOf { lyrics.active(clock.value) } }
+    val active = remember(lyrics, clock) { derivedStateOf { lyrics.active(clock.value) } }
     val dragged by state.interactionSource.collectIsDraggedAsState()
     var manual by remember { mutableStateOf(false) }
     LaunchedEffect(dragged) {
         if (dragged) manual = true else if (manual) { delay(3800); manual = false }
     }
     LaunchedEffect(locate) { if (locate > 0) manual = false }
-    var measured by remember(lyrics,active) { mutableStateOf<TextLayoutResult?>(null) }
-    LaunchedEffect(active, manual, lyrics, locate, dragged) {
-        if (!manual && !dragged && lyrics.timed) {
-            val target = active.coerceAtLeast(0)
-            val line = lyrics.rows.getOrNull(target) ?: return@LaunchedEffect
+    // Keep a single layout for intra-line tracking. Ignore a measurement still
+    // belonging to the previous row while a new timestamp or seek takes effect.
+    var measured by remember(lyrics) { mutableStateOf<Pair<Int,TextLayoutResult>?>(null) }
+    LaunchedEffect(active, manual, locate, dragged, duration) {
+        if (manual || dragged || !lyrics.timed) return@LaunchedEffect
+        snapshotFlow { active.value }.collectLatest { current ->
+            val target = current.coerceAtLeast(0)
+            val line = lyrics.rows.getOrNull(target) ?: return@collectLatest
             val end = lyrics.rows.getOrNull(target+1)?.start ?: max(duration,line.start+3500)
             if (state.layoutInfo.visibleItemsInfo.none { it.index == target }) state.scrollToItem(target)
             snapshotFlow {
-                if (active < 0) return@snapshotFlow 0
-                val result = measured ?: return@snapshotFlow null
+                if (current < 0) return@snapshotFlow 0
+                val result = measured?.takeIf { it.first == target }?.second ?: return@snapshotFlow null
                 val limit = state.layoutInfo.viewportSize.height * .45f
                 if (result.size.height <= limit) return@snapshotFlow 0
                 val index = line.fill(clock.value,end).toInt().coerceIn(0,line.text.lastIndex.coerceAtLeast(0))
@@ -211,20 +219,23 @@ private class PreviewPosition(private val count: Int, initial: Int) {
                 }
             }, contentPadding = PaddingValues(top = top.coerceAtLeast(24.dp), bottom = maxHeight*.58f)) {
             itemsIndexed(lyrics.rows) { index, line ->
-                val selected = lyrics.timed && index == active
+                // A line changes appearance only when the highlight enters or leaves it.
+                val relative by remember(active,index) { derivedStateOf { index.compareTo(active.value) } }
+                val isCurrent = lyrics.timed && relative == 0
                 val opacity = when {
                     !lyrics.timed -> .84f
-                    selected -> 1f
+                    isCurrent -> 1f
                     manual -> .72f
-                    index < active -> .23f
+                    relative < 0 -> .23f
                     else -> .41f
                 }
                 val end = lyrics.rows.getOrNull(index + 1)?.start ?: max(duration, line.start + 3500)
-                Box(Modifier.fillMaxWidth().clickable(enabled = lyrics.timed) {
-                    manual = false
-                    seek(line.start)
-                }.padding(vertical = 16.dp)) {
-                    SungLine(line,clock,end,if (lyrics.timed) 27.sp else 22.sp,selected,opacity,align) { if (selected) measured = it }
+                Box(Modifier.fillMaxWidth().semantics { if (lyrics.timed) selected = isCurrent }
+                    .clickable(enabled = lyrics.timed) {
+                        manual = false
+                        seek(line.start)
+                    }.padding(vertical = 16.dp)) {
+                    SungLine(line,clock,end,if (lyrics.timed) 27.sp else 22.sp,isCurrent,opacity,align) { measured = index to it }
                 }
             }
         }

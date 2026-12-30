@@ -101,7 +101,6 @@ internal class QueueCache(private val app: TideApp, private val client: OkHttpCl
             listFiles()?.filter { it.name.endsWith(".part") }?.forEach { it.delete() }
         }
     }
-    private val network = OkHttpDataSource.Factory(client)
     private data class Slot(val session: String, val audio: AudioPrefix)
     private val blocks = linkedMapOf<Pair<String,Uri>,Slot>()
     @Volatile private var generation = 0L
@@ -119,7 +118,7 @@ internal class QueueCache(private val app: TideApp, private val client: OkHttpCl
 
     fun playback(owner: () -> String): DataSource.Factory = DataSource.Factory {
         val account = owner()
-        MemoryAudioSource(network.createDataSource(),app.output::rememberSize) { uri ->
+        MemoryAudioSource(playbackHttp(client),app.output::rememberSize) { uri ->
             synchronized(blocks) { blocks[account to uri]?.audio }
         }
     }
@@ -208,7 +207,7 @@ internal class QueueCache(private val app: TideApp, private val client: OkHttpCl
 
     // Disk mode streams through one 64 KiB buffer. Never allocate a track-sized
     // array or narrow a file offset, budget or byte count to a signed Int.
-    private suspend fun stage(source: DataSource, length: Long, max: Long, disk: Boolean, epoch: Long): AudioPrefix? {
+    private suspend fun stage(source: DataSource, length: Long, max: Long, disk: Boolean, epoch: Long, partial: Boolean): AudioPrefix? {
         val file = if (disk) File.createTempFile("audio-", ".part", folder) else null
         val chunks = mutableListOf<ByteArray>()
         val chunk = ByteArray(BLOCK)
@@ -242,9 +241,9 @@ internal class QueueCache(private val app: TideApp, private val client: OkHttpCl
                     }
                 }
             }
-            if (written == 0L || generation != epoch) return null
+            if (written == 0L || generation != epoch || ended && partial) return null
             keep = true
-            return AudioPrefix(chunks,written,if (ended) written else length,file)
+            return AudioPrefix(chunks,written,if (ended && length < 0) written else length,file)
         } finally {
             if (!keep) file?.delete()
             if (generation == epoch) status.update { it.copy(bytes = before) }
@@ -283,14 +282,15 @@ internal class QueueCache(private val app: TideApp, private val client: OkHttpCl
                     val spec = if (calls == null) DataSpec(part) else DataSpec.Builder().setUri(part)
                         .setHttpRequestHeaders(mapOf("Range" to "bytes=0-${allowance-loaded-1}")).build()
                     val length = source.open(spec)
-                    val range = source.responseHeaders.entries.firstOrNull { it.key.equals("Content-Range",true) }
-                        ?.value?.firstOrNull()
-                    if (range != null && !range.startsWith("bytes 0-",true)) break
+                    val range = source.audioRange(spec.position)
                     val mime = source.responseHeaders.entries.firstOrNull { it.key.equals("Content-Type",true) }
                         ?.value?.firstOrNull().orEmpty()
                     if (mime.startsWith("text/") || mime.contains("json") || mime.contains("mpegurl",true)) break
-                    val max = minOf(allowance-loaded, if (length >= 0) length else Long.MAX_VALUE)
-                    val audio = stage(source,resourceSize(spec,length,source.responseHeaders).takeIf { it > 0 } ?: -1L,max,disk,epoch) ?: break
+                    // A chunked 206 can finish before our allowance without reaching
+                    // the end of the file. Stop at its declared slice boundary.
+                    val max = minOf(allowance-loaded,range?.endExclusive ?: if (length >= 0) length else Long.MAX_VALUE)
+                    val total = range?.total ?: resourceSize(spec,length,source.responseHeaders).takeIf { it > 0 } ?: -1L
+                    val audio = stage(source,total,max,disk,epoch,partial = range != null) ?: break
                     val accepted = synchronized(blocks) {
                         if (isActive && generation == epoch && used() + audio.size <= bound) {
                             blocks[key] = Slot(session,audio)
