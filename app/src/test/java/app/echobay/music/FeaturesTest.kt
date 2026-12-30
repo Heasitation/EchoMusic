@@ -13,6 +13,10 @@ class FeaturesTest {
     @Test fun sourceGradesRequirePreciseEvidence() {
         val cd = TrackSignal("FLAC",depth = 16,rate = 44100,channels = 2)
         assertEquals(AudioGrade.CD,cd.grade)
+        val otherEncode = TrackSignal("AAC",rate = 96000,depth = 24,channels = 2)
+        assertEquals(AudioGrade.LOSSLESS,TrackSignal("FLAC").fillFrom(otherEncode).grade)
+        assertNull(otherEncode.fillFrom(cd).grade)
+        assertEquals(AudioGrade.CD,TrackSignal("flac").fillFrom(cd).grade)
         assertEquals(AudioGrade.HIFI,cd.copy(rate = 48000).grade)
         assertEquals(AudioGrade.HIFI,cd.copy(depth = 24).grade)
         assertEquals(AudioGrade.HI_RES,cd.copy(codec = "PCM_S24LE",rate = 88200,depth = 24).grade)

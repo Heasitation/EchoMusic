@@ -536,16 +536,25 @@ private enum class SettingsPage { SERVICES, PREFERENCES }
     }
 }
 
-@Composable private fun SourceGrade(song: Entry) {
-    val api = (androidx.compose.ui.platform.LocalContext.current.applicationContext as? TideApp)?.api
-    val phone = api?.local ?: api?.routes?.get(song.id.substringBefore(':'))?.local
-    val initial = remember(song.signal) { song.signal.grade }
-    var grade by remember(phone,song.id,song.signal) { mutableStateOf(initial) }
-    if (phone != null && api != null && song.type == "Audio") {
-        LaunchedEffect(phone,song.id,song.signal) {
-            delay(300) // Skip headers while flinging through a long library.
-            phone.inspect(api.raw(song.id))?.let { grade = it.fillFrom(song.signal).grade }
+@Composable private fun SourceGrade(song: Entry, owner: Emby?) {
+    val source = owner?.let { if (it.sources.isEmpty()) it else it.routes[song.id.substringBefore(':')] }
+    val phone = source?.local?.takeIf { song.type == "Audio" }
+    val id = if (source?.local != null) song.id.removePrefix("${source.tag}:") else song.id
+    val headers = phone?.headers
+    // Lazy list disposal must not downgrade a known header to the MediaStore
+    // MIME type for another 300 ms on every pass through the viewport.
+    val cached = remember(headers,id) { headers?.get(id) }
+    var header by remember(headers,id) { mutableStateOf(cached) }
+    if (phone != null && cached == null) {
+        LaunchedEffect(headers,id) {
+            delay(300) // Skip file reads while flinging.
+            header = phone.inspect(id)
         }
+    }
+    val grade = remember(header,song.signal,phone) {
+        val detail = header
+        if (detail != null) detail.fillFrom(song.signal).grade
+        else song.signal.grade?.takeUnless { phone != null && it == AudioGrade.LOSSLESS }
     }
     grade?.let { QualityMark(it, Modifier.padding(end = 6.dp)) }
 }
@@ -558,7 +567,9 @@ private enum class SettingsPage { SERVICES, PREFERENCES }
         fontWeight = FontWeight.Medium, letterSpacing = .1.sp, maxLines = 1, softWrap = false)
 }
 
-@Composable fun SongRow(song: Entry, active: Boolean, play: () -> Unit, origin: String? = null, moving: Boolean = false, endInset: Dp = 0.dp, flash: Float = 0f, trailing: @Composable () -> Unit) {
+@Composable fun SongRow(song: Entry, active: Boolean, play: () -> Unit, origin: String? = null, moving: Boolean = false, endInset: Dp = 0.dp, flash: Float = 0f,
+    owner: Emby? = (androidx.compose.ui.platform.LocalContext.current.applicationContext as? TideApp)?.api,
+    trailing: @Composable () -> Unit) {
     Row(Modifier.fillMaxWidth().padding(end = endInset)
         .then(if (flash > 0f) Modifier.background(Brush.horizontalGradient(listOf(Accent.copy(flash),Accent.copy(flash*.25f))), Round) else Modifier)
         .clickable(onClick = play).padding(start = 20.dp, end = 6.dp, top = 10.dp, bottom = 10.dp),
@@ -568,7 +579,7 @@ private enum class SettingsPage { SERVICES, PREFERENCES }
             Line(song.title, 16, if (active) Accent else White, true)
             Spacer(Modifier.height(5.dp))
             Row(verticalAlignment = Alignment.CenterVertically) {
-                SourceGrade(song)
+                SourceGrade(song,owner)
                 if (origin != null) Line(origin,10,Accent,true,Modifier.padding(end = 6.dp).widthIn(max = 80.dp)
                     .background(Accent.copy(.105f), RoundedCornerShape(5.dp)).padding(horizontal = 4.dp,vertical = 1.dp))
                 Line(song.artist.ifBlank { song.album.ifBlank { "未知艺人" } }, 13, Soft)
