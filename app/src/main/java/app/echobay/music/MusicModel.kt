@@ -447,6 +447,8 @@ class MusicModel(application: Application) : AndroidViewModel(application), Play
     var player by mutableStateOf<Player?>(null)
     private var connection: com.google.common.util.concurrent.ListenableFuture<MediaController>? = null
     var current by mutableStateOf<Entry?>(null)
+    internal var outputSession by mutableStateOf<String?>(null)
+        private set
     var playing by mutableStateOf(false)
     var audible by mutableStateOf(false)
         private set
@@ -704,6 +706,7 @@ class MusicModel(application: Application) : AndroidViewModel(application), Play
             sleep(0)
             expanded = false
             current = null
+            outputSession = null
             audible = false
             playing = false
             queue = emptyList()
@@ -1035,7 +1038,9 @@ class MusicModel(application: Application) : AndroidViewModel(application), Play
     private fun sync(p: Player, rebuild: Boolean) {
         val owner = playbackApi ?: return
         if (rebuild) queue = QueueRows(p.currentTimeline)
-        val song = p.currentMediaItem?.entry()
+        val item = p.currentMediaItem
+        val song = item?.entry()
+        outputSession = item?.mediaMetadata?.extras?.getString("session")
         if (song?.id != current?.id || (song != null && readyKey != "${owner.account.keyId}|${song.id}")) {
             if (song != null) prepareSong(song) else resetSong()
         }

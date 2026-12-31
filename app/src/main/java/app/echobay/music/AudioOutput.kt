@@ -7,6 +7,8 @@ import android.media.AudioFormat
 import android.media.AudioTrack
 import android.media.MediaFormat
 import androidx.media3.common.MimeTypes
+import androidx.media3.common.Player
+import androidx.media3.common.Timeline
 import androidx.media3.common.util.Util
 import androidx.media3.exoplayer.mediacodec.MediaCodecAdapter
 import androidx.media3.common.Format
@@ -88,14 +90,25 @@ internal class AudioOutput {
         .setUsage(android.media.AudioAttributes.USAGE_MEDIA)
         .setContentType(android.media.AudioAttributes.CONTENT_TYPE_MUSIC).build()
     private var audio: AudioManager? = null
+    private var lastReady: Pair<String,OutputInfo>? = null
+    private var decoderSession: String? = null
     private var decoder = ""
+
+    private fun AnalyticsListener.EventTime.session(): String? {
+        if (windowIndex !in 0 until timeline.windowCount) return null
+        return timeline.getWindow(windowIndex,Timeline.Window()).mediaItem.mediaMetadata.extras?.getString("session")
+    }
+
     private val analytics = object : AnalyticsListener {
         override fun onAudioDecoderInitialized(eventTime: AnalyticsListener.EventTime, decoderName: String,
                                                initializedTimestampMs: Long, initializationDurationMs: Long) {
+            val owner = eventTime.session() ?: return
+            if (owner != source.get()?.currentMediaItem?.mediaMetadata?.extras?.getString("session")) return
+            decoderSession = owner
             decoder = decoderName
         }
         override fun onAudioDecoderReleased(eventTime: AnalyticsListener.EventTime, decoderName: String) {
-            if (decoder == decoderName) decoder = ""
+            if (decoderSession == eventTime.session() && decoder == decoderName) decoder = ""
         }
     }
 
@@ -141,6 +154,8 @@ internal class AudioOutput {
         source.get()?.removeAnalyticsListener(analytics)
         player?.addAnalyticsListener(analytics)
         decoder = ""
+        decoderSession = null
+        lastReady = null
         state = null
         observed.clear()
         floatAttempted = false
@@ -191,12 +206,26 @@ internal class AudioOutput {
         }.getOrDefault("")
     }
 
-    fun snapshot(expectedId: String? = null): OutputInfo {
+    fun snapshot(expectedId: String? = null, expectedSession: String? = null): OutputInfo {
         val player = source.get() ?: return OutputInfo()
         val item = player.currentMediaItem ?: return OutputInfo()
         if (expectedId != null && item.mediaId != expectedId) return OutputInfo()
-        val extras = item.mediaMetadata.extras
-        val bytes = extras?.getString("session")?.let { sizes.get(it) } ?: 0L
+        val session = item.mediaMetadata.extras?.getString("session")
+        if (expectedSession != null && session != expectedSession) return OutputInfo()
+        // The playlist moves before the renderer. Keep established values on a
+        // rebuffer, but never attribute the preceding stream to a new session.
+        return when (player.playbackState) {
+            Player.STATE_READY -> readOutput(player,session).also { info ->
+                lastReady = session?.let { it to info }
+            }
+            Player.STATE_BUFFERING, Player.STATE_ENDED ->
+                lastReady?.takeIf { it.first == session }?.second ?: OutputInfo()
+            else -> OutputInfo()
+        }
+    }
+
+    private fun readOutput(player: ExoPlayer, session: String?): OutputInfo {
+        val bytes = session?.let { sizes.get(it) } ?: 0L
         val format = player.audioFormat ?: player.currentTracks.groups.firstNotNullOfOrNull { group ->
             if (group.type != androidx.media3.common.C.TRACK_TYPE_AUDIO) null
             else (0 until group.length).firstOrNull { group.isTrackSelected(it) }?.let { group.getTrackFormat(it) }
@@ -205,7 +234,7 @@ internal class AudioOutput {
         val pcm = status?.format?.takeIf { it.sampleMimeType == "audio/raw" }
         val complete = streamSignal(format,bytes,player.duration)
         val input = OutputInfo(stream = complete.description,streamHz = complete.hz,
-            decoder = decoder,decodedHz = pcm?.sampleRate ?: 0,
+            decoder = if (session == decoderSession) decoder else "",decodedHz = pcm?.sampleRate ?: 0,
             decoded = pcm?.let { outputDescription(it.pcmEncoding,it.sampleRate,it.channelCount) }.orEmpty(),
             bitrate = complete.bitrate,streamBytes = bytes,streamCodec = codecName(format.sampleMimeType).orEmpty(),
             streamGrade = complete.grade)

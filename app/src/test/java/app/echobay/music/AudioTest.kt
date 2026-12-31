@@ -286,6 +286,74 @@ class AudioTest {
         }
     }
 
+    @Test @Config(sdk = [30,35])
+    fun reusedMediaIdDoesNotCarryOutputIntoTheNextSession() {
+        val app = ApplicationProvider.getApplicationContext<TideApp>()
+        val output = app.output
+        val player = ExoPlayer.Builder(app,output.renderers(app)).build()
+        val main = shadowOf(Looper.getMainLooper())
+        val files = listOf(24,16).map { bits ->
+            java.io.File.createTempFile("audio", ".wav", app.cacheDir).apply {
+                writeBytes(sample(bits).readByteArray())
+            }
+        }
+        fun select(source: Int) {
+            val extras = android.os.Bundle().apply { putString("session","source-$source") }
+            val metadata = androidx.media3.common.MediaMetadata.Builder().setExtras(extras).build()
+            player.setMediaItem(MediaItem.Builder().setMediaId("same").setMediaMetadata(metadata)
+                .setUri(android.net.Uri.fromFile(files[source])).build())
+            player.prepare()
+        }
+        fun awaitReady(hz: Int) {
+            val deadline = System.nanoTime() + Duration.ofSeconds(5).toNanos()
+            while (System.nanoTime() < deadline) {
+                main.idleFor(Duration.ofMillis(20))
+                assertNull(player.playerError)
+                if (player.playbackState == Player.STATE_READY && output.snapshot().outputHz == hz) return
+                Thread.yield()
+            }
+            fail("Expected $hz Hz, got " + output.snapshot())
+        }
+        output.attach(player)
+        try {
+            fun event(timeline: androidx.media3.common.Timeline) = AnalyticsListener.EventTime(
+                0L,timeline,0,null,0L,player.currentTimeline,0,null,0L,0L)
+            val analytics = org.robolectric.util.ReflectionHelpers.getField<AnalyticsListener>(output,"analytics")
+            select(0)
+            awaitReady(96000)
+            val previous = player.currentTimeline
+            analytics.onAudioDecoderInitialized(event(previous),"first",0L,0L)
+            assertEquals("first",output.snapshot().decoder)
+            assertEquals(AudioGrade.HI_RES,output.snapshot().streamGrade)
+            select(1)
+            // The current item has changed synchronously, but the application
+            // looper has not dispatched the new renderer configuration yet.
+            assertEquals(Player.STATE_BUFFERING,player.playbackState)
+            assertEquals(OutputInfo(),output.snapshot("same"))
+            output.rememberSize("source-0",12345L)
+            awaitReady(44100)
+            assertEquals(OutputInfo(),output.snapshot("same","source-0"))
+            assertEquals("",output.snapshot().decoder)
+            analytics.onAudioDecoderInitialized(event(player.currentTimeline),"second",0L,0L)
+            analytics.onAudioDecoderReleased(event(previous),"second")
+            assertEquals("second",output.snapshot().decoder)
+            analytics.onAudioDecoderInitialized(event(previous),"late",0L,0L)
+            val info = output.snapshot("same","source-1")
+            assertEquals("second",info.decoder)
+            assertEquals(44100,info.streamHz)
+            assertEquals(44100,info.decodedHz)
+            assertEquals(0L,info.streamBytes)
+            assertNotEquals(AudioGrade.HI_RES,info.streamGrade)
+            player.seekTo(1200L)
+            assertEquals(info,output.snapshot("same","source-1"))
+            assertFalse(player.playWhenReady)
+        } finally {
+            output.attach(null)
+            player.release()
+            files.forEach { it.delete() }
+        }
+    }
+
     @Test fun nativeUnavailableFallsBackToSystem() = playWav(Engine.AAUDIO)
     @Test fun directUnavailableFallsBackToSystem() = playWav(Engine.DIRECT)
     @Test fun exoplayerBuffersAudioFromUniversalEndpoint() = playWav(Engine.TRACK)

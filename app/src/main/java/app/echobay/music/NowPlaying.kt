@@ -594,11 +594,12 @@ private class QueueGesture : NestedScrollConnection {
 
 @Composable private fun outputSnapshot(model: MusicModel, id: String): State<OutputInfo> {
     val monitor = (LocalContext.current.applicationContext as TideApp).output
-    return key(id,model.trackIndex,model.quality,model.playbackApi) {
-        val snapshot = remember { mutableStateOf(monitor.snapshot(id)) }
+    val session = model.outputSession
+    return key(id,session,model.trackIndex,model.quality,model.playbackApi) {
+        val snapshot = remember { mutableStateOf(monitor.snapshot(id,session)) }
         VisiblePolling(monitor) {
             while (true) {
-                snapshot.value = monitor.snapshot(id)
+                snapshot.value = monitor.snapshot(id,session)
                 delay(800)
             }
         }
