@@ -1,7 +1,11 @@
+@file:androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
 package app.echobay.music
 
 import androidx.media3.common.MediaItem
 import androidx.media3.common.Player
+import androidx.media3.common.Timeline
+import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.source.ShuffleOrder
 
 private val MediaItem.queueSession get() = mediaMetadata.extras?.getString("session")
 
@@ -42,15 +46,51 @@ internal fun MusicModel.removeFromQueue(index: Int, expected: Entry): QueueRemov
     return undo
 }
 
-// Called only on revocation, with the active entry known to be valid. Work
-// backwards so indexes stay valid, including duplicate recordings. No playlist
-// mutation at all when the removed service was only a member of the browser.
+// Only called on revocation, after checking that the playing row is valid.
+// Never replace the active item. Session IDs, not song IDs, distinguish repeats.
 internal fun Player.removeRevokedRows(allowed: Set<String>) {
-    var end = mediaItemCount
-    for (i in end - 1 downTo 0) {
-        if (getMediaItemAt(i).mediaId.substringBefore(':') !in allowed) continue
-        if (i + 1 < end) removeMediaItems(i + 1,end)
-        end = i
+    val old = currentTimeline
+    val window = Timeline.Window()
+    fun item(i: Int) = old.getWindow(i,window).mediaItem
+    var kept = 0
+    val newIndex = IntArray(old.windowCount) { i ->
+        if (item(i).mediaId.substringBefore(':') in allowed) kept++ else -1
     }
-    if (end > 0) removeMediaItems(0,end)
+    if (kept == newIndex.size) return
+
+    // Controller items may omit their local configuration. Only the in-process
+    // player can reinsert the original items and restore the exact shuffle order.
+    if (this !is ExoPlayer) {
+        var end = newIndex.size
+        for (i in newIndex.indices.reversed()) {
+            if (newIndex[i] < 0) continue
+            if (i + 1 < end) removeMediaItems(i + 1,end)
+            end = i
+        }
+        if (end > 0) removeMediaItems(0,end)
+        return
+    }
+
+    // With interleaved providers individual removals rebuild and publish the
+    // timeline for every other row. Edit at most one span per side instead.
+    var replaced = false
+    fun prune(range: IntRange) {
+        val start = range.firstOrNull { newIndex[it] < 0 } ?: return
+        val end = range.last { newIndex[it] < 0 }
+        val survivors = buildList {
+            for (i in start..end) if (newIndex[i] >= 0) add(item(i))
+        }
+        if (survivors.isEmpty()) removeMediaItems(start,end + 1)
+        else {
+            replaceMediaItems(start,end + 1,survivors)
+            replaced = true
+        }
+    }
+    val current = currentMediaItemIndex
+    prune(current + 1 until newIndex.size)
+    prune(0 until current)
+    if (replaced && shuffleModeEnabled) {
+        val order = old.shuffleSequence().mapNotNull { newIndex[it].takeIf { index -> index >= 0 } }
+        setShuffleOrder(ShuffleOrder.DefaultShuffleOrder(order.toIntArray(),kotlin.random.Random.nextLong()))
+    }
 }

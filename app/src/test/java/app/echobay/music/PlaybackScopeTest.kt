@@ -300,4 +300,37 @@ class PlaybackScopeTest {
         assertEquals(0,player.mediaItemCount)
         assertNull(app.queueOwner)
     }
+
+    @Test fun interleavedRemovalBoundsPlaylistUpdatesAndPreservesShuffleAndSession() {
+        model.selectMode(SourceMode.ALL)
+        val mix = model.api!!
+        val (a,b,c) = mix.sources
+        val transport = ExoPlayer.Builder(app).build()
+        try {
+            model.player = transport
+            app.bindQueue(mix)
+            val entries = List(400) { mix.media(listOf(a,b,c,b)[it % 4].scoped(song),0) }
+            transport.setMediaItems(entries,202,16000L)
+            transport.shuffleModeEnabled = true
+            val order = entries.indices.shuffled(kotlin.random.Random(14))
+            transport.setShuffleOrder(androidx.media3.exoplayer.source.ShuffleOrder.DefaultShuffleOrder(order.toIntArray(),12))
+            val expected = order.map { entries[it] }.filterNot { it.mediaId.startsWith(b.tag + ":") }
+            var changes = 0
+            transport.addListener(object : Player.Listener {
+                override fun onTimelineChanged(timeline: androidx.media3.common.Timeline,reason: Int) {
+                    if (reason == Player.TIMELINE_CHANGE_REASON_PLAYLIST_CHANGED) changes++
+                }
+            })
+            persisted(model.profiles.without(b.account))
+            model.remove(b.account,expired = true)
+            assertEquals(200,transport.mediaItemCount)
+            assertEquals(entries[202],transport.currentMediaItem)
+            assertEquals(101,transport.currentMediaItemIndex)
+            assertEquals(16000L,transport.currentPosition)
+            assertFalse(transport.playWhenReady)
+            assertTrue(transport.shuffleModeEnabled)
+            assertEquals(expected,transport.currentTimeline.shuffleSequence().map(transport::getMediaItemAt))
+            assertTrue("Playlist changes: $changes",changes in 1..3)
+        } finally { transport.release() }
+    }
 }
