@@ -111,10 +111,13 @@ private val trackIdleHeight = 6.dp
         if (!canChooseQuality && panels.lastOrNull() == PlayerPanel.QUALITY) up()
         if (song.portalRoutes.size < 2 && panels.lastOrNull() == PlayerPanel.ROUTES) up()
     }
-    val state = remember(model.playbackApi,song.id) { LyricState(model) }
+    val lyrics = model.lyricsFor(song)
+    val timed = lyrics?.timed == true && !lyrics.instrumental
+    // If timed lyrics arrive late, start at the current position before drawing.
+    val state = remember(model.playbackApi,song.id,timed) { LyricState(model) }
     val embedded by model.embedded.collectAsState()
     LaunchedEffect(model.playbackApi, song.id, embedded, model.onlineLyrics) { model.prepareSong(song) }
-    VisiblePolling(model.playbackApi, song.id, model.player, model.audible) {
+    if (timed) VisiblePolling(state, model.player, model.audible) {
         val player = model.player ?: return@VisiblePolling
         while (true) {
             val position = player.currentPosition
@@ -220,7 +223,7 @@ private val trackIdleHeight = 6.dp
                         })
                     }
                     Box(Modifier.padding(top = lyricGap + trackInset, bottom = lyricGap)) {
-                        LyricPreview(model.lyricsFor(song), state, song.duration, lyricHeight, model.fetchingLyrics) { words = true }
+                        LyricPreview(lyrics, state, song.duration, lyricHeight, model.fetchingLyrics) { words = true }
                     }
                     key(song.id,model.trackIndex,model.player,model.quality) { Progress(model, song) }
                     Row(Modifier.fillMaxWidth(.90f).height(if (compact) 62.dp else 84.dp),
@@ -305,7 +308,7 @@ private val trackIdleHeight = 6.dp
                                 SheetAction("播放线路",Icons.AutoMirrored.Rounded.AltRoute) { open(PlayerPanel.ROUTES) }
                             SheetAction("歌曲与歌手信息", Icons.Rounded.Info) { open(PlayerPanel.DETAILS) }
                             SheetAction("添加到歌单", Icons.AutoMirrored.Rounded.PlaylistAdd) { open(PlayerPanel.LISTS) }
-                            if (model.onlineLyrics && !model.fetchingLyrics && model.lyricsFor(song)?.timed != true) {
+                            if (model.onlineLyrics && !model.fetchingLyrics && lyrics?.timed != true) {
                                 SheetAction("重新匹配歌词", Icons.Rounded.Refresh) {
                                     close()
                                     model.prepareSong(song,retry = true)
