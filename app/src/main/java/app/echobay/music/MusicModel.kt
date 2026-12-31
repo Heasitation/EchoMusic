@@ -486,6 +486,7 @@ class MusicModel(application: Application) : AndroidViewModel(application), Play
     var sleepUntil by mutableLongStateOf(0)
     private var timer: Job? = null
     private var previousRetry = ""
+    private var pendingFailure: Job? = null
     internal var queueBuild: Job? = null
         private set
     private var searchPlay: Job? = null
@@ -1056,12 +1057,14 @@ class MusicModel(application: Application) : AndroidViewModel(application), Play
     }
 
     override fun onPlayerError(error: PlaybackException) {
+        // A retry can fail differently without changing the media session.
+        pendingFailure?.cancel()
         val p = player ?: return
         val key = p.currentMediaItem?.mediaMetadata?.extras?.getString("session").orEmpty()
         if (current?.portalRoutes?.isNotEmpty() == true) {
             // The playback service owns route recovery, including background playback.
             val original = app.output.playbackError(key) ?: error
-            viewModelScope.launch {
+            pendingFailure = viewModelScope.launch {
                 delay(500)
                 if (p.playerError != null && p.currentMediaItem?.mediaMetadata?.extras?.getString("session") == key) {
                     failure = original.playbackMessage(supportsQuality())
@@ -1075,7 +1078,7 @@ class MusicModel(application: Application) : AndroidViewModel(application), Play
             original.errorCode in listOf(PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED,
                 PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_TIMEOUT)) {
             previousRetry = key
-            viewModelScope.launch {
+            pendingFailure = viewModelScope.launch {
                 delay(2000)
                 if (p.playerError != null && p.currentMediaItem?.mediaMetadata?.extras?.getString("session") == key) {
                     val provider = current?.let { playbackApi?.origin(it.id) }

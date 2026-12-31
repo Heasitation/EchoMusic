@@ -6,6 +6,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.media3.common.ForwardingPlayer
+import androidx.media3.common.PlaybackException
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.test.core.app.ApplicationProvider
 import org.junit.Assert.*
@@ -88,6 +89,44 @@ class PlaybackScopeUiTest {
                 assertEquals(model.playbackApi!!.scoped(song).id,model.browsingCurrentId)
                 assertUninterrupted()
                 assertFalse(player.playWhenReady)
+            }
+        } finally { player.release() }
+    }
+
+    @Test fun lateTimeoutCannotReplaceNewerFailureOrReopenDismissedPlayer() {
+        val app = ApplicationProvider.getApplicationContext<TideApp>()
+        val model = MusicModel(app)
+        val phone = localSource(app)
+        model.api = phone
+        val song = Entry("42","测试","歌手","",null,120000,false,"FLAC","Audio",1)
+        var problem: PlaybackException? = null
+        val player = object : ForwardingPlayer(ExoPlayer.Builder(app).build()) {
+            override fun getPlayerError() = problem
+        }
+        try {
+            model.player = player
+            player.setMediaItem(phone.media(song,0))
+            model.current = song
+            model.lyricsCache.put("${phone.account.keyId}|42",Lyrics(emptyList(),"测试",true))
+            compose.setContent { MaterialTheme(colorScheme = theme) { FullPlayer(model,song) } }
+            val timeout = PlaybackException("timeout",null,PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_TIMEOUT)
+            val denied = PlaybackException("permission",null,PlaybackException.ERROR_CODE_IO_NO_PERMISSION)
+            compose.runOnIdle {
+                problem = timeout
+                model.onPlayerError(timeout)
+                assertNull(model.failure)
+                problem = denied
+                model.onPlayerError(denied)
+                assertTrue(model.expanded)
+            }
+            val message = compose.onNodeWithText(denied.playbackMessage(false))
+            message.assertIsDisplayed()
+            compose.runOnIdle { model.expanded = false }
+            org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper())
+                .idleFor(2100,java.util.concurrent.TimeUnit.MILLISECONDS)
+            compose.runOnIdle {
+                assertEquals(denied.playbackMessage(false),model.failure)
+                assertFalse(model.expanded)
             }
         } finally { player.release() }
     }
