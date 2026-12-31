@@ -20,6 +20,11 @@ class MusicModel(application: Application) : AndroidViewModel(application), Play
     private val app = application as TideApp
     var api by mutableStateOf(app.api)
         internal set
+    internal val playbackApi get() = app.queueOwner ?: api
+    private val scopedCurrent by derivedStateOf { current?.let { playbackApi?.forList(it) } }
+    internal val scopedCurrentId get() = scopedCurrent?.id
+    internal val browsingCurrentId by derivedStateOf { scopedCurrent?.let { api?.forPlayback(it)?.id } }
+
     var profiles by mutableStateOf(app.profiles)
         internal set
     internal val resources = mutableStateMapOf<String, ResourceCounts>()
@@ -340,19 +345,19 @@ class MusicModel(application: Application) : AndroidViewModel(application), Play
         fetchingLyrics = false
     }
 
-    fun infoFor(song: Entry): SongInfo {
-        val key = "${api?.account?.keyId}|${song.id}"
+    fun infoFor(song: Entry, server: Emby? = playbackApi): SongInfo {
+        val key = "${server?.account?.keyId}|${song.id}"
         return if (readyKey == key) info else details.get(key) ?: SongInfo()
     }
 
     fun lyricsFor(song: Entry): Lyrics? {
-        val key = "${api?.account?.keyId}|${song.id}"
+        val key = "${playbackApi?.account?.keyId}|${song.id}"
         return if (readyKey == key) lyric else lyricsCache.get(key)
     }
 
     fun prepareSong(song: Entry, retry: Boolean = false) {
         app.art.warm(song.artwork)
-        val server = api ?: return
+        val server = playbackApi ?: return
         val key = "${server.account.keyId}|${song.id}"
         val embeddedTag = embedded.value?.takeIf { it.owner == server.account.keyId && it.song == song.id }
         if (!retry && key == readyKey && (tags == embeddedTag || lyric?.timed == true)) return
@@ -364,7 +369,7 @@ class MusicModel(application: Application) : AndroidViewModel(application), Play
         lyric = lyricsCache.get(key)
         info = details.get(key) ?: SongInfo()
         fetchingLyrics = lyric == null
-        songJob = pageScope.launch {
+        songJob = viewModelScope.launch {
             val provider = server.origin(song.id)
             val id = server.raw(song.id)
             val metadata = async {
@@ -454,9 +459,9 @@ class MusicModel(application: Application) : AndroidViewModel(application), Play
         }
     }
 
-    fun supportsQuality(song: Entry? = current): Boolean {
-        val server = api ?: return false
-        if (song == null) return server.leaves.any { it.local == null && !it.account.portalMusic }
+    fun supportsQuality(song: Entry? = current, server: Emby? = playbackApi): Boolean {
+        if (server == null) return false
+        if (song == null) return (api ?: server).leaves.any { it.local == null && !it.account.portalMusic }
         val source = if (server.sources.isEmpty()) server else server.routes[song.id.substringBefore(':')] ?: return false
         return source.local == null && !source.account.portalMusic
     }
@@ -470,7 +475,8 @@ class MusicModel(application: Application) : AndroidViewModel(application), Play
     var sleepUntil by mutableLongStateOf(0)
     private var timer: Job? = null
     private var previousRetry = ""
-    private var queueBuild: Job? = null
+    internal var queueBuild: Job? = null
+        private set
     private var searchPlay: Job? = null
     internal val libraryChanges = mutableMapOf<String,Int>()
     internal var libraryVersion = 0
@@ -525,7 +531,9 @@ class MusicModel(application: Application) : AndroidViewModel(application), Play
         val next = profiles.replaceLines(account,lines)
         if (next == profiles) return true
         val server = api
-        val provider = server?.leaves?.firstOrNull { it.account.keyId == account.keyId }
+        val owner = playbackApi
+        val provider = server?.leaves?.firstOrNull { it.account == account }
+        val playingProvider = owner?.leaves?.firstOrNull { it.account == account }
         val changed = account.endpoint != (lines.selected ?: account.base)
         try {
             app.store(next,server)
@@ -534,18 +542,19 @@ class MusicModel(application: Application) : AndroidViewModel(application), Play
             return false
         }
         provider?.applyLines(lines)
+        if (playingProvider !== provider) playingProvider?.applyLines(lines)
         profiles = next
         if (changed) {
             resourceScans.forget(account.keyId)
             countedAt.remove(account.keyId)
             countErrors.remove(account.keyId)
             refreshCounts()
-            if (provider != null) {
+            if (provider != null) revision++
+            if (playingProvider != null) {
                 app.buffer.clear(null)
-                revision++
                 val p = player
                 val song = current
-                if (p != null && song != null && server.origin(song.id) === provider &&
+                if (p != null && song != null && owner.origin(song.id) === playingProvider &&
                     p.playbackState != Player.STATE_ENDED) {
                     // Keep the same queue, position, shuffle order and playWhenReady.
                     p.stop()
@@ -568,7 +577,8 @@ class MusicModel(application: Application) : AndroidViewModel(application), Play
                     return false
             } else if (player?.isPlaying == true) return false
             val best = result.best(account.endpoint, excludeCurrent = failedSession != null) ?: return false
-            if (best == account.endpoint || account !in profiles.saved || api?.leaves?.contains(provider) != true) return false
+            val owner = if (failedSession == null) api else playbackApi
+            if (best == account.endpoint || account !in profiles.saved || owner?.leaves?.contains(provider) != true) return false
             val next = account.lines.copy(serverId = result.serverId,selected = best.takeUnless { it == account.base })
             return saveLines(account, next)
         } finally { testingLines.remove(account.keyId) }
@@ -591,8 +601,7 @@ class MusicModel(application: Application) : AndroidViewModel(application), Play
     internal fun saveAggregate(selected: Set<String>): Boolean {
         val next = profiles.withAggregate(selected)
         if (next == profiles) return true
-        // Persist the selection before resetting any queue. A locked keystore
-        // must leave playback intact, as must editing from a single service.
+        if (api?.account?.mode == SourceMode.ALL) return updateProfiles(next,SourceMode.ALL)
         try {
             app.store(next,api)
         } catch (_: Exception) {
@@ -600,7 +609,7 @@ class MusicModel(application: Application) : AndroidViewModel(application), Play
             return false
         }
         profiles = next
-        return api?.account?.mode != SourceMode.ALL || updateProfiles(next,SourceMode.ALL)
+        return true
     }
 
     fun remove(account: Account, expired: Boolean = false) {
@@ -630,12 +639,59 @@ class MusicModel(application: Application) : AndroidViewModel(application), Play
         }
     }
 
+    private fun Emby.authorized(next: Profiles) = leaves.all {
+        if (it.local == null) it.account in next.saved else app.canReadSongs()
+    }
+
+    // Browsing filters never enter this path. Only revoke actual credentials
+    // (including a replaced login) or phone access, never a hidden membership.
+    private fun retainPlayback(next: Profiles): Boolean {
+        val owner = app.queueOwner ?: return true
+        if (owner.authorized(next)) return true
+        val live = app.controls.player ?: player ?: return false
+        val active = live.currentMediaItem ?: return false
+        val remaining = owner.sources.filter { it.authorized(next) }
+        if (remaining.none { it.tag == active.mediaId.substringBefore(':') }) return false
+
+        // Keep namespaced IDs even for a single remaining service. Reuse its
+        // existing connection and active HLS sessions, never the removed login.
+        val retained = combine(remaining).apply { applyLabels(next) }
+        synchronized(owner.hlsOwners) {
+            owner.hlsOwners.forEach { (session, account) ->
+                if (remaining.any { it.account.keyId == account.keyId }) retained.hlsOwners[session] = account
+            }
+        }
+        val previousSize = live.mediaItemCount
+        live.removeRevokedRows(retained.routes.keys)
+        if (previousSize != live.mediaItemCount) {
+            queue = QueueRows(live.currentTimeline)
+            trackIndex = live.currentMediaItemIndex
+        }
+        app.embedded.value = app.embedded.value?.takeIf { it.song == active.mediaId }
+            ?.copy(owner = retained.account.keyId)
+        app.bindQueue(retained)
+        app.controls.onRoutesPruned?.invoke(retained)
+        app.controls.checkpoint(live)
+        app.widgets.refresh()
+        return true
+    }
+
     private fun updateProfiles(next: Profiles, mode: SourceMode = SourceMode.SERVER): Boolean {
         val selected = app.source(next,mode)
         val switch = api?.account != selected?.account || api?.leaves?.map { it.account } != selected?.leaves?.map { it.account }
-        if (switch) {
+        try { app.store(next, if (switch) selected else api) }
+        catch (e: Exception) {
+            loginError = "F06 · 保存服务失败，请解锁手机后重试"
+            toast(loginError!!)
+            return false
+        }
+        // Aggregate visibility is a browse filter, not authorization. A hidden
+        // owner may later be revoked without the visible sources changing.
+        if (!retainPlayback(next)) {
             queueBuild?.cancel()
-            player?.run { stop(); clearMediaItems() }
+            (app.controls.player ?: player)?.run { stop(); clearMediaItems() }
+            app.bindQueue(null)
+            app.widgets.refresh()
             sleep(0)
             expanded = false
             current = null
@@ -644,8 +700,18 @@ class MusicModel(application: Application) : AndroidViewModel(application), Play
             queue = emptyList()
             previousRetry = ""
             failure = null
-            lyricsCache.evictAll()
             app.embedded.value = null
+            app.buffer.clear(null)
+            resetSong()
+            toast("播放来源已失效，已停止播放")
+        }
+        if (profiles.saved.any { it !in next.saved }) {
+            lyricsCache.evictAll()
+            details.evictAll()
+            app.art.clear()
+            app.imageLoader.memoryCache?.clear()
+        }
+        if (switch) {
             pageJob.cancel()
             pageJob = SupervisorJob(viewModelScope.coroutineContext[Job])
             pages.evictAll()
@@ -654,20 +720,10 @@ class MusicModel(application: Application) : AndroidViewModel(application), Play
             chartTime = 0L
             matching = null
             missed = null
-            app.art.clear()
-            app.buffer.clear(null)
-            resetSong()
             discoveryJob?.cancel()
             candidates = null
             discovery = Discovery()
             lastDay = java.time.LocalDate.MIN
-            app.imageLoader.memoryCache?.clear()
-        }
-        try { app.store(next, if (switch) selected else api) }
-        catch (e: Exception) {
-            loginError = "F06 · 保存服务失败，请解锁手机后重试"
-            toast(loginError!!)
-            return false
         }
         profiles.saved.filter { it !in next.saved }.forEach {
             resourceScans.forget(it.keyId)
@@ -764,19 +820,22 @@ class MusicModel(application: Application) : AndroidViewModel(application), Play
         }
     }
 
-    fun favorite(song: Entry): Boolean {
-        val server = api ?: return song.favorite
+    fun favorite(song: Entry, server: Emby? = api): Boolean {
+        if (server == null) return song.favorite
         val key = if (song.type == "Playlist") Kind.SAVED_PLAYLISTS else Kind.FAVORITES
-        return favorites.value(server,song) ?: pages.get(Query(key))?.knownFavorite(song.id) ?: song.favorite
+        val id = if (server === api) song.id else api?.forPlayback(server.forList(song))?.id
+        return favorites.value(server,song) ?: id?.let { pages.get(Query(key))?.knownFavorite(it) } ?: song.favorite
     }
 
-    fun toggleFavorite(song: Entry) {
-        val server = api ?: return
-        favorites.put(server,song,!favorite(song))
+    fun toggleFavorite(song: Entry, server: Emby? = api) {
+        if (server == null) return
+        favorites.put(server,song,!favorite(song,server))
         val kind = if (song.type == "Playlist") Kind.SAVED_PLAYLISTS else Kind.FAVORITES
-        val list = page(Query(kind))
-        list.updateFavorites(this,server)
-        if (list.hydrated) save(list)
+        api?.let { browser ->
+            val list = page(Query(kind))
+            list.updateFavorites(this,browser)
+            if (list.hydrated) save(list)
+        }
         syncFavorites()
         if (server.origin(song.id).local != null) revision++
     }
@@ -828,9 +887,12 @@ class MusicModel(application: Application) : AndroidViewModel(application), Play
             else -> QueueMode.current(false,p.repeatMode)
         }
         // Once the service has started playing, closing the activity must not
-        // cancel the remaining rows. Source switches still cancel queueBuild.
+        // cancel the remaining rows. Browsing a different library also leaves
+        // this explicit play request intact while the login remains valid.
         val serviceBuild = items.size >= LARGE_QUEUE && target !== p
-        val scope = if (serviceBuild) app.work else pageScope
+        val original = target.currentMediaItem
+        val intention = target.playWhenReady
+        val scope = if (serviceBuild) app.work else viewModelScope
         queueBuild = scope.launch {
             val rows = if (items.size < 100) items.takeIf { list -> list.all { it.type == "Audio" } }
                 else withContext(Dispatchers.Default) {
@@ -838,10 +900,17 @@ class MusicModel(application: Application) : AndroidViewModel(application), Play
                 }
             if (rows == null) return@launch
             var handedOff = false
-            target.startQueue(server,rows,index,bitrate,mode,started = { handedOff = true }) {
-                if (serviceBuild) app.api === server && target === app.controls.player &&
-                    (handedOff || (viewModelScope.isActive && player === p))
-                else server === api && player === p && (target === p || target === app.controls.player)
+            target.startQueue(server,rows,index,bitrate,mode,beforeSet = {
+                app.bindQueue(server)
+                handedOff = true
+            }) {
+                // A browse switch alone doesn't supersede a request. A subsequent
+                // pause or skip while we built the first window does.
+                val validOwner = if (handedOff) app.queueOwner === server else
+                    (server === api || server.authorized(profiles)) && target.currentMediaItem == original &&
+                        target.playWhenReady == intention
+                validOwner && (target === p || target === app.controls.player) &&
+                    ((serviceBuild && handedOff) || (viewModelScope.isActive && player === p))
             }
         }
     }
@@ -850,8 +919,15 @@ class MusicModel(application: Application) : AndroidViewModel(application), Play
         if (song.type != "Audio") return
         val p = player ?: return
         if (current == null) { play(listOf(song), 0); return }
+        val owner = playbackApi ?: return
+        val browser = api ?: return
+        val row = if (owner === browser) song else owner.forPlayback(browser.forList(song))
+        if (row == null) {
+            toast("这首歌的来源不在当前队列中，请直接点播")
+            return
+        }
         if (p.shuffleModeEnabled || p.repeatMode == Player.REPEAT_MODE_ONE) p.useMode(QueueMode.ORDER)
-        p.addMediaItem(p.currentMediaItemIndex + 1, api?.media(song, quality) ?: return)
+        p.addMediaItem(p.currentMediaItemIndex + 1, owner.media(row, quality))
         toast("已设为下一首")
     }
 
@@ -877,14 +953,14 @@ class MusicModel(application: Application) : AndroidViewModel(application), Play
     }
 
     fun canTranscode(): Boolean {
-        val source = api ?: return false
-        val song = current ?: return source.leaves.any { it.local == null && !it.account.portalMusic && it.account.canTranscodeAudio }
+        val source = playbackApi ?: return false
+        val song = current ?: return (api ?: source).leaves.any { it.local == null && !it.account.portalMusic && it.account.canTranscodeAudio }
         return supportsQuality(song) && source.origin(song.id).account.canTranscodeAudio
     }
 
     fun selectPortalRoute(id: String) {
         val p = player ?: return
-        val server = api ?: return
+        val server = playbackApi ?: return
         val song = p.currentMediaItem?.entry() ?: return
         if (song.portalRoutes.isEmpty() || (id.isNotEmpty() && song.portalRoutes.none { it.id == id })) return
         val index = p.currentMediaItemIndex
@@ -902,7 +978,7 @@ class MusicModel(application: Application) : AndroidViewModel(application), Play
                 (value !in aacRates || !canTranscode()))) return
         val building = queueBuild
         if (building?.isActive == true) {
-            pageScope.launch {
+            viewModelScope.launch {
                 building.join()
                 if (queueBuild === building && !building.isCancelled) changeQuality(value)
             }
@@ -911,16 +987,16 @@ class MusicModel(application: Application) : AndroidViewModel(application), Play
         if (quality == value && player?.playerError == null) return
         quality = value
         app.prefs.edit().putInt("quality", value).apply()
-        val server = api ?: return
+        val server = playbackApi ?: return
         val p = player ?: return
         if (queue.isEmpty() || server.local != null) return
         val snapshot = queue
         queueBuild?.cancel()
-        queueBuild = pageScope.launch {
+        queueBuild = viewModelScope.launch {
             val media = withContext(Dispatchers.Default) {
                 snapshot.map { ensureActive(); server.media(it,value) }
             }
-            if (server !== api || player !== p || snapshot !== queue || !supportsQuality()) return@launch
+            if (server !== playbackApi || player !== p || snapshot !== queue || !supportsQuality()) return@launch
             val start = p.playWhenReady || p.playerError != null
             failure = null
             p.setMediaItems(media, trackIndex, p.currentPosition)
@@ -944,10 +1020,10 @@ class MusicModel(application: Application) : AndroidViewModel(application), Play
     }
 
     private fun sync(p: Player, rebuild: Boolean) {
-        if (api == null) return
+        val owner = playbackApi ?: return
         if (rebuild) queue = QueueRows(p.currentTimeline)
         val song = p.currentMediaItem?.entry()
-        if (song?.id != current?.id) {
+        if (song?.id != current?.id || (song != null && readyKey != "${owner.account.keyId}|${song.id}")) {
             if (song != null) prepareSong(song) else resetSong()
         }
         current = song
@@ -984,7 +1060,7 @@ class MusicModel(application: Application) : AndroidViewModel(application), Play
             viewModelScope.launch {
                 delay(2000)
                 if (p.playerError != null && p.currentMediaItem?.mediaMetadata?.extras?.getString("session") == key) {
-                    val provider = current?.let { api?.origin(it.id) }
+                    val provider = current?.let { playbackApi?.origin(it.id) }
                     if (provider != null && p.playWhenReady && chooseAutomaticLine(provider,key)) return@launch
                     if (p.playerError != null && p.currentMediaItem?.mediaMetadata?.extras?.getString("session") == key) {
                         failure = original.playbackMessage(supportsQuality())

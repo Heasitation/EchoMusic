@@ -351,7 +351,7 @@ internal class QueueCache(private val app: TideApp, private val client: OkHttpCl
         var failed: Plan? = null
         combine(events,links,changes) { _,link,_ ->
             val current = player.currentMediaItem?.mediaMetadata?.extras?.getString("session")
-            val account = app.api?.account
+            val account = app.playbackApi?.account
             val allowed = current != null && account != null && current != pausedFor &&
                 state.value.limitMb > 0 && android.os.SystemClock.elapsedRealtime() >= lowUntil &&
                 link.permits(options.value.wifiOnly) && canWarmNext(player.isPlaying,player.isLoading,
@@ -366,7 +366,7 @@ internal class QueueCache(private val app: TideApp, private val client: OkHttpCl
             val next = plan.next ?: return@collectLatest
             if (!plan.allowed || plan == failed || next.session in status.value.ready) return@collectLatest
             delay(350)
-            if (generation != plan.generation || plan.owner != app.api?.account?.keyId ||
+            if (generation != plan.generation || plan.owner != app.playbackApi?.account?.keyId ||
                 plan.link != links.value || !player.isPlaying || player.isLoading ||
                 next != upcoming(player,1).singleOrNull()) return@collectLatest
             status.update { it.copy(loading = next.session) }

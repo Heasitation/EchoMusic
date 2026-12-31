@@ -82,13 +82,12 @@ class SongInfo(val item: JSONObject = JSONObject(), val artist: JSONObject? = nu
     }
 }
 
-@Composable internal fun SongSize(model: MusicModel, song: Entry) {
-    val server = model.api
-    val known = model.infoFor(song).sizeLabel(song)
-    val playing = model.current?.id == song.id
+@Composable internal fun SongSize(model: MusicModel, song: Entry, server: Emby? = model.api) {
+    val known = model.infoFor(song,server).sizeLabel(song)
+    val playing = if (server === model.playbackApi) model.current?.id == song.id else model.browsingCurrentId == song.id
     var fetched by remember(server,song.id) { mutableStateOf<String?>(null) }
     LaunchedEffect(server,song.id,playing,known) {
-        if (server != null && !playing && known == "未知" && model.supportsQuality(song)) {
+        if (server != null && !playing && known == "未知" && model.supportsQuality(song,server)) {
             val item = server.origin(song.id).metadata(server.raw(song.id)) ?: return@LaunchedEffect
             fetched = SongInfo(item).sizeLabel(song)
         }
@@ -109,7 +108,7 @@ class SongInfo(val item: JSONObject = JSONObject(), val artist: JSONObject? = nu
                 Line(song.artist,15,Soft)
             }
         }
-        model.api?.takeIf { it.sources.isNotEmpty() }?.let {
+        model.playbackApi?.takeIf { it.sources.isNotEmpty() }?.let {
             Line("来源　" + it.label(song.id), 14, Accent)
         }
         info.rows(song, lyrics).filterNot { it.key == "文件大小" && it.value == "未知" }.forEach { (label,value) ->
@@ -121,7 +120,9 @@ class SongInfo(val item: JSONObject = JSONObject(), val artist: JSONObject? = nu
         val artist = info.artist
         if (artist != null && artist.field("Name").isNotEmpty()) {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                model.api?.let { info.photo(it.origin(song.id)) }?.let { Cover(it, Modifier.size(46.dp), circular = true) }
+                model.playbackApi?.origin(song.id)?.let { provider ->
+                    info.photo(provider)?.let { artist -> artist.copy(artwork = artist.artwork?.let(provider::coverUrl)) }
+                }?.let { Cover(it, Modifier.size(46.dp), circular = true) }
                 Column(Modifier.padding(start = 12.dp)) {
                     Line(artist.field("Name"),18,bold = true)
                     if (artist.optInt("SongCount") > 0) Line("${artist.optInt("SongCount")} 首歌曲",14,Soft)

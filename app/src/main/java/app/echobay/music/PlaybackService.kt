@@ -62,7 +62,7 @@ fun Emby.media(song: Entry, quality: Int, pinned: String = "", skip: Set<String>
         putBoolean("autoOriginal",original)
     }
     val metadata = MediaMetadata.Builder().setTitle(song.title).setArtist(song.artist)
-        .setAlbumTitle(song.album).setArtworkUri(song.artwork?.let(Uri::parse))
+        .setAlbumTitle(song.album).setArtworkUri(song.artwork?.let { Uri.parse(coverUrl(it)) })
         .setMediaType(MediaMetadata.MEDIA_TYPE_MUSIC).setIsPlayable(true).setExtras(extras).build()
     return MediaItem.Builder().setMediaId(song.id).setMediaMetadata(metadata)
         .setUri(uri).build()
@@ -126,7 +126,7 @@ class PlaybackService : MediaSessionService(), Player.Listener {
         network.start()
         val source = DefaultDataSource.Factory(this, OkHttpDataSource.Factory(app.client))
         player = ExoPlayer.Builder(this, app.output.renderers(this))
-            .setMediaSourceFactory(DefaultMediaSourceFactory(DefaultDataSource.Factory(this, app.buffer.playback { app.api?.account?.keyId.orEmpty() }))
+            .setMediaSourceFactory(DefaultMediaSourceFactory(DefaultDataSource.Factory(this, app.buffer.playback { app.playbackApi?.account?.keyId.orEmpty() }))
                 .setLoadErrorHandlingPolicy(PlaybackRetry()))
             .setAudioAttributes(AudioAttributes.Builder().setUsage(C.USAGE_MEDIA)
                 .setContentType(C.AUDIO_CONTENT_TYPE_MUSIC)
@@ -145,6 +145,12 @@ class PlaybackService : MediaSessionService(), Player.Listener {
             .setBitmapLoader(CacheBitmapLoader(DataSourceBitmapLoader(DataSourceBitmapLoader.DEFAULT_EXECUTOR_SERVICE.get(), source)))
             .build()
         app.widgets.lyricPresenceChanged = ::followLyrics
+        app.controls.onRoutesPruned = { retained ->
+            // The active item did not transition. Keep reporting and timed
+            // lyrics attached to the remaining routes without a new Start.
+            reporting = retained
+            followLyrics()
+        }
         app.controls.bind(player)
         scope.launch { app.buffer.follow(player,network.link) }
         scope.launch {
@@ -201,7 +207,7 @@ class PlaybackService : MediaSessionService(), Player.Listener {
         app.embedded.value = null
         app.songLyrics.offset = 0L
         active = mediaItem
-        reporting = app.api
+        reporting = app.playbackApi
         followLyrics()
         startIfPlaying()
     }
@@ -222,7 +228,7 @@ class PlaybackService : MediaSessionService(), Player.Listener {
         lyricJob = scope.launch {
             var requested = false
             var lastTag: Embedded? = null
-            while (isActive && active == item && player.isPlaying && app.api === server) {
+            while (isActive && active == item && player.isPlaying && app.playbackApi === server) {
                 val project = notification || (vehicle && app.output.bluetoothActive())
                 val needed = project || overlay || app.widgets.hasLyrics
                 val lyrics = app.songLyrics.cache.get(key)
@@ -315,11 +321,11 @@ class PlaybackService : MediaSessionService(), Player.Listener {
         val song = item.entry()
         val skip = extras.getStringArrayList("ccSkipped").orEmpty().toSet() + failed
         if (song.portalRoutes.none { it.id !in skip }) return false
-        val provider = app.api ?: return false
+        val provider = app.playbackApi ?: return false
         val index = player.currentMediaItemIndex
         scope.launch {
             val position = player.recoveryPosition(error,item,index) ?: return@launch
-            if (app.api !== provider) return@launch
+            if (app.playbackApi !== provider) return@launch
             player.replaceMediaItem(index,provider.media(song,extras.getInt("quality"),skip = skip))
             player.seekTo(index,position)
             player.prepare()
@@ -336,14 +342,14 @@ class PlaybackService : MediaSessionService(), Player.Listener {
                 PlaybackException.ERROR_CODE_PARSING_CONTAINER_UNSUPPORTED)) return false
         val item = player.currentMediaItem ?: return false
         if (item.mediaMetadata.extras?.getBoolean("autoOriginal") != true) return false
-        val api = app.api ?: return false
+        val api = app.playbackApi ?: return false
         val song = item.entry()
         val source = if (api.sources.isEmpty()) api else api.routes[song.id.substringBefore(':')] ?: return false
         if (source.local != null || source.account.portalMusic || !source.account.canTranscodeAudio) return false
         val index = player.currentMediaItemIndex
         scope.launch {
             val position = player.recoveryPosition(error,item,index) ?: return@launch
-            if (app.api !== api) return@launch
+            if (app.playbackApi !== api) return@launch
             player.replaceMediaItem(index,api.media(song,320000))
             player.seekTo(index,position)
             player.prepare()
@@ -357,10 +363,10 @@ class PlaybackService : MediaSessionService(), Player.Listener {
         if (network.link.value.validated || !item.isNetworkAudio || !player.playWhenReady ||
             !error.connectionFailure() || retriedSession == key) return false
         reconnect?.cancel()
-        val provider = app.api
+        val provider = app.playbackApi
         reconnect = scope.launch {
             if (!network.link.awaitStableLink() || !network.link.value.validated || player.playerError !== error || player.currentMediaItem != item ||
-                !player.playWhenReady || provider !== app.api) return@launch
+                !player.playWhenReady || provider !== app.playbackApi) return@launch
             retriedSession = key
             // Keep current position (including seek), URI, selected quality and order.
             player.prepare()
@@ -400,6 +406,7 @@ class PlaybackService : MediaSessionService(), Player.Listener {
         app.widgets.lyricPresenceChanged = null
         app.widgets.showLyrics(null)
         floating.hide()
+        app.controls.onRoutesPruned = null
         app.controls.bind(null)
         player.removeListener(this)
         session.release()

@@ -4,6 +4,7 @@ import kotlinx.coroutines.*
 import kotlinx.coroutines.sync.withPermit
 import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrl
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import java.util.UUID
 
 enum class SourceMode { SERVER, ALL, PHONE }
@@ -33,6 +34,12 @@ internal fun Emby.origin(id: String): Emby = if (sources.isEmpty()) this
     else routes[id.substringBefore(':')] ?: throw ApiFailure(Issue("S01","来源已移除，请刷新音乐库"))
 internal fun Emby.raw(id: String) = if (sources.isEmpty()) id else id.substringAfter(':')
 internal fun Emby.mark(url: HttpUrl) = url.newBuilder().setQueryParameter(ROUTE, tag).build().toString()
+internal fun Emby.provider(tag: String) = if (sources.isEmpty()) takeIf { it.tag == tag } else routes[tag]
+internal fun Emby.coverUrl(url: String): String {
+    if (local != null || sources.isNotEmpty()) return url
+    val http = url.toHttpUrlOrNull() ?: return url
+    return if (http.queryParameter(ROUTE) == null) mark(http) else url
+}
 internal fun Emby.scoped(row: Entry) = row.copy(
     id = "$tag:${row.id}",
     albumId = row.albumId.takeIf(String::isNotEmpty)?.let { "$tag:$it" }.orEmpty(),
@@ -46,9 +53,12 @@ internal fun Emby.label(id: String): String {
 
 internal fun Emby.authFor(url: HttpUrl): Account? {
     if (local != null) return null
-    if (sources.isEmpty()) return account
     val tag = url.queryParameter(ROUTE)
-    if (tag != null) return routes[tag]?.takeIf { it.local == null }?.account
+    if (tag != null) return provider(tag)?.takeIf { it.local == null }?.account
+    if (sources.isEmpty()) return account.takeUnless {
+        val user = url.queryParameter("UserId")
+        user != null && user != it.user
+    }
     // HLS relative segments may omit the master's query parameters.
     url.queryParameter("PlaySessionId")?.let { session ->
         hlsOwners[session]?.let { owner -> return sources.firstOrNull { it.account.keyId == owner.keyId }?.account }

@@ -5,6 +5,9 @@ import android.content.Context
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import android.util.Base64
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import coil.ImageLoader
 import coil.ImageLoaderFactory
 import kotlinx.coroutines.*
@@ -24,6 +27,36 @@ class TideApp : Application(), ImageLoaderFactory {
     } }
     @Volatile var api: Emby? = null
         private set
+    // The live timeline owns its original ID namespace, routes and HLS sessions.
+    // Browsing another library must not reinterpret those IDs under another login.
+    internal var queueOwner by mutableStateOf<Emby?>(null)
+        private set
+    internal val playbackApi get() = queueOwner ?: api
+
+    // A future explicit Play must read the archive in the same namespace,
+    // even after process death. Persist only ordered, opaque service tags.
+    // Never reconstruct an absent account or save media URLs or credentials.
+    internal fun bindQueue(owner: Emby?) {
+        if (queueOwner === owner) return
+        queueOwner = owner
+        val route = owner?.let {
+            it.account.mode.name + "|" + it.leaves.joinToString("|") { source -> source.tag }
+        }
+        prefs.edit().putString("queue.source",route).apply()
+    }
+
+    internal fun savedQueueSource(): Emby? {
+        val parts = prefs.getString("queue.source",null)?.split('|') ?: return null
+        val available = profiles.saved.map(::Emby).toMutableList()
+        if (canReadSongs() && prefs.getBoolean("phone.enabled",false)) available.add(localSource(this))
+        val sources = available.associateBy { it.tag }
+        val leaves = parts.drop(1).map { sources[it] ?: return null }
+        if (leaves.isEmpty() || leaves.distinct().size != leaves.size) return null
+        val restored = if (parts.first() == SourceMode.ALL.name) combine(leaves).also { it.applyLabels(profiles) }
+            else leaves.singleOrNull()?.takeIf { it.account.mode.name == parts.first() } ?: return null
+        return api?.takeIf { it.account == restored.account } ?: restored
+    }
+
     var profiles = Profiles()
         private set
     val client by lazy { Network.routedClient({
@@ -34,7 +67,13 @@ class TideApp : Application(), ImageLoaderFactory {
             caps?.hasTransport(android.net.NetworkCapabilities.TRANSPORT_CELLULAR) == true -> "cellular"
             else -> "other"
         }
-    }) { url -> api?.authFor(url) } }
+    }) { url -> playbackApi?.authFor(url) } }
+    // The player and the browser can display different users' covers on the same host.
+    internal val coverClient by lazy { Network.routedClient { url ->
+        val tag = url.queryParameter(ROUTE)
+        if (tag == null) api?.authFor(url)
+        else (api?.provider(tag) ?: queueOwner?.provider(tag))?.account
+    } }
     val library by lazy { LibraryCache(java.io.File(cacheDir,"shelves"),java.io.File(noBackupFilesDir,"music-index"),::key) }
     internal val userLists by lazy { UserLists(java.io.File(noBackupFilesDir,"user-lists"), ::key) }
     internal val widgets by lazy { MusicWidgets(this) }
@@ -63,6 +102,7 @@ class TideApp : Application(), ImageLoaderFactory {
         }.getOrDefault(Profiles())
         val mode = runCatching { SourceMode.valueOf(prefs.getString("source",null).orEmpty()) }.getOrDefault(SourceMode.SERVER)
         api = source(profiles, mode)
+        queueOwner = savedQueueSource()
     }
 
     internal fun source(profiles: Profiles, mode: SourceMode): Emby? {
@@ -97,6 +137,7 @@ class TideApp : Application(), ImageLoaderFactory {
         edit.apply()
         profiles = next
         selected?.applyLabels(next)
+        queueOwner?.takeUnless { it === selected }?.applyLabels(next)
         api = selected
         widgets.refresh()
     }
@@ -120,7 +161,7 @@ class TideApp : Application(), ImageLoaderFactory {
         }
     }
 
-    override fun newImageLoader() = ImageLoader.Builder(this).okHttpClient(client)
+    override fun newImageLoader() = ImageLoader.Builder(this).okHttpClient(coverClient)
         .diskCache { coil.disk.DiskCache.Builder().directory(java.io.File(cacheDir, "covers"))
             .maxSizeBytes(80L * 1024 * 1024).build() }.build()
 }

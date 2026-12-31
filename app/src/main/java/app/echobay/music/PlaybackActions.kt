@@ -106,6 +106,7 @@ internal class PlaybackActions(private val app: TideApp) : Player.Listener {
     }
 
     var changed: () -> Unit = {}
+    var onRoutesPruned: ((Emby) -> Unit)? = null
 
     fun bind(value: Player?) {
         player?.let { checkpoint(it); it.removeListener(this) }
@@ -116,7 +117,7 @@ internal class PlaybackActions(private val app: TideApp) : Player.Listener {
     }
 
     fun checkpoint(value: Player) {
-        val owner = app.api?.account?.keyId ?: return
+        val owner = app.playbackApi?.account?.keyId ?: return
         val state = value.resumeWindow() ?: return
         val cursor = value.currentMediaItemIndex
         if (changedQueue || archivedOwner != owner) {
@@ -182,7 +183,9 @@ internal class PlaybackActions(private val app: TideApp) : Player.Listener {
         if (action == PlaybackAction.PAUSE && live == null) return true
         if (action != PlaybackAction.FAVORITES && (action != PlaybackAction.PLAY || live?.currentMediaItem != null))
             return live?.transport(action) == true
-        val api = app.api ?: return false
+        val favorites = action == PlaybackAction.FAVORITES
+        fun source() = if (favorites) app.api else app.playbackApi
+        val api = source() ?: return false
         val oldItem = live?.currentMediaItem
         val snapshot = if (action == PlaybackAction.FAVORITES) {
             val rows = api.load(Query(Kind.FAVORITES),limit = 100).items
@@ -194,10 +197,10 @@ internal class PlaybackActions(private val app: TideApp) : Player.Listener {
             app.library.restoreQueue(api.account.keyId) ?: return false
         }
         currentCoroutineContext().ensureActive()
-        if (app.api !== api || snapshot.cursor !in snapshot.items.indices) return false
+        if (source() !== api || snapshot.cursor !in snapshot.items.indices) return false
         val quality = app.prefs.getInt("quality",AUTO_QUALITY)
         suspend fun start(p: Player): Boolean {
-            if (app.api !== api || player?.currentMediaItem != oldItem) return false
+            if (source() !== api || player?.currentMediaItem != oldItem) return false
             val mode = QueueMode.entries.firstOrNull { it.name == snapshot.mode } ?: QueueMode.ORDER
             // A routine timeout or pause may stop a cold start, but must not
             // truncate the rest of a queue whose first window is already playing.
@@ -206,16 +209,18 @@ internal class PlaybackActions(private val app: TideApp) : Player.Listener {
                 val build = app.work.launch {
                     try {
                         p.startQueue(api,snapshot.items,snapshot.cursor,quality,mode,snapshot.positionMs.coerceAtLeast(0),
-                            started = { started.complete(true) },restoredOrder = snapshot.shuffleOrder) {
-                            app.api === api && player === p && (started.isCompleted || p.currentMediaItem == oldItem)
+                            started = { started.complete(true) },restoredOrder = snapshot.shuffleOrder,
+                            beforeSet = { app.bindQueue(api) }) {
+                            player === p && if (started.isCompleted) app.queueOwner === api
+                                else source() === api && p.currentMediaItem == oldItem
                         }
                     } finally { started.complete(false) }
                 }
                 return try { started.await() } finally { if (!started.isCompleted) build.cancel() }
             }
             return p.startQueue(api,snapshot.items,snapshot.cursor,quality,mode,snapshot.positionMs.coerceAtLeast(0),
-                restoredOrder = snapshot.shuffleOrder) {
-                app.api === api
+                restoredOrder = snapshot.shuffleOrder,beforeSet = { app.bindQueue(api) }) {
+                source() === api
             }
         }
         player?.let { return start(it) }

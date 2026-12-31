@@ -197,7 +197,7 @@ private class SearchView {
                         val song = songs[group.start + offset]
                         val src = sources.first { it.tag == song.id.substringBefore(':') }
                         val options = variants[song.id]
-                        val current = model.current?.let { active.forList(it).id }
+                        val current = model.scopedCurrentId
                         val playing = song.id == current || options?.any { it.id == current } == true
                         val display = active.forPlayback(song) ?: if (src.local != null) song else song.copy(artwork = null)
                         SongRow(display,playing,{ play(song) },profiles.label(src.account),model.audible,owner = src) {

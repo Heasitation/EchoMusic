@@ -111,10 +111,10 @@ private val trackIdleHeight = 6.dp
         if (!canChooseQuality && panels.lastOrNull() == PlayerPanel.QUALITY) up()
         if (song.portalRoutes.size < 2 && panels.lastOrNull() == PlayerPanel.ROUTES) up()
     }
-    val state = remember(song.id) { LyricState(model) }
+    val state = remember(model.playbackApi,song.id) { LyricState(model) }
     val embedded by model.embedded.collectAsState()
-    LaunchedEffect(song.id, embedded, model.onlineLyrics) { model.prepareSong(song) }
-    VisiblePolling(song.id, model.player, model.audible) {
+    LaunchedEffect(model.playbackApi, song.id, embedded, model.onlineLyrics) { model.prepareSong(song) }
+    VisiblePolling(model.playbackApi, song.id, model.player, model.audible) {
         val player = model.player ?: return@VisiblePolling
         while (true) {
             val position = player.currentPosition
@@ -206,9 +206,9 @@ private val trackIdleHeight = 6.dp
                                     modifier = Modifier.basicMarquee(iterations = 2,initialDelayMillis = 2600))
                             }
                         }
-                        val liked = model.favorite(song)
+                        val liked = model.favorite(song,model.playbackApi)
                         Glyph(if (liked) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder,
-                            if (liked) "取消收藏" else "收藏", if (liked) Accent else White, 28) { model.toggleFavorite(song) }
+                            if (liked) "取消收藏" else "收藏", if (liked) Accent else White, 28) { model.toggleFavorite(song,model.playbackApi) }
                         PulseIconButton({ open(PlayerPanel.MORE) }, Modifier.size(48.dp)) {
                             Icon(Icons.Rounded.MoreHoriz, "更多", Modifier.size(29.dp).glass(base = White.copy(.11f))
                                 .padding(4.dp), tint = White)
@@ -253,7 +253,7 @@ private val trackIdleHeight = 6.dp
                         }
                     }
                     when (page) {
-                        PlayerPanel.LISTS -> ListPages(model,remember { listOf(song) },close,up = back)
+                        PlayerPanel.LISTS -> ListPages(model,listOfNotNull(model.playbackApi?.forList(song)),close,scoped = true,up = back)
                         PlayerPanel.QUEUE -> Queue(model,queueState,output,canChooseQuality,close,if (path.size > 1) back else null,{ open(PlayerPanel.PATH) }) { open(PlayerPanel.QUALITY) }
                         PlayerPanel.PATH -> {
                             val info = output.value
@@ -298,9 +298,9 @@ private val trackIdleHeight = 6.dp
                         }
                         PlayerPanel.MORE -> Column(Modifier.verticalScroll(moreScroll)) {
                             SongRow(song, false, close) {}
-                            SongSize(model,song)
+                            SongSize(model,song,model.playbackApi)
                             if (song.album.isNotEmpty()) Line(song.album, 14, Soft, modifier = Modifier.padding(horizontal = 24.dp))
-                            model.api?.let { DownloadAction(model,it,song) }
+                            model.playbackApi?.let { DownloadAction(model,it,song) }
                             if (song.portalRoutes.size > 1)
                                 SheetAction("播放线路",Icons.AutoMirrored.Rounded.AltRoute) { open(PlayerPanel.ROUTES) }
                             SheetAction("歌曲与歌手信息", Icons.Rounded.Info) { open(PlayerPanel.DETAILS) }
@@ -357,7 +357,7 @@ private fun Player?.readTimeline(song: Entry): Timeline {
 
 @Composable private fun rememberTimeline(model: MusicModel, song: Entry): MutableState<Timeline> {
     val player = model.player
-    val timeline = remember(player, song.id, song.duration, model.trackIndex, model.quality, model.api) {
+    val timeline = remember(player, song.id, song.duration, model.trackIndex, model.quality, model.playbackApi) {
         mutableStateOf(player.readTimeline(song))
     }
     VisiblePolling(timeline, model.audible, model.playing) {
@@ -486,7 +486,7 @@ private class QueueGesture : NestedScrollConnection {
 @Composable private fun Queue(model: MusicModel, list: LazyListState, output: State<OutputInfo>, canChooseQuality: Boolean,
                               close: () -> Unit, back: (() -> Unit)?, path: () -> Unit, quality: () -> Unit) {
     val gesture = remember(list) { QueueGesture() }
-    var removed by remember(model.api,model.player) { mutableStateOf<QueueRemoval?>(null) }
+    var removed by remember(model.playbackApi,model.player) { mutableStateOf<QueueRemoval?>(null) }
     val accessibility = LocalAccessibilityManager.current
     LaunchedEffect(removed) {
         if (removed != null) {
@@ -550,7 +550,7 @@ private class QueueGesture : NestedScrollConnection {
                                 if (index == model.trackIndex && model.playing) close() else model.choose(index)
                             }
                         },
-                            model.api?.takeIf { it.sources.isNotEmpty() }?.label(song.id),moving = model.audible) {
+                            model.playbackApi?.takeIf { it.sources.isNotEmpty() }?.label(song.id),moving = model.audible) {
                             val session = model.player?.let { if (index < it.mediaItemCount)
                                 it.getMediaItemAt(index).takeIf { item -> item.mediaId == song.id && item.isNetworkAudio }
                                     ?.mediaMetadata?.extras?.getString("session") else null }
@@ -593,7 +593,7 @@ private class QueueGesture : NestedScrollConnection {
 
 @Composable private fun outputSnapshot(model: MusicModel, id: String): State<OutputInfo> {
     val monitor = (LocalContext.current.applicationContext as TideApp).output
-    return key(id,model.trackIndex,model.quality,model.api) {
+    return key(id,model.trackIndex,model.quality,model.playbackApi) {
         val snapshot = remember { mutableStateOf(monitor.snapshot(id)) }
         VisiblePolling(monitor) {
             while (true) {

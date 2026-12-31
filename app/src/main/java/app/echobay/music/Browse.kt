@@ -98,7 +98,7 @@ private enum class SettingsPage { SERVICES, PREFERENCES }
                 ?: if (root == 0) "潮音" else tabs[root].first
             Line(title,if (detail == null) 32 else 22,bold = true,modifier = Modifier.weight(1f))
             if (root == 2 && detail == null) {
-                if (model.current != null) Glyph(Icons.Rounded.MyLocation,"定位当前收藏",Accent,22) {
+                if (model.browsingCurrentId != null) Glyph(Icons.Rounded.MyLocation,"定位当前收藏",Accent,22) {
                     model.page(Query(Kind.FAVORITES)).locateRequest++
                 }
                 Glyph(Icons.Rounded.Settings,"设置",White,23) { settings = SettingsPage.PREFERENCES }
@@ -249,11 +249,11 @@ private enum class SettingsPage { SERVICES, PREFERENCES }
     var lists by remember { mutableStateOf<List<Entry>?>(null) }
     var highlighted by remember { mutableStateOf<String?>(null) }
     val highlight = remember { Animatable(0f) }
-    if (personal) LaunchedEffect(page.locateRequest, visible, model.current?.id) {
+    if (personal) LaunchedEffect(page.locateRequest, visible, model.browsingCurrentId) {
         val request = page.locateRequest
         if (!visible || request == 0) return@LaunchedEffect
         try {
-            val id = model.current?.id ?: return@LaunchedEffect
+            val id = model.browsingCurrentId ?: return@LaunchedEffect
             if (page.busy) snapshotFlow { page.busy }.first { !it }
             val index = latestRows.indexOfFirst { it.id == id }
             if (index < 0) {
@@ -425,7 +425,7 @@ private enum class SettingsPage { SERVICES, PREFERENCES }
                     val index = group.start + n
                     val song = rows[index]
                     val versions = page.variants[song.id]
-                    val active = model.current?.id == song.id || versions?.any { it.id == model.current?.id } == true
+                    val active = model.browsingCurrentId == song.id || versions?.any { it.id == model.browsingCurrentId } == true
                     SongRow(song, active, { model.play(rows, index); model.expanded = true },
                         if (showOrigin) model.api?.label(song.id) else null, moving = model.audible && !model.expanded && visible, endInset = itemInset,
                         flash = if (highlighted == song.id) highlight.value else 0f) {

@@ -79,13 +79,16 @@ internal suspend fun Emby.buildPart(rows: List<Entry>, range: IntRange, quality:
 internal suspend fun Player.startQueue(api: Emby, rows: List<Entry>, selected: Int, quality: Int,
                                        mode: QueueMode, position: Long = 0,
                                        started: () -> Unit = {}, restoredOrder: List<Int> = emptyList(),
-                                       valid: () -> Boolean = { true }): Boolean {
+                                       beforeSet: () -> Unit = {}, valid: () -> Boolean = { true }): Boolean {
     if (selected !in rows.indices) return false
     val range = initialRange(rows.size,selected)
     val first = if (rows.size < 100) range.map { api.media(rows[it],quality) }
         else api.buildPart(rows,range,quality)
     if (!valid()) return false
     useMode(mode)
+    // Bind only when replacing the queue. A canceled build must leave the
+    // previous owner intact, including during the mode change above.
+    beforeSet()
     setMediaItems(first,selected-range.first,position)
     prepare()
     play()

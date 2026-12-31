@@ -34,7 +34,7 @@ internal val SourceMode.icon get() = if (this == SourceMode.ALL) Icons.Rounded.L
     val profiles = model.profiles
     var edit by remember { mutableStateOf(false) }
     if (edit && profiles.saved.isNotEmpty()) {
-        AggregateServices(profiles,model.api?.account?.mode == SourceMode.ALL && model.queue.isNotEmpty(),
+        AggregateServices(profiles,
             dismiss = { edit = false }, save = model::saveAggregate)
     }
     return { edit = true }
@@ -111,7 +111,7 @@ private fun Modifier.aggregateActions(edit: () -> Unit, open: () -> Unit) = comb
     }
 }
 
-@Composable internal fun AggregateServices(profiles: Profiles, hasQueue: Boolean, dismiss: () -> Unit,
+@Composable internal fun AggregateServices(profiles: Profiles, dismiss: () -> Unit,
                                            save: (Set<String>) -> Boolean) {
     val original = profiles.aggregate.map { it.keyId }.toSet()
     var selected by remember(profiles.saved.map { it.keyId },original) { mutableStateOf(original) }
@@ -124,8 +124,7 @@ private fun Modifier.aggregateActions(edit: () -> Unit, open: () -> Unit) = comb
         },
         text = {
             Column(Modifier.verticalScroll(rememberScrollState())) {
-                Text("关闭后仍可单独进入该服务。",color = Soft,fontSize = 14.sp)
-                if (hasQueue) Text("更改聚合范围会停止播放并清空当前聚合队列。",color = Soft,fontSize = 14.sp)
+                Text("关闭后仍可单独进入该服务，当前播放和队列不受影响。",color = Soft,fontSize = 14.sp)
                 Spacer(Modifier.height(8.dp))
                 profiles.saved.forEach { account ->
                     val id = account.keyId
