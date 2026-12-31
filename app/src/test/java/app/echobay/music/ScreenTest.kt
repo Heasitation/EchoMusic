@@ -951,6 +951,56 @@ class ScreenTest {
         }
     }
 
+    @Test @Config(sdk = [30,35])
+    fun albumRateLimitKeepsVerifiedSongsAndRetriesOnlyAffectedService() {
+        MockWebServer().use { limited ->
+            MockWebServer().use { healthy ->
+                fun songs(total: Int) = MockResponse().setBody("""{"Items":[{"Id":"1","Type":"Audio"}],"TotalRecordCount":$total}""")
+                fun albums() = MockResponse().setBody("""{"Items":[{"Id":"2","Type":"MusicAlbum"}],"TotalRecordCount":42}""")
+                fun serve(web: MockWebServer, limitedAlbums: Boolean): java.util.concurrent.atomic.AtomicInteger {
+                    val probes = java.util.concurrent.atomic.AtomicInteger()
+                    web.dispatcher = object : Dispatcher() {
+                        override fun dispatch(request: RecordedRequest): MockResponse {
+                            val url = request.requestUrl!!
+                            if (!url.encodedPath.endsWith("/Items")) return MockResponse().setResponseCode(404)
+                            val n = probes.incrementAndGet()
+                            return when (url.queryParameter("IncludeItemTypes")) {
+                                "Audio" -> songs(if (!limitedAlbums) 103 else if (n == 1) 8206 else 8207)
+                                "MusicAlbum" -> if (limitedAlbums && n == 2) MockResponse().setResponseCode(429) else albums()
+                                else -> MockResponse().setResponseCode(404)
+                            }
+                        }
+                    }
+                    return probes
+                }
+                val affected = serve(limited,true)
+                val unaffected = serve(healthy,false)
+                val a = Account(limited.url("/").toString(),"A","u","test","device")
+                val b = Account(healthy.url("/").toString(),"B","u","test","device")
+                model.profiles = Profiles(listOf(a,b))
+                model.api = Emby(a)
+                compose.setContent { MaterialTheme(colorScheme = theme) { Services(model,{}) } }
+                fun awaitCounts() = compose.waitUntil(15000) {
+                    Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
+                    model.counting.isEmpty() && b.keyId in model.resources
+                }
+                awaitCounts()
+                Assert.assertEquals(103L,model.resources[b.keyId]?.songs)
+                Assert.assertEquals(8206L,model.resources[a.keyId]?.songs)
+                Assert.assertNull(model.resources[a.keyId]?.albums)
+                Assert.assertTrue(model.countErrors[a.keyId].orEmpty().contains("专辑"))
+                compose.onNodeWithText("8,206").assertExists()
+                compose.onNodeWithText("重试统计").performScrollTo().performClick()
+                awaitCounts()
+                compose.onNodeWithText("8,207").assertExists()
+                Assert.assertEquals(42L,model.resources[a.keyId]?.albums)
+                Assert.assertTrue(model.countErrors.isEmpty())
+                Assert.assertEquals(2,unaffected.get())
+                Assert.assertEquals(4,affected.get())
+            }
+        }
+    }
+
     @Test fun serviceScreenResumesMissingCountAfterPlaybackAndRetriesOnlyIncompleteScan() {
         MockWebServer().use { web ->
             val probes = java.util.concurrent.atomic.AtomicInteger()
