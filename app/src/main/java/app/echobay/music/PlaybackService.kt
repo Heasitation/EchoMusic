@@ -106,12 +106,7 @@ class PlaybackService : MediaSessionService(), Player.Listener {
         val route = output.detectRoute() ?: output.route.value
         if (routeChangedOnly && route == output.route.value) return
         output.appliedRoute = if (outputs.independent(route)) route else OutputRoute.GENERAL
-        val next = output.select(route,outputs.resolve(route))
-        val prior = output.profile
-        if (!initial && prior == next) return
-        output.profile = next
-        if (initial || prior.levelDb != next.levelDb) player.volume = next.gain
-        if (initial || prior.needsRestart(next)) player.applyEngine(next.engine,!initial)
+        output.applyProfile(player,route,outputs.resolve(route),initial)
     }
 
     private val app get() = application as TideApp

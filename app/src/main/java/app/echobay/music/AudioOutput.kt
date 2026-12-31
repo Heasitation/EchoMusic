@@ -7,6 +7,7 @@ import android.media.AudioFormat
 import android.media.AudioTrack
 import android.media.MediaFormat
 import androidx.media3.common.MimeTypes
+import androidx.media3.common.util.Util
 import androidx.media3.exoplayer.mediacodec.MediaCodecAdapter
 import androidx.media3.common.Format
 import androidx.media3.exoplayer.DefaultRenderersFactory
@@ -55,6 +56,21 @@ internal class AudioOutput {
         if (route != this.route.value || rejected?.needsRestart(desired) == true) rejected = null
         this.route.value = route
         return if (rejected != null) OutputProfile(levelDb = desired.levelDb) else desired
+    }
+
+    fun applyProfile(player: ExoPlayer, route: OutputRoute, desired: OutputProfile, initial: Boolean) {
+        val prior = profile
+        val wasRejected = rejected != null
+        val next = select(route,desired)
+        // A forced PCM16 conversion is latched by PrecisionSink.configure().
+        // Clearing rejection can change precision even when both routes use defaults.
+        val restorePrecision = wasRejected && rejected == null && state?.format?.let {
+            it.sampleMimeType == MimeTypes.AUDIO_RAW && Util.isEncodingHighResolutionPcm(it.pcmEncoding)
+        } == true
+        if (!initial && prior == next && !restorePrecision) return
+        profile = next
+        if (initial || prior.levelDb != next.levelDb) player.volume = next.gain
+        if (initial || prior.needsRestart(next) || restorePrecision) player.applyEngine(next.engine,!initial)
     }
 
     // Retry once using the default PCM path. Keep the preference for the next
