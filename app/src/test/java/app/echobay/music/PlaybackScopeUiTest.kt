@@ -91,4 +91,34 @@ class PlaybackScopeUiTest {
             }
         } finally { player.release() }
     }
+
+    @Test fun morePanelKeepsThePlayingPhonesBadgeWhileBrowsingServer() {
+        val app = ApplicationProvider.getApplicationContext<TideApp>()
+        org.robolectric.Shadows.shadowOf(app).grantPermissions(audioPermission)
+        val saved = Profiles(listOf(Account("https://music.invalid","demo","u","test","device")))
+        ReflectionHelpers.setField(app,"profiles",saved)
+        val phone = localSource(app)
+        app.store(saved,phone)
+        val model = MusicModel(app)
+        val player = object : ForwardingPlayer(ExoPlayer.Builder(app).build()) {
+            override fun prepare() = Unit
+        }
+        try {
+            model.player = player
+            val song = Entry("42","本地曲目","歌手","",null,120000,false,"FLAC","Audio",1,
+                signal = TrackSignal("FLAC"))
+            phone.local!!.headers.remember(song.id,TrackSignal("FLAC",rate = 48000,depth = 24,channels = 2))
+            model.play(listOf(song),0)
+            model.current = player.currentMediaItem!!.entry()
+            model.queue = QueueRows(player.currentTimeline)
+            model.selectMode(SourceMode.SERVER)
+            assertSame(phone,model.playbackApi)
+            assertNull(model.browsingCurrentId)
+            compose.setContent { MaterialTheme(colorScheme = theme) { FullPlayer(model,model.current!!) } }
+            compose.onNodeWithContentDescription("更多").performClick()
+            compose.onNodeWithText("播放队列").assertIsDisplayed()
+            compose.onNodeWithText("Hi-Fi").assertIsDisplayed()
+            compose.onNodeWithText("下载原曲").assertDoesNotExist()
+        } finally { player.release() }
+    }
 }

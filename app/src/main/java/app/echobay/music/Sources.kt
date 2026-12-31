@@ -3,7 +3,6 @@ package app.echobay.music
 import kotlinx.coroutines.*
 import kotlinx.coroutines.sync.withPermit
 import okhttp3.HttpUrl
-import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import java.util.UUID
 
@@ -43,7 +42,7 @@ internal fun Emby.coverUrl(url: String): String {
 internal fun Emby.scoped(row: Entry) = row.copy(
     id = "$tag:${row.id}",
     albumId = row.albumId.takeIf(String::isNotEmpty)?.let { "$tag:$it" }.orEmpty(),
-    artwork = row.artwork?.let { if (local != null) it else mark(it.toHttpUrl()) }
+    artwork = row.artwork?.let { if (local != null) it else it.toHttpUrlOrNull()?.let(::mark) }
 )
 
 internal fun Emby.label(id: String): String {

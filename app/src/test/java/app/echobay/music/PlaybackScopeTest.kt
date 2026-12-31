@@ -375,4 +375,15 @@ class PlaybackScopeTest {
         assertEquals(rows.filterNot { it.id.startsWith(b.tag + ":") }.map { it.id },
             (0 until player.mediaItemCount).map { player.getMediaItemAt(it).mediaId })
     }
+
+    @Test fun highlightingDoesNotRequireAnHttpCoverOrBorrowAnUnrelatedRow() {
+        play(song.copy(artwork = "file:///cached.png"))
+        val original = model.api!!
+        assertEquals(song.id,model.browsingCurrentId)
+        model.selectMode(SourceMode.ALL)
+        assertEquals(original.tag + ":" + song.id,model.browsingCurrentId)
+        aggregate(all.saved.drop(1))
+        assertNull(model.browsingCurrentId)
+        assertEquals(original.tag + ":" + song.id,model.scopedCurrentId)
+    }
 }

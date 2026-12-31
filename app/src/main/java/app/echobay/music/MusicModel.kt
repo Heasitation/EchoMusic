@@ -21,9 +21,18 @@ class MusicModel(application: Application) : AndroidViewModel(application), Play
     var api by mutableStateOf(app.api)
         internal set
     internal val playbackApi get() = app.queueOwner ?: api
-    private val scopedCurrent by derivedStateOf { current?.let { playbackApi?.forList(it) } }
-    internal val scopedCurrentId get() = scopedCurrent?.id
-    internal val browsingCurrentId by derivedStateOf { scopedCurrent?.let { api?.forPlayback(it)?.id } }
+    // Highlighting only needs IDs. Avoid parsing artwork or copying a whole
+    // entry each time the currently visible service changes.
+    internal val scopedCurrentId by derivedStateOf {
+        val owner = playbackApi ?: return@derivedStateOf null
+        current?.id?.let { if (owner.sources.isEmpty()) "${owner.tag}:$it" else it }
+    }
+    internal val browsingCurrentId by derivedStateOf {
+        val browser = api ?: return@derivedStateOf null
+        val id = scopedCurrentId ?: return@derivedStateOf null
+        if (browser.provider(id.substringBefore(':')) == null) null
+        else if (browser.sources.isEmpty()) id.substringAfter(':') else id
+    }
 
     var profiles by mutableStateOf(app.profiles)
         internal set
@@ -391,7 +400,7 @@ class MusicModel(application: Application) : AndroidViewModel(application), Play
                 ensureActive()
                 info = SongInfo(item, artist)
                 details.put(key, info)
-                info.photo(provider)?.let { app.art.warm(it.artwork) }
+                info.photo(provider)?.let { app.art.warm(it.artwork?.let(provider::coverUrl)) }
             }
             val result = withContext(Dispatchers.Default) {
                 app.songLyrics.resolve(server,song,embeddedTag,online) {

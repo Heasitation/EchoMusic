@@ -297,7 +297,7 @@ private val trackIdleHeight = 6.dp
                             }
                         }
                         PlayerPanel.MORE -> Column(Modifier.verticalScroll(moreScroll)) {
-                            SongRow(song, false, close) {}
+                            SongRow(song, false, close,owner = model.playbackApi) {}
                             SongSize(model,song,model.playbackApi)
                             if (song.album.isNotEmpty()) Line(song.album, 14, Soft, modifier = Modifier.padding(horizontal = 24.dp))
                             model.playbackApi?.let { DownloadAction(model,it,song) }
@@ -550,7 +550,8 @@ private class QueueGesture : NestedScrollConnection {
                                 if (index == model.trackIndex && model.playing) close() else model.choose(index)
                             }
                         },
-                            model.playbackApi?.takeIf { it.sources.isNotEmpty() }?.label(song.id),moving = model.audible) {
+                            model.playbackApi?.takeIf { it.sources.isNotEmpty() }?.label(song.id),moving = model.audible,
+                            owner = model.playbackApi) {
                             val session = model.player?.let { if (index < it.mediaItemCount)
                                 it.getMediaItemAt(index).takeIf { item -> item.mediaId == song.id && item.isNetworkAudio }
                                     ?.mediaMetadata?.extras?.getString("session") else null }
