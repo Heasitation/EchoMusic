@@ -73,9 +73,10 @@ object Ranker {
                 }
             }
         }
-        val picks = ordered("taste", 1.8).take(minOf(12, (pool.size + 1) / 2))
+        // Keep the only track in Daily so Browse won't fill it again from Recent.
+        val picks = if (pool.size < 2) emptyList() else ordered("taste", 1.8).take(minOf(12, (pool.size + 1) / 2))
         val picked = picks.mapTo(hashSetOf()) { it.id }
-        val daily = ordered("daily", 6.0).sortedBy { it.id in picked }.take(16)
+        val daily = ordered("daily", 6.0).filterNot { it.id in picked }.take(16)
         val reason = when {
             history.isNotEmpty() -> "根据最近播放和常听艺人"
             favorites.isNotEmpty() -> "根据你的收藏"
