@@ -69,11 +69,18 @@ internal fun Player.shouldCheckpoint(events: Player.Events): Boolean =
         (events.contains(Player.EVENT_PLAY_WHEN_READY_CHANGED) ||
             events.contains(Player.EVENT_POSITION_DISCONTINUITY) && !events.contains(Player.EVENT_TIMELINE_CHANGED)))
 
+// In shuffle mode physical row zero can be the very last song.
+internal fun Player.rewindEndedQueue() {
+    if (playbackState != Player.STATE_ENDED) return
+    val first = currentTimeline.getFirstWindowIndex(shuffleModeEnabled)
+    if (first != androidx.media3.common.C.INDEX_UNSET) seekToDefaultPosition(first)
+}
+
 internal fun Player.transport(action: PlaybackAction): Boolean {
     if (currentMediaItem == null) return action == PlaybackAction.PAUSE
     when (action) {
         PlaybackAction.PLAY -> {
-            if (playbackState == Player.STATE_ENDED) seekToDefaultPosition(0)
+            rewindEndedQueue()
             if (playbackState == Player.STATE_IDLE) prepare()
             play()
         }

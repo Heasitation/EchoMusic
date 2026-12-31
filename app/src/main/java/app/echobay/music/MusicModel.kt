@@ -955,7 +955,11 @@ class MusicModel(application: Application) : AndroidViewModel(application), Play
     fun toggle() {
         val p = player ?: return
         if (playing) p.pause() else {
-            if (p.playbackState == Player.STATE_ENDED) p.seekToDefaultPosition(0)
+            if (p.playbackState == Player.STATE_ENDED) {
+                // Use the same in-process timeline that owns the shuffle order.
+                val owner = if (p is MediaController) app.controls.player ?: p else p
+                owner.rewindEndedQueue()
+            }
             if (p.playbackState == Player.STATE_IDLE) { failure = null; p.prepare() }
             p.play()
         }
