@@ -333,4 +333,46 @@ class PlaybackScopeTest {
             assertTrue("Playlist changes: $changes",changes in 1..3)
         } finally { transport.release() }
     }
+
+    @Test fun removingServiceDuringFirstWindowRetainsTheRestOfTheAuthorizedQueue() {
+        model.selectMode(SourceMode.ALL)
+        val mix = model.api!!
+        val (a,b,c) = mix.sources
+        val rows = List(600) { i ->
+            val source = when {
+                i == 37 || i == 599 -> b
+                i % 2 == 0 -> a
+                else -> c
+            }
+            source.scoped(song.copy(id = (i / 2).toString()))
+        }
+        var first = 0
+        model.player = object : ForwardingPlayer(player) {
+            override fun play() {
+                super.play()
+                first = mediaItemCount
+                pause()
+                persisted(model.profiles.without(b.account))
+                model.remove(b.account,expired = true)
+            }
+        }
+        model.play(rows,302)
+        val task = model.queueBuild!!
+        val until = System.nanoTime() + 15_000_000_000L
+        val main = org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper())
+        while (!task.isCompleted && System.nanoTime() < until) {
+            main.idle()
+            Thread.yield()
+        }
+        assertTrue(task.isCompleted)
+        assertEquals(32,first)
+        assertEquals(0,stops)
+        assertEquals(1,prepares)
+        assertFalse(player.playWhenReady)
+        assertEquals(rows[302].id,player.currentMediaItem?.mediaId)
+        assertEquals(598,player.mediaItemCount)
+        assertEquals(301,player.currentMediaItemIndex)
+        assertEquals(rows.filterNot { it.id.startsWith(b.tag + ":") }.map { it.id },
+            (0 until player.mediaItemCount).map { player.getMediaItemAt(it).mediaId })
+    }
 }

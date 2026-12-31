@@ -900,13 +900,13 @@ class MusicModel(application: Application) : AndroidViewModel(application), Play
                 }
             if (rows == null) return@launch
             var handedOff = false
-            target.startQueue(server,rows,index,bitrate,mode,beforeSet = {
+            target.startQueue(server,rows,index,bitrate,mode,boundOwner = { app.queueOwner },beforeSet = {
                 app.bindQueue(server)
                 handedOff = true
             }) {
                 // A browse switch alone doesn't supersede a request. A subsequent
                 // pause or skip while we built the first window does.
-                val validOwner = if (handedOff) app.queueOwner === server else
+                val validOwner = if (handedOff) app.queueOwner.continuesQueue(server) else
                     (server === api || server.authorized(profiles)) && target.currentMediaItem == original &&
                         target.playWhenReady == intention
                 validOwner && (target === p || target === app.controls.player) &&

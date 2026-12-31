@@ -210,8 +210,8 @@ internal class PlaybackActions(private val app: TideApp) : Player.Listener {
                     try {
                         p.startQueue(api,snapshot.items,snapshot.cursor,quality,mode,snapshot.positionMs.coerceAtLeast(0),
                             started = { started.complete(true) },restoredOrder = snapshot.shuffleOrder,
-                            beforeSet = { app.bindQueue(api) }) {
-                            player === p && if (started.isCompleted) app.queueOwner === api
+                            beforeSet = { app.bindQueue(api) },boundOwner = { app.queueOwner }) {
+                            player === p && if (started.isCompleted) app.queueOwner.continuesQueue(api)
                                 else source() === api && p.currentMediaItem == oldItem
                         }
                     } finally { started.complete(false) }
@@ -219,7 +219,7 @@ internal class PlaybackActions(private val app: TideApp) : Player.Listener {
                 return try { started.await() } finally { if (!started.isCompleted) build.cancel() }
             }
             return p.startQueue(api,snapshot.items,snapshot.cursor,quality,mode,snapshot.positionMs.coerceAtLeast(0),
-                restoredOrder = snapshot.shuffleOrder,beforeSet = { app.bindQueue(api) }) {
+                restoredOrder = snapshot.shuffleOrder,beforeSet = { app.bindQueue(api) },boundOwner = { app.queueOwner }) {
                 source() === api
             }
         }
