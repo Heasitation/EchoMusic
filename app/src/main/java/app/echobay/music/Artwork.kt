@@ -41,14 +41,17 @@ class Artwork(private val app: TideApp) {
     }
 
     fun request(url: String, thumbnail: Boolean = false): ImageRequest {
-        val key = (app.api?.account?.keyId.orEmpty() + "|" + url)
-        return ImageRequest.Builder(app).data(url).allowHardware(false)
+        val key = app.api?.coverUrl(url) ?: url
+        return ImageRequest.Builder(app).data(key).allowHardware(false)
             .diskCacheKey(key).memoryCacheKey(if (thumbnail) "thumb|$key" else key)
             .size(if (thumbnail) 192 else 820).build()
     }
 
-    fun warm(url: String?, bitmap: Bitmap? = null) {
-        if (url == null || blurred.containsKey(url) || loading.containsKey(url)) return
+    fun warm(artwork: String?, bitmap: Bitmap? = null) {
+        if (artwork == null) return
+        // Capture the browser identity before waiting for playback headroom.
+        val url = app.api?.coverUrl(artwork) ?: artwork
+        if (blurred.containsKey(url) || loading.containsKey(url)) return
         val job = app.work.launch(start = CoroutineStart.LAZY) {
             try {
                 if (bitmap == null) app.awaitPlaybackHeadroom()

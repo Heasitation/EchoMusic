@@ -641,6 +641,48 @@ class ScreenTest {
         capture("launch")
     }
 
+    @Test @Config(sdk = [30,35])
+    fun lyricClockOnlyFollowsTimedSongs() {
+        val app = ApplicationProvider.getApplicationContext<TideApp>()
+        val source = localSource(app)
+        model.api = source
+        val songs = List(3) { Entry("$it","样本 $it","测试","",null,120000,false,"FLAC","Audio",1) }
+        val lyrics = listOf(Lyrics(emptyList(),"测试",true),
+            Lyrics(listOf(LyricLine(-1,"无时间行")),"测试"),
+            Lyrics(List(10) { LyricLine(it * 1000L,"同步行 $it") },"测试"))
+        for ((i,song) in songs.withIndex()) model.lyricsCache.put("${source.account.keyId}|${song.id}",lyrics[i])
+        val selected = mutableStateOf(songs.first())
+        val player = androidx.media3.exoplayer.ExoPlayer.Builder(app).build()
+        var position = 6000L
+        var reads = 0
+        // No media item on the delegate, so the progress bar uses its fallback
+        // and only the lyric clock reads the synthetic playback position.
+        model.player = object : androidx.media3.common.ForwardingPlayer(player) {
+            override fun isPlaying() = true
+            override fun getCurrentPosition(): Long { reads++; return position }
+        }
+        model.playing = true
+        val clock = compose.mainClock
+        clock.autoAdvance = false
+        try {
+            compose.setContent { MaterialTheme(colorScheme = theme) { Surface { FullPlayer(model,selected.value) } } }
+            fun show(index: Int, text: String) {
+                compose.runOnIdle { selected.value = songs[index] }
+                clock.advanceTimeBy(512)
+                compose.onNodeWithText(text).assertIsDisplayed()
+                reads = 0
+                repeat(20) { position += 16; clock.advanceTimeByFrame() }
+                if (lyrics[index].timed) Assert.assertTrue(reads > 0) else Assert.assertEquals(0,reads)
+            }
+            show(0,"纯音乐")
+            show(2,"同步行 6")
+            show(1,"无时间行")
+        } finally {
+            clock.autoAdvance = true
+            player.release()
+        }
+    }
+
     @Test fun lyricsAndReturn() {
         val song = Entry("song", "夏日回声", "潮汐乐队", "海边", cover(), 224000, true, "FLAC", "Audio", 1)
         model.api = Emby(Account("https://music.example.org","River","2","other","device"))
@@ -906,6 +948,56 @@ class ScreenTest {
             Assert.assertEquals(1,model.resources[a.keyId]?.scannedSongs)
             Assert.assertEquals(17,model.resources[b.keyId]?.scannedSongs)
             Assert.assertEquals(b,model.api?.account)
+        }
+    }
+
+    @Test @Config(sdk = [30,35])
+    fun albumRateLimitKeepsVerifiedSongsAndRetriesOnlyAffectedService() {
+        MockWebServer().use { limited ->
+            MockWebServer().use { healthy ->
+                fun songs(total: Int) = MockResponse().setBody("""{"Items":[{"Id":"1","Type":"Audio"}],"TotalRecordCount":$total}""")
+                fun albums() = MockResponse().setBody("""{"Items":[{"Id":"2","Type":"MusicAlbum"}],"TotalRecordCount":42}""")
+                fun serve(web: MockWebServer, limitedAlbums: Boolean): java.util.concurrent.atomic.AtomicInteger {
+                    val probes = java.util.concurrent.atomic.AtomicInteger()
+                    web.dispatcher = object : Dispatcher() {
+                        override fun dispatch(request: RecordedRequest): MockResponse {
+                            val url = request.requestUrl!!
+                            if (!url.encodedPath.endsWith("/Items")) return MockResponse().setResponseCode(404)
+                            val n = probes.incrementAndGet()
+                            return when (url.queryParameter("IncludeItemTypes")) {
+                                "Audio" -> songs(if (!limitedAlbums) 103 else if (n == 1) 8206 else 8207)
+                                "MusicAlbum" -> if (limitedAlbums && n == 2) MockResponse().setResponseCode(429) else albums()
+                                else -> MockResponse().setResponseCode(404)
+                            }
+                        }
+                    }
+                    return probes
+                }
+                val affected = serve(limited,true)
+                val unaffected = serve(healthy,false)
+                val a = Account(limited.url("/").toString(),"A","u","test","device")
+                val b = Account(healthy.url("/").toString(),"B","u","test","device")
+                model.profiles = Profiles(listOf(a,b))
+                model.api = Emby(a)
+                compose.setContent { MaterialTheme(colorScheme = theme) { Services(model,{}) } }
+                fun awaitCounts() = compose.waitUntil(15000) {
+                    Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
+                    model.counting.isEmpty() && b.keyId in model.resources
+                }
+                awaitCounts()
+                Assert.assertEquals(103L,model.resources[b.keyId]?.songs)
+                Assert.assertEquals(8206L,model.resources[a.keyId]?.songs)
+                Assert.assertNull(model.resources[a.keyId]?.albums)
+                Assert.assertTrue(model.countErrors[a.keyId].orEmpty().contains("专辑"))
+                compose.onNodeWithText("8,206").assertExists()
+                compose.onNodeWithText("重试统计").performScrollTo().performClick()
+                awaitCounts()
+                compose.onNodeWithText("8,207").assertExists()
+                Assert.assertEquals(42L,model.resources[a.keyId]?.albums)
+                Assert.assertTrue(model.countErrors.isEmpty())
+                Assert.assertEquals(2,unaffected.get())
+                Assert.assertEquals(4,affected.get())
+            }
         }
     }
 

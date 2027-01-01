@@ -217,7 +217,7 @@ internal suspend fun Emby.resources(onProblem: (Kind,String) -> Unit = { _,_ -> 
     if (local == null && sources.isEmpty() && account.portalMusic) return portal.resources()
     // Global Counts can describe the entire video library. Only accept totals
     // attached to a nonempty, type-checked first page visible to this account.
-    suspend fun count(kind: Kind): Long? = try {
+    suspend fun count(kind: Kind, songsKnown: Boolean = false): Long? = try {
         val page = load(Query(kind), limit = 8)
         when {
             page.items.isEmpty() && kind == Kind.ALL && hasSearchResults -> {
@@ -234,9 +234,12 @@ internal suspend fun Emby.resources(onProblem: (Kind,String) -> Unit = { _,_ -> 
         }
     } catch (e: CancellationException) { throw e }
     catch (e: Exception) {
-        if (e is ApiFailure && e.status in setOf(401,429)) throw e
+        // A rate-limited album probe need not discard a verified song count.
+        // With unknown songs, abort to avoid scheduling a scan against the limit.
+        if (e is ApiFailure && (e.status == 401 || e.status == 429 && !songsKnown)) throw e
         onProblem(kind,e.userMessage())
         null
     }
-    return ResourceCounts(count(Kind.ALL), count(Kind.ALBUMS))
+    val songs = count(Kind.ALL)
+    return ResourceCounts(songs, count(Kind.ALBUMS, songsKnown = songs != null))
 }

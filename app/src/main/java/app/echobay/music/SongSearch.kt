@@ -136,9 +136,19 @@ private class SearchView {
         (filter == MIX && it.account.keyId in mixedKeys) || filter == it.tag ||
             (filter == "current+phone" && (it === phone || it.tag == active.tag))
     }
+    // With a remote service selected, mixed search owns a separate phone cache.
+    // Keep its generation across terms, even while the phone filter is hidden.
+    var phonePublication by remember(sources) { mutableIntStateOf(model.downloads.publication) }
     for (source in included) key(source.tag) {
         val bucket = results.getValue(source.tag)
-        LaunchedEffect(bucket,bucket.request) { bucket.load(source,term) }
+        val publication = if (source.local != null) model.downloads.publication else 0
+        LaunchedEffect(bucket,bucket.request,publication) {
+            if (source.local != null && phonePublication != publication) {
+                if (source !in active.leaves) source.local.invalidate()
+                phonePublication = publication
+                bucket.request++
+            } else bucket.load(source,term)
+        }
     }
     key(term,sources,filter) {
         val view = views.getOrPut(filter) { SearchView() }
@@ -197,7 +207,7 @@ private class SearchView {
                         val song = songs[group.start + offset]
                         val src = sources.first { it.tag == song.id.substringBefore(':') }
                         val options = variants[song.id]
-                        val current = model.current?.let { active.forList(it).id }
+                        val current = model.scopedCurrentId
                         val playing = song.id == current || options?.any { it.id == current } == true
                         val display = active.forPlayback(song) ?: if (src.local != null) song else song.copy(artwork = null)
                         SongRow(display,playing,{ play(song) },profiles.label(src.account),model.audible,owner = src) {

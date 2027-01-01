@@ -93,6 +93,9 @@ internal class SongDownloads(private val model: MusicModel) {
     private val slots = Semaphore(2)
     private val jobs = mutableMapOf<String,Pair<Job,Call>>()
     val status = mutableStateMapOf<String,String>()
+    // MediaStore may not deliver a change notification to our own observer.
+    var publication by mutableIntStateOf(0)
+        private set
 
     fun cancel(key: String) { jobs[key]?.let { (job,call) -> job.cancel(); call.cancel() } }
     fun removeSource(tag: String) {
@@ -133,6 +136,7 @@ internal class SongDownloads(private val model: MusicModel) {
                     }
                     model.phone.local?.invalidate()
                     model.api?.leaves?.forEach { it.local?.invalidate() }
+                    if (chosen == null) publication++
                     val where = if (chosen == null) "Music/EchoMusic" else "所选位置"
                     model.toast("已保存至 $where · ${fileSize(bytes)}")
                 }

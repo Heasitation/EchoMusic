@@ -210,7 +210,7 @@ private class ImportSelection {
                     val options = list.grouped.versions(song)
                     val available = options.firstOrNull { it.id.substringBefore(':') in owners }
                     val display = available ?: song
-                    val current = model.api?.let { api -> model.current?.let { api.forList(it).id } }
+                    val current = model.scopedCurrentId
                     val label = owners[display.id.substringBefore(':')]?.let { model.profiles.label(it.account) } ?: "来源不可用"
                     SongRow(model.api?.forPlayback(display) ?: display.copy(artwork = null), options.any { it.id == current },
                         { if (available == null) model.toast("请单独进入对应服务、检查聚合范围或授权本地音乐")

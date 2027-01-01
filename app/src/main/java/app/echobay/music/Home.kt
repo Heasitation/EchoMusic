@@ -47,7 +47,7 @@ import kotlin.math.abs
                     Box(Modifier.fillMaxSize().border(.8.dp,White.copy(.12f),RoundedCornerShape(16.dp)))
                     Box(Modifier.align(Alignment.BottomEnd).padding(9.dp).size(32.dp)
                         .glass(base = Color.Black.copy(.29f), light = .3f), contentAlignment = Alignment.Center) {
-                        if (model.current?.id == song.id) PlayingBars(model.audible && !model.expanded,Modifier.size(15.dp),White)
+                        if (model.browsingCurrentId == song.id) PlayingBars(model.audible && !model.expanded,Modifier.size(15.dp),White)
                         else Icon(Icons.Rounded.PlayArrow, null, tint = White, modifier = Modifier.size(21.dp))
                     }
                 }
@@ -90,7 +90,7 @@ import kotlin.math.abs
                     val index = col*3 + row
                     val song = songs.getOrNull(index)
                     if (song != null) {
-                        SongRow(song, model.current?.id == song.id,
+                        SongRow(song, model.browsingCurrentId == song.id,
                             { model.play(songs,index); model.expanded = true }, moving = model.audible && !model.expanded) {
                             Glyph(Icons.Rounded.MoreHoriz, "歌曲菜单", Soft) { menu(song) }
                         }
@@ -109,7 +109,7 @@ import kotlin.math.abs
             Column(Modifier.width(135.dp).clickable { model.play(songs, index); model.expanded = true }) {
                 Box {
                     Cover(song, Modifier.size(135.dp), 18)
-                    if (model.current?.id == song.id) Box(Modifier.align(Alignment.BottomEnd).padding(8.dp)
+                    if (model.browsingCurrentId == song.id) Box(Modifier.align(Alignment.BottomEnd).padding(8.dp)
                         .size(28.dp).glass(base = Color.Black.copy(.48f)),contentAlignment = Alignment.Center) {
                         PlayingBars(model.audible && !model.expanded,Modifier.size(15.dp),White)
                     }

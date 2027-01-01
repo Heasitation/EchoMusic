@@ -1,6 +1,9 @@
 package app.echobay.music
 
+import android.media.AudioDeviceInfo
+import android.media.AudioFormat
 import android.os.Looper
+import androidx.media3.common.MediaItem
 import androidx.media3.common.Player
 import androidx.media3.datasource.okhttp.OkHttpDataSource
 import androidx.media3.exoplayer.ExoPlayer
@@ -13,9 +16,12 @@ import okio.Buffer
 import org.junit.Assert.*
 import org.junit.Test
 import org.junit.runner.RunWith
+import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
+import org.robolectric.shadows.AudioDeviceInfoBuilder
+import org.robolectric.shadows.ShadowAudioTrack
 import java.time.Duration
 import kotlin.math.sin
 
@@ -224,6 +230,127 @@ class AudioTest {
                 player.release()
                 cache.clear(null)
             }
+        }
+    }
+
+    @Test @Config(sdk = [30,35])
+    fun changingRouteReleasesHighResolutionFallbackEvenWithIdenticalProfiles() {
+        val app = ApplicationProvider.getApplicationContext<TideApp>()
+        val service = Robolectric.buildService(PlaybackService::class.java).create()
+        val player = app.controls.player as ExoPlayer
+        val profiles = OutputProfiles(app.prefs)
+        val main = shadowOf(Looper.getMainLooper())
+        val file = java.io.File.createTempFile("route", ".wav", app.cacheDir)
+        val writes = java.util.concurrent.atomic.AtomicReference<AudioFormat>()
+        val listener = ShadowAudioTrack.OnAudioDataWrittenListener { _, bytes, format ->
+            if (bytes.isNotEmpty()) writes.set(format)
+        }
+        fun await(description: String, done: () -> Boolean) {
+            val deadline = System.nanoTime() + Duration.ofSeconds(5).toNanos()
+            while (!done() && System.nanoTime() < deadline) {
+                main.idleFor(Duration.ofMillis(20))
+                assertNull(player.playerError)
+                Thread.yield()
+            }
+            assertTrue("$description, last write ${writes.get()}", done())
+        }
+        fun ready(encoding: Int) = player.playbackState == Player.STATE_READY &&
+            writes.get()?.let { it.encoding == encoding && it.sampleRate == 96000 && it.channelCount == 1 } == true
+        fun select(type: Int, route: OutputRoute) {
+            ShadowAudioTrack.setRoutedDevice(AudioDeviceInfoBuilder.newBuilder().setType(type).build())
+            // Drive the service's settings observer while playback is paused.
+            profiles.save(route,OutputProfile(levelDb = -3))
+            await("route $route") { app.output.route.value == route }
+        }
+        ShadowAudioTrack.addAudioDataListener(listener)
+        try {
+            file.writeBytes(sample(24).readByteArray())
+            player.setMediaItem(MediaItem.fromUri(android.net.Uri.fromFile(file)),1200L)
+            player.prepare()
+            await("original") { ready(AudioFormat.ENCODING_PCM_FLOAT) }
+            select(AudioDeviceInfo.TYPE_BUILTIN_SPEAKER,OutputRoute.SPEAKER)
+            assertTrue(app.output.recover())
+            player.applyEngine(Engine.TRACK,true)
+            await("compatibility") { ready(AudioFormat.ENCODING_PCM_16BIT) }
+            assertFalse(app.output.recover())
+            select(AudioDeviceInfo.TYPE_USB_DEVICE,OutputRoute.USB)
+            await("restored") { ready(AudioFormat.ENCODING_PCM_FLOAT) }
+            assertEquals(1200L,player.currentPosition)
+            assertFalse(player.playWhenReady)
+            assertEquals(OutputProfile(levelDb = -3).gain,player.volume,0.001f)
+        } finally {
+            ShadowAudioTrack.removeAudioDataListener(listener)
+            ShadowAudioTrack.setRoutedDevice(null)
+            service.destroy()
+            file.delete()
+        }
+    }
+
+    @Test @Config(sdk = [30,35])
+    fun reusedMediaIdDoesNotCarryOutputIntoTheNextSession() {
+        val app = ApplicationProvider.getApplicationContext<TideApp>()
+        val output = app.output
+        val player = ExoPlayer.Builder(app,output.renderers(app)).build()
+        val main = shadowOf(Looper.getMainLooper())
+        val files = listOf(24,16).map { bits ->
+            java.io.File.createTempFile("audio", ".wav", app.cacheDir).apply {
+                writeBytes(sample(bits).readByteArray())
+            }
+        }
+        fun select(source: Int) {
+            val extras = android.os.Bundle().apply { putString("session","source-$source") }
+            val metadata = androidx.media3.common.MediaMetadata.Builder().setExtras(extras).build()
+            player.setMediaItem(MediaItem.Builder().setMediaId("same").setMediaMetadata(metadata)
+                .setUri(android.net.Uri.fromFile(files[source])).build())
+            player.prepare()
+        }
+        fun awaitReady(hz: Int) {
+            val deadline = System.nanoTime() + Duration.ofSeconds(5).toNanos()
+            while (System.nanoTime() < deadline) {
+                main.idleFor(Duration.ofMillis(20))
+                assertNull(player.playerError)
+                if (player.playbackState == Player.STATE_READY && output.snapshot().outputHz == hz) return
+                Thread.yield()
+            }
+            fail("Expected $hz Hz, got " + output.snapshot())
+        }
+        output.attach(player)
+        try {
+            fun event(timeline: androidx.media3.common.Timeline) = AnalyticsListener.EventTime(
+                0L,timeline,0,null,0L,player.currentTimeline,0,null,0L,0L)
+            val analytics = org.robolectric.util.ReflectionHelpers.getField<AnalyticsListener>(output,"analytics")
+            select(0)
+            awaitReady(96000)
+            val previous = player.currentTimeline
+            analytics.onAudioDecoderInitialized(event(previous),"first",0L,0L)
+            assertEquals("first",output.snapshot().decoder)
+            assertEquals(AudioGrade.HI_RES,output.snapshot().streamGrade)
+            select(1)
+            // The current item has changed synchronously, but the application
+            // looper has not dispatched the new renderer configuration yet.
+            assertEquals(Player.STATE_BUFFERING,player.playbackState)
+            assertEquals(OutputInfo(),output.snapshot("same"))
+            output.rememberSize("source-0",12345L)
+            awaitReady(44100)
+            assertEquals(OutputInfo(),output.snapshot("same","source-0"))
+            assertEquals("",output.snapshot().decoder)
+            analytics.onAudioDecoderInitialized(event(player.currentTimeline),"second",0L,0L)
+            analytics.onAudioDecoderReleased(event(previous),"second")
+            assertEquals("second",output.snapshot().decoder)
+            analytics.onAudioDecoderInitialized(event(previous),"late",0L,0L)
+            val info = output.snapshot("same","source-1")
+            assertEquals("second",info.decoder)
+            assertEquals(44100,info.streamHz)
+            assertEquals(44100,info.decodedHz)
+            assertEquals(0L,info.streamBytes)
+            assertNotEquals(AudioGrade.HI_RES,info.streamGrade)
+            player.seekTo(1200L)
+            assertEquals(info,output.snapshot("same","source-1"))
+            assertFalse(player.playWhenReady)
+        } finally {
+            output.attach(null)
+            player.release()
+            files.forEach { it.delete() }
         }
     }
 

@@ -148,6 +148,21 @@ class FeaturesTest {
         assertEquals("逐字时间轴", lrc.mode)
     }
 
+    @Test fun longWordTimingsKeepLastMatchingCueAcrossSeeksAndMalformedTimestamps() {
+        val cues = List(96) { LyricCue(100L + it / 2 * 100L,it) }
+        val line = LyricLine(0,"字".repeat(cues.size),cues)
+        assertEquals(1f,line.fill(100,6000),0f)
+        assertEquals(1.5f,line.fill(150,6000),0f)
+        val unordered = cues.toMutableList().apply { this[90] = LyricCue(120,90) }
+        for (data in listOf(cues,unordered)) {
+            val actual = line.copy(cues = data)
+            // A sequential list always takes the original reverse scan.
+            val reference = line.copy(cues = java.util.LinkedList(data))
+            for (at in 6100L downTo -1L)
+                assertEquals(reference.fill(at,6000),actual.fill(at,6000),0f)
+        }
+    }
+
     @Test fun subtitleAndPlainFormats() {
         val plain = LyricParser.text("春天\n夏天","文件")!!
         assertFalse(plain.timed)

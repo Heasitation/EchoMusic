@@ -13,10 +13,27 @@ import kotlin.math.*
 
 data class LyricCue(val time: Long, val index: Int)
 data class LyricLine(val start: Long, val text: String, val cues: List<LyricCue> = emptyList()) {
+    // Enhanced LRC can contain repeated or out-of-order timestamps. Only
+    // index long ordered lines, preserving the author's order in all cases.
+    private val searchable = cues.size >= 16 && cues is RandomAccess &&
+        (1 until cues.size).all { cues[it-1].time <= cues[it].time }
+
+    private fun cueAt(at: Long): Int {
+        if (!searchable) return cues.indexOfLast { it.time <= at }
+        // Upper bound keeps the last cue when several share a timestamp.
+        var low = 0
+        var high = cues.size
+        while (low < high) {
+            val mid = (low + high) ushr 1
+            if (cues[mid].time <= at) low = mid + 1 else high = mid
+        }
+        return low - 1
+    }
+
     // A floating UTF-16 offset lets the renderer sweep across a timed syllable continuously.
     fun fill(at: Long, end: Long): Float {
         if (start < 0 || at < start) return 0f
-        val i = cues.indexOfLast { it.time <= at }
+        val i = cueAt(at)
         val from = cues.getOrNull(i)
         val to = cues.getOrNull(i + 1)
         val begin = from?.time ?: start

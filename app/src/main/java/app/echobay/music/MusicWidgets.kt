@@ -120,7 +120,7 @@ internal class MusicWidgets(private val app: TideApp) {
                 lyricSong = null
                 return@launch
             }
-            val api = app.api
+            val api = app.playbackApi
             val live = app.controls.player?.takeIf { api != null && it.currentMediaItem != null }
             val state = live?.widgetTrack() ?: run {
                 val saved = api?.let { app.library.read(it.account.keyId,resumeQuery) }
@@ -133,7 +133,7 @@ internal class MusicWidgets(private val app: TideApp) {
                 coverKey = key
             }
             fun publish() {
-                if (api !== app.api) return
+                if (api !== app.playbackApi) return
                 for ((id,layout) in targets) {
                     val opts = manager.getAppWidgetOptions(id)
                     val width = opts.getInt(AppWidgetManager.OPTION_APPWIDGET_MIN_WIDTH,
@@ -152,7 +152,7 @@ internal class MusicWidgets(private val app: TideApp) {
             if (key != null && cover == null && targets.any { it.second != R.layout.widget_lyrics }) {
                 val result = app.imageLoader.execute(app.art.request(key.second))
                 ensureActive()
-                if (key != coverKey || api !== app.api) return@launch
+                if (key != coverKey || api !== app.playbackApi) return@launch
                 cover = (result.drawable as? BitmapDrawable)?.bitmap ?: return@launch
                 publish()
             }

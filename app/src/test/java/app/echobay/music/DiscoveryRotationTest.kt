@@ -43,6 +43,20 @@ class DiscoveryRotationTest {
         }
     }
 
+    @Test fun scarceCandidatesAreNotRepeatedAcrossHomeShelves() {
+        for (n in listOf(6,1,0,2,3,7,16,24,27,28,29)) {
+            val rows = songs(n)
+            for (aggregate in listOf(false,true)) {
+                val mix = Ranker.rank(rows,emptyList(),rows,emptyList(),rows,"small",
+                    rows.mapTo(linkedSetOf()) { it.id },aggregate)
+                assertEquals(minOf(28,n),mix.visibleIds().size)
+                assertEquals("pool=$n",mix.visibleIds().size,mix.daily.size + mix.picks.size)
+                // An empty daily shelf triggers the home page's recent-track fallback.
+                assertEquals(n == 0,mix.daily.isEmpty())
+            }
+        }
+    }
+
     @Test fun returningToHomeReranksWithoutRefetchingAndRejectsAnOldOwnersPool() {
         val model = MusicModel(ApplicationProvider.getApplicationContext<TideApp>())
         val main = shadowOf(Looper.getMainLooper())

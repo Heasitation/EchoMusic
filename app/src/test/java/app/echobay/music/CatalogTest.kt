@@ -159,6 +159,19 @@ class CatalogTest {
         assertTrue(problems.getValue(Kind.ALL).contains("403"))
     }
 
+    @Test fun rateLimitBeforeExactSongsStopsProbingAndUnauthorizedStillFails() = runBlocking {
+        server.enqueue(MockResponse().setResponseCode(429))
+        val limited = runCatching { api.resources() }.exceptionOrNull()
+        assertEquals(429,(limited as ApiFailure).status)
+        assertEquals(1,server.requestCount)
+
+        server.enqueue(MockResponse().setBody("""{"Items":[{"Id":"1","Type":"Audio"}],"TotalRecordCount":82}"""))
+        server.enqueue(MockResponse().setResponseCode(401))
+        val expired = runCatching { api.resources() }.exceptionOrNull()
+        assertEquals(401,(expired as ApiFailure).status)
+        assertEquals(3,server.requestCount)
+    }
+
     @Test fun unavailableStatisticsAreUnknown() = runBlocking {
         server.enqueue(MockResponse().setResponseCode(403))
         server.enqueue(MockResponse().setBody("""{"Items":[{"Type":"MusicAlbum","Id":"ab"}]}"""))

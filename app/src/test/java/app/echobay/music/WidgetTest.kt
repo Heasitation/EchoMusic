@@ -112,6 +112,7 @@ class WidgetTest {
             assertEquals("在海边",row.findViewById<TextView>(R.id.floating_current).text)
             overlay.show(DesktopLine("等晚风",null))
             assertEquals(View.GONE,row.findViewById<View>(R.id.floating_next).visibility)
+            row.performClick()
             row.findViewById<View>(R.id.floating_close).performClick()
             assertFalse(app.prefs.getBoolean(OVERLAY_LYRICS,true))
             assertEquals(before,shadow.views.size)

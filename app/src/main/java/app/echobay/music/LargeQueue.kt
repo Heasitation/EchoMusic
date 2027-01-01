@@ -65,13 +65,23 @@ internal fun randomOrder(size: Int, first: Int, random: Random = Random.Default)
     return order
 }
 
-internal suspend fun Emby.buildPart(rows: List<Entry>, range: IntRange, quality: Int): List<MediaItem> =
+internal suspend fun Emby.buildPart(rows: List<Entry>, range: IntRange, quality: Int,
+                                    skipRevoked: Boolean = false): List<MediaItem> =
     withContext(Dispatchers.Default) {
-        range.map { i ->
-            ensureActive()
-            media(rows[i],quality)
+        buildList(range.count()) {
+            for (i in range) {
+                ensureActive()
+                val row = rows[i]
+                if (skipRevoked && row.id.substringBefore(':') !in routes) continue
+                add(media(row,quality))
+            }
         }
     }
+
+// Identity, not just service IDs: signing in again must not revive an old build.
+internal fun Emby?.continuesQueue(original: Emby): Boolean =
+    this === original || (this != null && sources.isNotEmpty() && sources.size < original.sources.size &&
+        sources.all { original.routes[it.tag] === it })
 
 // Use the in-process service player for large lists. Its regular MediaSession
 // still owns audio focus, notifications and external controls. Do not send
@@ -79,6 +89,7 @@ internal suspend fun Emby.buildPart(rows: List<Entry>, range: IntRange, quality:
 internal suspend fun Player.startQueue(api: Emby, rows: List<Entry>, selected: Int, quality: Int,
                                        mode: QueueMode, position: Long = 0,
                                        started: () -> Unit = {}, restoredOrder: List<Int> = emptyList(),
+                                       beforeSet: () -> Unit = {}, boundOwner: () -> Emby? = { api },
                                        valid: () -> Boolean = { true }): Boolean {
     if (selected !in rows.indices) return false
     val range = initialRange(rows.size,selected)
@@ -86,22 +97,33 @@ internal suspend fun Player.startQueue(api: Emby, rows: List<Entry>, selected: I
         else api.buildPart(rows,range,quality)
     if (!valid()) return false
     useMode(mode)
+    // Bind only when replacing the queue. A canceled build must leave the
+    // previous owner intact, including during the mode change above.
+    beforeSet()
     setMediaItems(first,selected-range.first,position)
     prepare()
     play()
     started()
     if (range.count() < rows.size) {
         val sessions = first.mapTo(hashSetOf()) { it.mediaMetadata.extras?.getString("session") }
-        val after = api.buildPart(rows,range.last+1 until rows.size,quality)
-        val before = api.buildPart(rows,0 until range.first,quality)
-        currentCoroutineContext().ensureActive()
-        // A replacement, logout or another controller can supersede this request.
-        // Inserts, skips and removals within the initial window remain intact.
-        if (!valid() || (0 until mediaItemCount).none {
-                getMediaItemAt(it).mediaMetadata.extras?.getString("session") in sessions
-            }) return false
-        if (after.isNotEmpty()) addMediaItems(after)
-        if (before.isNotEmpty()) addMediaItems(0,before)
+        // Only a genuine removal can narrow the owner. Build the rest against
+        // that subset so the first 32 songs never become the entire queue.
+        // A further removal during IO invalidates both batches together.
+        while (true) {
+            if (!valid()) return false
+            val owner = boundOwner() ?: return false
+            if (!owner.continuesQueue(api)) return false
+            val after = owner.buildPart(rows,range.last+1 until rows.size,quality,owner !== api)
+            val before = owner.buildPart(rows,0 until range.first,quality,owner !== api)
+            currentCoroutineContext().ensureActive()
+            if (owner !== boundOwner()) continue
+            if (!valid() || (0 until mediaItemCount).none {
+                    getMediaItemAt(it).mediaMetadata.extras?.getString("session") in sessions
+                }) return false
+            if (after.isNotEmpty()) addMediaItems(after)
+            if (before.isNotEmpty()) addMediaItems(0,before)
+            break
+        }
     }
     if (this is ExoPlayer && shuffleModeEnabled && mediaItemCount > 1) {
         val index = currentMediaItemIndex
