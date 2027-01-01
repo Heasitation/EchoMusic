@@ -22,7 +22,9 @@ internal fun audioUri(id: String): Uri = ContentUris.withAppendedId(Audio.EXTERN
 class PhoneLibrary(private val app: TideApp) {
     private val prefs get() = app.prefs
     private val gate = Mutex()
-    @Volatile private var snapshot: List<Entry>? = null
+    // A scan finishing after invalidate() can only populate its old snapshot.
+    private class Snapshot { var songs: List<Entry>? = null } // guarded by gate
+    @Volatile private var snapshot = Snapshot()
     private val probes = Mutex()
     // A refresh can reuse a MediaStore ID. In-flight reads may only populate
     // the cache they started with. Rows observe the generation, not every insert.
@@ -34,7 +36,7 @@ class PhoneLibrary(private val app: TideApp) {
     internal var headers by mutableStateOf(Headers())
         private set
     fun invalidate() {
-        snapshot = null
+        snapshot = Snapshot()
         headers = Headers()
     }
 
@@ -100,7 +102,10 @@ class PhoneLibrary(private val app: TideApp) {
 
     suspend fun load(query: Query, offset: Int, limit: Int): Page = withContext(Dispatchers.IO) {
         if (!app.canReadSongs()) throw ApiFailure(Issue("F01","请在我的唱片中授权读取本地音乐"))
-        val songs = gate.withLock { snapshot ?: scan().also { snapshot = it } }
+        val songs = gate.withLock {
+            val current = snapshot
+            current.songs ?: scan().also { current.songs = it }
+        }
         val stars = likes()
         val list = when (query.kind) {
             Kind.LOCAL, Kind.ALL, Kind.RECENT -> songs
