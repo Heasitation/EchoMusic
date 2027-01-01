@@ -1125,6 +1125,8 @@ class Collection(val query: Query) {
     internal var hydrated = false
         private set
     private var loadedRevision = -1
+    private var loadedPublication = 0
+    internal fun publication(model: MusicModel) = if (query.kind == Kind.LOCAL) model.downloads.publication else 0
     @Volatile private var serial = 0
     val more get() = offset < total
     private var completeFavorites = false
@@ -1321,14 +1323,17 @@ class Collection(val query: Query) {
             cooldown = 2000L
         }
         if (home && !manual && !append && android.os.SystemClock.elapsedRealtime() < retryAt) return
-        if (!changed && !manual && !append && loadedRevision == model.revision && error == null && (!indexed || letters != null)) return
+        val published = publication(model)
+        val canReuse = !manual && published == loadedPublication
+        if (canReuse && !changed && !append && loadedRevision == model.revision && error == null && (!indexed || letters != null)) return
         if (manual) api.leaves.forEach { it.local?.invalidate() }
         val rev = model.revision
         val favPage = query.kind == Kind.FAVORITES || query.kind == Kind.SAVED_PLAYLISTS
         if (manual && favPage) model.syncFavorites()
         val generation = model.libraryVersion
         val request = ++serial
-        fun current() = serial == request && api === model.api && (!home || routes == api.routeVersions)
+        fun current() = serial == request && api === model.api && (!home || routes == api.routeVersions) &&
+            published == publication(model)
         busy = true
         error = null
         try {
@@ -1355,11 +1360,11 @@ class Collection(val query: Query) {
                     runCatching { api.load(Query(Kind.NEW_ALBUMS), 0, 12) }.getOrNull()
                 } else null
                 val count = if (append || indexed || letters != null) 50 else maxOf(50, offset)
-                val result = if (indexed && !manual && rev == loadedRevision && first != null) first!!
+                val result = if (indexed && canReuse && rev == loadedRevision && first != null) first!!
                     else api.load(query, if (append) offset else 0, count, if (append) cursor else null)
                 ensureActive()
                 if (!current()) return@coroutineScope
-                if (indexed && !manual && letters != null && generation == version && result == first && notice == null) {
+                if (indexed && canReuse && letters != null && generation == version && result == first && notice == null) {
                     loadedRevision = rev
                     return@coroutineScope
                 }
@@ -1380,6 +1385,7 @@ class Collection(val query: Query) {
                     completeFavorites = favPage && !more && result.notice == null
                     items = model.favorites.overlay(api,query.kind,unique,completeFavorites)
                     loadedRevision = rev
+                    loadedPublication = published
                 }
                 if (!append && !keepIndex) {
                     if (home) {
@@ -1429,6 +1435,7 @@ class Collection(val query: Query) {
                     val latest = model.favorites.overlay(api,query.kind,indexedRows.songs)
                     first = result
                     loadedRevision = rev
+                    loadedPublication = published
                     letters = if (latest == indexedRows.songs) indexedRows else null
                     variants = versions
                     items = latest

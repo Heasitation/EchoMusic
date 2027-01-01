@@ -278,7 +278,7 @@ private enum class SettingsPage { SERVICES, PREFERENCES }
             if (page.locateRequest == request) page.locateRequest = 0
         }
     }
-    LaunchedEffect(model.revision,visible) {
+    LaunchedEffect(model.revision,visible,page.publication(model)) {
         if (!visible && page.letters != null) return@LaunchedEffect
         model.ensurePage(page, indexed && visible)
     }
